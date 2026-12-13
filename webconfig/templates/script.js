@@ -1,3 +1,5 @@
+{% include "i18n.js" %}
+
 const mgmtReportId = 6;
 var device;
 
@@ -116,7 +118,7 @@ async function connectHandler() {
 
   /* No board chosen: the prompt was cancelled or listed nothing. */
   if (!devices.length)
-    throw Error('No board chosen.');
+    throw Error(I18N.t('script:noBoardChosen', 'No board chosen.'));
 
   device = devices[0];
   await device.open();
@@ -518,7 +520,7 @@ async function handleCursorTraceReport(data) {
   if (index === 0xff) {
     const count = data[4];
     cursorTraceParts.clear();
-    document.getElementById('cursorTrace').textContent = count ? "Reading trace…" : "Trace is empty.";
+    document.getElementById('cursorTrace').textContent = count ? I18N.t('script:readingTrace', 'Reading trace…') : I18N.t('script:traceEmpty', 'Trace is empty.');
     for (let i = 0; i < count; i++) {
       await sendReport(packetType.getCursorTraceMsg, [i, 0]);
       await sendReport(packetType.getCursorTraceMsg, [i, 1]);

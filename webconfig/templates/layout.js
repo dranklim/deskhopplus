@@ -70,8 +70,8 @@ function layoutFromFields(fields) {
   const minY = Math.min(...a.concat(b).map(m => m.y));
   a.concat(b).forEach(m => {m.x -= minX; m.y -= minY;});
   bands.forEach(s => [s.start,s.end].forEach(p => {p[0] -= minX; p[1] -= minY;}));
-  return {outputs, bands, note:empty ? 'Segments are not set. Move a monitor to set them.' :
-    custom ? 'Custom values are set in Advanced. Moving a monitor here replaces them.' : ''};
+  return {outputs, bands, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
+    custom ? I18N.t('layout:customInAdvanced', 'Custom values are set in Advanced. Moving a monitor here replaces them.') : ''};
 }
 
 // Derives every field the layout owns from where the boxes sit: counts, chain
@@ -83,9 +83,9 @@ function fieldsFromLayout(layout) {
   const bounds = ms => [0,1].map(axis => [Math.min(...ms.map(m => at(m, axis))), Math.max(...ms.map(m => at(m, axis)))+1]);
   const [boxA, boxB] = [bounds(a), bounds(b)];
   const overlap = [0,1].map(axis => Math.min(boxA[axis][1], boxB[axis][1]) - Math.max(boxA[axis][0], boxB[axis][0]));
-  if (overlap.some(v => v < 0)) return {refused:'Not moved: that leaves a gap between the computers. Put them edge to edge.'};
-  if (overlap.every(v => v > 0)) return {refused:'Not moved: the computers would overlap. Put them edge to edge.'};
-  if (overlap.every(v => v === 0)) return {refused:'Not moved: the computers would touch only at a corner. Put an edge against an edge.'};
+  if (overlap.some(v => v < 0)) return {refused:I18N.t('layout:gap', 'Not moved: that leaves a gap between the computers. Put them edge to edge.')};
+  if (overlap.every(v => v > 0)) return {refused:I18N.t('layout:notMovedOverlap', 'Not moved: the computers would overlap. Put them edge to edge.')};
+  if (overlap.every(v => v === 0)) return {refused:I18N.t('layout:corner', 'Not moved: the computers would touch only at a corner. Put an edge against an edge.')};
   const normal = overlap[0] === 0 ? 0 : 1, tangent = 1-normal;
   const forward = boxA[normal][1] === boxB[normal][0];
   const seam = boxA[normal][forward ? 1 : 0];
@@ -99,7 +99,7 @@ function fieldsFromLayout(layout) {
       const dx = ms[1].x-ms[0].x, dy = ms[1].y-ms[0].y;
       chain = dx < 0 ? 1 : dx > 0 ? 2 : dy < 0 ? 4 : 5;
       // The board lets only Main cross when the line points at the other computer.
-      if (chain === borders[i]) return {refused:'Not moved: put the main monitor next to the other computer.'};
+      if (chain === borders[i]) return {refused:I18N.t('layout:notMovedSeam', 'Not moved: put the main monitor next to the other computer.')};
     }
     fields[base+1] = ms.length; fields[98+i] = chain; fields[base+7] = borders[i];
   }
@@ -137,23 +137,23 @@ function moveMonitor(layout, gesture) {
   const line = (from, [dx, dy], count) => Array.from({length:count}, (_, n) => ({number:n+1, x:from.x+n*dx, y:from.y+n*dy}));
   let monitors;
   if (gesture.add > 0) {
-    if (ms.length >= 7) return {layout, refused:'Not added: a computer holds at most 7 monitors.'};
+    if (ms.length >= 7) return {layout, refused:I18N.t('layout:notAddedMax', 'Not added: a computer holds at most 7 monitors.')};
     monitors = line(main, dir, ms.length+1);
   } else if (gesture.add < 0) {
-    if (ms.length < 2) return {layout, refused:'Not removed: a computer keeps its main monitor.'};
+    if (ms.length < 2) return {layout, refused:I18N.t('layout:notRemovedMain', 'Not removed: a computer keeps its main monitor.')};
     monitors = ms.slice(0, -1);
   } else if (!gesture.monitor || ms.length < 2) {
     monitors = ms.map(m => ({...m, x:m.x+gesture.dx, y:m.y+gesture.dy}));
   } else if (gesture.monitor === 1) {
     if (last.x !== main.x+gesture.dx || last.y !== main.y+gesture.dy)
-      return {layout, refused:`Not moved: drop Main on monitor ${last.number} to flip it, or drag the label to move the whole computer.`};
+      return {layout, refused:I18N.t('layout:notMovedFlip', 'Not moved: drop Main on the last monitor to flip it, or drag the label to move the whole computer.')};
     monitors = line(last, dir.map(v => -v), ms.length);
   } else {
     const m = ms[gesture.monitor-1];
     const d = [m.x+gesture.dx-main.x, m.y+gesture.dy-main.y];
     // A cell off the line turns the line across its axis; a cell on it turns it along.
     const along = dir[0] ? 0 : 1, axis = d[1-along] ? 1-along : along;
-    if (!d[axis]) return {layout, refused:'Not moved: drop a monitor beside, above or below the main monitor.'};
+    if (!d[axis]) return {layout, refused:I18N.t('layout:notMovedAxis', 'Not moved: drop a monitor beside, above or below the main monitor.')};
     monitors = line(main, axis ? [0, Math.sign(d[1])] : [Math.sign(d[0]), 0], ms.length);
   }
   const outputs = layout.outputs.map(p => p === o ? {...o, monitors} : p);
@@ -177,12 +177,12 @@ function renderLayout(layout) {
   const groups = layout.outputs.map(o => {
     const left = Math.min(...o.monitors.map(m => m.x))*100+12, top = Math.min(...o.monitors.map(m => m.y))*100+12;
     const right = Math.max(...o.monitors.map(m => m.x))*100+88;
-    return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="Output ${o.letter}: ${o.os}"><g class="layout-handle"><rect x="${left}" y="${top}" width="${right-left}" height="18" rx="5"/><text x="${(left+right)/2}" y="${top+13}">${right-left > 76 ? 'Output ' : ''}${o.letter} · ${o.os}</text></g>${o.monitors.map(m =>
-      `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+36}" width="76" height="52" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+68}">${m.number === 1 ? 'Main' : m.number}</text></g>`).join('')}</g>`;
+    return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)}: ${I18N.t('o:' + o.os, o.os)}"><g class="layout-handle"><rect x="${left}" y="${top}" width="${right-left}" height="18" rx="5"/><text x="${(left+right)/2}" y="${top+13}">${right-left > 76 ? 'Output ' : ''}${o.letter} · ${I18N.t('o:' + o.os, o.os)}</text></g>${o.monitors.map(m =>
+      `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+36}" width="76" height="52" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+68}">${m.number === 1 ? I18N.t('layout:main', 'Main') : m.number}</text></g>`).join('')}</g>`;
   }).join('');
   const bands = layout.bands.map(s => `<g data-segment="${s.number}"><line class="layout-band" x1="${s.start[0]*100}" y1="${s.start[1]*100}" x2="${s.end[0]*100}" y2="${s.end[1]*100}"/><text class="layout-band-number" x="${(s.start[0]+s.end[0])*50}" y="${(s.start[1]+s.end[1])*50+5}">${s.number}</text></g>`).join('');
   const counts = layout.outputs.map(o => `<span>Output ${o.letter}: <button type="button" aria-label="Remove a monitor from Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:-1})">−</button> ${o.monitors.length} <button type="button" aria-label="Add a monitor to Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:1})">+</button></span>`).join('');
-  return `<svg role="group" aria-label="Monitor layout" viewBox="-10 ${-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">Open Advanced</a></p>` : ''}`;
+  return `<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a></p>` : ''}`;
 }
 
 function readFields() {
@@ -235,7 +235,7 @@ document.getElementById('layout').addEventListener('pointerdown', event => {
     moving.setAttribute('transform', `translate(${[current.dx,current.dy].map(v => v*100).join(' ')})`);
     if (!current.dx && !current.dy) return showLayoutStatus();
     const result = moveMonitor(layoutFromFields(readFields()), current);
-    showLayoutStatus(result.refused || 'Release to apply.', !result.refused);
+    showLayoutStatus(result.refused || I18N.t('layout:releaseToApply', 'Release to apply.'), !result.refused);
   };
   const drop = e => {
     if (!samePointer(e)) return;

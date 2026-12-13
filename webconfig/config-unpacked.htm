@@ -157,6 +157,14 @@ section[data-section][hidden] { display: none; }
 
 #menu-buttons { display: flex; gap: 8px; }
 
+/* 语言切换：两个按钮，选中的那个实心。移植自 Movio 的 .lang-switch。 */
+.lang-switch { display: inline-flex; align-items: center; gap: 2px; padding-right: 4px;
+  border-right: 1px solid var(--line); margin-right: 2px; }
+.lang-switch .lang-opt { padding: 4px 8px; border: 1px solid transparent; border-radius: 6px;
+  background: none; color: var(--dim); cursor: pointer; font-variant-numeric: tabular-nums; }
+.lang-switch .lang-opt:hover { color: inherit; }
+.lang-switch .lang-opt.active { border-color: var(--line); background: var(--box); color: inherit; }
+
 button, select, input, textarea { font: inherit; color: inherit; }
 
 .toolbar button, #service-buttons button, .layout-counts button, .row button {
@@ -468,49 +476,53 @@ pre {
   <nav class="sidebar" id="sidebar" aria-label="Sections">
     <h1><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1" y="4" width="6" height="8" rx="1"/><rect x="9" y="4" width="6" height="8" rx="1"/><rect x="7" y="7.25" width="2" height="1.5"/></svg>DeskHopPlus</h1>
 
-    <button type="button" data-section="desk" aria-current="page">Desk</button>
+    <button type="button" data-section="desk" data-i18n="sec:desk" aria-current="page">Desk</button>
 
-    <button type="button" data-section="keyboard">Keyboard & Mouse</button>
+    <button type="button" data-section="keyboard" data-i18n="sec:keyboard">Keyboard & Mouse</button>
 
-    <button type="button" data-section="hotkeys">Hotkeys</button>
+    <button type="button" data-section="hotkeys" data-i18n="sec:hotkeys">Hotkeys</button>
 
-    <button type="button" data-section="clipboard">Clipboard</button>
+    <button type="button" data-section="clipboard" data-i18n="sec:clipboard">Clipboard</button>
 
-    <button type="button" data-section="status">Status</button>
+    <button type="button" data-section="status" data-i18n="sec:status">Status</button>
 
-    <button type="button" data-section="service">Service</button>
+    <button type="button" data-section="service" data-i18n="sec:service">Service</button>
 
   </nav>
 
   <div class="pane">
     <header class="toolbar">
-      <p id="connection" aria-live="polite">Not connected</p>
+      <p id="connection" aria-live="polite" data-i18n="ui:notConnected">Not connected</p>
       <div id="menu-buttons">
-        <button type="button" data-handler="connectHandler">Connect</button>
-        <button type="button" data-handler="readHandler" class="online" disabled>Read</button>
-        <button type="button" data-handler="saveHandler" class="online primary" disabled>Save<span id="unsaved" hidden></span></button>
-        <button type="button" data-handler="rebootHandler" class="online" disabled>Exit</button>
+        <span class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-opt" data-lang-btn="en" onclick="I18N.setLang('en')">EN</button>
+          <button type="button" class="lang-opt" data-lang-btn="zh" onclick="I18N.setLang('zh')">中文</button>
+        </span>
+        <button type="button" data-handler="connectHandler" data-i18n="ui:connect">Connect</button>
+        <button type="button" data-handler="readHandler" class="online" disabled data-i18n="ui:read">Read</button>
+        <button type="button" data-handler="saveHandler" class="online primary" disabled data-i18n="ui:save">Save<span id="unsaved" hidden></span></button>
+        <button type="button" data-handler="rebootHandler" class="online" disabled data-i18n="ui:exit">Exit</button>
       </div>
     </header>
 
     <div id="warning" class="strip" role="alert" hidden><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.5v4.2M8 11.6v.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><div>
-      <strong>This browser has no WebHID.</strong> Open this page in Chrome or another
-      Chromium browser to connect to the board.
+      <strong data-i18n="warn:noWebhid">This browser has no WebHID.</strong> <span data-i18n="warn:noWebhidBody">Open this page in Chrome or another
+      Chromium browser to connect to the board.</span>
     </div></div>
     <div id="refusal" class="strip" role="alert" hidden><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.5v4.2M8 11.6v.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><div></div></div>
 
     <main id="main">
       <fieldset id="fields" disabled>
       <section data-section="desk" aria-labelledby="desk-title">
-        <h2 id="desk-title">Desk</h2>
+        <h2 id="desk-title" data-i18n="sec:desk">Desk</h2>
         <div class="well">
-          <div id="layout" data-selected="A">Connect to see your monitor layout.</div>
+          <div id="layout" data-selected="A" data-i18n="desk:connectToSee">Connect to see your monitor layout.</div>
           <p id="layout-status" aria-live="polite"></p>
         </div>
-        <p class="hint">Drag a label to move a computer; drag Main onto its last numbered monitor to flip it.
+        <p class="hint" data-i18n="hint:dragLabel">Drag a label to move a computer; drag Main onto its last numbered monitor to flip it.
           The snapped drop is checked while you drag. Click a computer to see its settings below.
           Along-seam offsets are stored in the Segment Start and End values under Advanced.</p>
-        <p class="hint">Save, then try the layout while this page stays connected. Wait for the helper
+        <p class="hint" data-i18n="hint:saveThenTry">Save, then try the layout while this page stays connected. Wait for the helper
           to say “Connected and paired — config mode” for correct multi-monitor hops. If it says
           “Device in config mode”, Exit before testing multi-monitor hops. Config mode reboots on
           entry and Exit, and ends automatically after five minutes. On a Mac, eject the DESKHOP
@@ -519,7 +531,7 @@ pre {
 
 
         <div class="computer" data-computer="A">
-          <h3>Output A<span data-os-of="A"></span></h3>
+          <h3><span data-i18n="desk:outputA">Output A</span><span data-os-of="A"></span></h3>
 
 
 
@@ -542,20 +554,20 @@ pre {
 
     <div class="row">
 
-<label for="f16">Operating System</label>
+<label for="f16" data-i18n="f:Operating System">Operating System</label>
 
       <select class="api" data-type="uint8" data-key="16" id="f16" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="1">Linux</option>
+      <option value="1" data-i18n-opt="o:Linux">Linux</option>
 
-      <option value="2">MacOS</option>
+      <option value="2" data-i18n-opt="o:MacOS">MacOS</option>
 
-      <option value="3">Windows</option>
+      <option value="3" data-i18n-opt="o:Windows">Windows</option>
 
-      <option value="4">Android</option>
+      <option value="4" data-i18n-opt="o:Android">Android</option>
 
-      <option value="255">Other</option>
+      <option value="255" data-i18n-opt="o:Other">Other</option>
 
       </select>
     </div>
@@ -583,16 +595,16 @@ pre {
 
     <div class="row">
 
-<label for="f18">Cursor Park Position</label>
+<label for="f18" data-i18n="f:Cursor Park Position">Cursor Park Position</label>
 
       <select class="api" data-type="uint8" data-key="18" id="f18" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="0">Top</option>
+      <option value="0" data-i18n-opt="o:Top">Top</option>
 
-      <option value="1">Bottom</option>
+      <option value="1" data-i18n-opt="o:Bottom">Bottom</option>
 
-      <option value="3">Previous</option>
+      <option value="3" data-i18n-opt="o:Previous">Previous</option>
 
       </select>
     </div>
@@ -603,7 +615,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Pointer speed</h3>
+      <h3 class="sub" data-i18n="f:Pointer speed">Pointer speed</h3>
       <div class="group">
 
 
@@ -627,27 +639,27 @@ pre {
     <input class="api" type="number" hidden data-type="uint8" data-key="164" /><input class="api" type="number" hidden data-type="uint16" data-key="165" /><input class="api" type="number" hidden data-type="uint16" data-key="166" />
     <div data-speed="10" data-pointer="164">
       <div class="row">
-        <label for="p12">Speed</label>
+        <label for="p12" data-i18n="page:speed">Speed</label>
         <span class="slider"><output></output><input id="p12" class="range feel" type="range" min="1" max="20" /></span>
       </div>
       <div class="row" hidden>
-        <label for="py12">Speed Y</label>
+        <label for="py12" data-i18n="page:speedY">Speed Y</label>
         <span class="slider"><output></output><input id="py12" class="range feel-y" type="range" min="1" max="128" /></span>
       </div>
       <div class="row">
-        <label for="ps12">Monitor size</label>
+        <label for="ps12" data-i18n="page:monitorSize">Monitor size</label>
         <span class="speed-size"><span class="detected"></span>
           <select id="ps12" class="size">
             <option value="1920x1080">1920 × 1080</option>
             <option value="2560x1440">2560 × 1440</option>
             <option value="3840x2160">3840 × 2160</option>
-            <option value="other">Other</option>
+            <option value="other" data-i18n-opt="page:other">Other</option>
           </select>
-          <input class="size-w" type="number" min="1" max="16384" aria-label="Width in pixels" hidden />
-          <input class="size-h" type="number" min="1" max="16384" aria-label="Height in pixels" hidden /></span>
+          <input class="size-w" type="number" min="1" max="16384" aria-label="Width in pixels" data-i18n-aria="page:widthPx" hidden />
+          <input class="size-h" type="number" min="1" max="16384" aria-label="Height in pixels" data-i18n-aria="page:heightPx" hidden /></span>
       </div>
       <div class="row">
-        <label for="pl12">Same speed both directions</label>
+        <label for="pl12" data-i18n="f:Same speed both directions">Same speed both directions</label>
         <input id="pl12" class="link switch" type="checkbox" checked />
       </div>
       <div class="row speed-note"><p class="hint"></p><p class="hint result" aria-live="polite"></p><p class="hint warn"></p></div>
@@ -659,7 +671,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Screensaver</h3>
+      <h3 class="sub" data-i18n="f:Screensaver">Screensaver</h3>
       <div class="group">
 
 
@@ -682,16 +694,16 @@ pre {
 
     <div class="row">
 
-<label for="f19">Mode</label>
+<label for="f19" data-i18n="f:Mode">Mode</label>
 
       <select class="api" data-type="uint8" data-key="19" id="f19" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="0">Disabled</option>
+      <option value="0" data-i18n-opt="o:Disabled">Disabled</option>
 
-      <option value="1">Pong</option>
+      <option value="1" data-i18n-opt="o:Pong">Pong</option>
 
-      <option value="2">Jitter</option>
+      <option value="2" data-i18n-opt="o:Jitter">Jitter</option>
 
       </select>
     </div>
@@ -719,7 +731,7 @@ pre {
 
     <div class="row">
 
-<label for="f20">Only If Inactive</label>
+<label for="f20" data-i18n="f:Only If Inactive">Only If Inactive</label>
 
 
 <input class="api switch" type="checkbox" name="name20" data-type="uint8" data-key="20"
@@ -750,14 +762,14 @@ pre {
 
     <div class="row">
 
-<label for="f21">Idle Time (seconds)</label>
+<label for="f21" data-i18n="f:Idle Time (seconds)">Idle Time (seconds)</label>
 
 
 <input class="api" type="number" name="name21" data-type="uint64" data-key="21" data-scale="1000000"
 
  id="f21"
         min="0" max="4294.967295" step="0.000001" aria-describedby="timer-range-21" />
-      <span class="timer-hint" id="timer-range-21">0 to under 4,295 seconds</span>
+      <span class="timer-hint" id="timer-range-21"><span data-i18n="form:secondsRange">0 to under 4,295 seconds</span></span>
       <small class="timer-error" id="timer-error-21" aria-live="polite"></small>
     </div>
 
@@ -784,14 +796,14 @@ pre {
 
     <div class="row">
 
-<label for="f22">Max Time (seconds)</label>
+<label for="f22" data-i18n="f:Max Time (seconds)">Max Time (seconds)</label>
 
 
 <input class="api" type="number" name="name22" data-type="uint64" data-key="22" data-scale="1000000"
 
  id="f22"
         min="0" max="4294.967295" step="0.000001" aria-describedby="timer-range-22" />
-      <span class="timer-hint" id="timer-range-22">0 = no time limit</span>
+      <span class="timer-hint" id="timer-range-22"><span data-i18n="form:noTimeLimit">0 = no time limit</span></span>
       <small class="timer-error" id="timer-error-22" aria-live="polite"></small>
     </div>
 
@@ -801,7 +813,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Key mapping</h3>
+      <h3 class="sub" data-i18n="f:Key mapping">Key mapping</h3>
       <div class="group">
 
 
@@ -824,7 +836,7 @@ pre {
 
     <div class="row">
 
-<label for="f23">Swap Ctrl and Cmd</label>
+<label for="f23" data-i18n="f:Swap Ctrl and Cmd">Swap Ctrl and Cmd</label>
 
 
 <input class="api switch" type="checkbox" name="name23" data-type="uint8" data-key="23"
@@ -855,9 +867,9 @@ pre {
 
     <div class="row keymap-field" data-keymap-output="0"
          data-keymap-kind="overrides">
-      <label for="k0overrides">Key overrides</label>
+      <label for="k0overrides" data-i18n="f:Key overrides">Key overrides</label>
       <textarea id="k0overrides" class="keymap-text" rows="3" autocomplete="off" spellcheck="false"
-                placeholder="capslock=lctrl"></textarea>
+                placeholder="capslock=lctrl" data-i18n-ph="form:phOverrides"></textarea>
       <small class="keymap-error" aria-live="polite"></small>
     </div>
 
@@ -884,9 +896,9 @@ pre {
 
     <div class="row keymap-field" data-keymap-output="0"
          data-keymap-kind="passthrough">
-      <label for="k0passthrough">Passthrough keys</label>
+      <label for="k0passthrough" data-i18n="f:Passthrough keys">Passthrough keys</label>
       <textarea id="k0passthrough" class="keymap-text" rows="3" autocomplete="off" spellcheck="false"
-                placeholder="capslock, f1"></textarea>
+                placeholder="capslock, f1" data-i18n-ph="form:phPassthrough"></textarea>
       <small class="keymap-error" aria-live="polite"></small>
     </div>
 
@@ -899,7 +911,7 @@ pre {
         </div>
 
         <div class="computer" data-computer="B" hidden>
-          <h3>Output B<span data-os-of="B"></span></h3>
+          <h3><span data-i18n="desk:outputB">Output B</span><span data-os-of="B"></span></h3>
 
 
 
@@ -922,20 +934,20 @@ pre {
 
     <div class="row">
 
-<label for="f46">Operating System</label>
+<label for="f46" data-i18n="f:Operating System">Operating System</label>
 
       <select class="api" data-type="uint8" data-key="46" id="f46" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="1">Linux</option>
+      <option value="1" data-i18n-opt="o:Linux">Linux</option>
 
-      <option value="2">MacOS</option>
+      <option value="2" data-i18n-opt="o:MacOS">MacOS</option>
 
-      <option value="3">Windows</option>
+      <option value="3" data-i18n-opt="o:Windows">Windows</option>
 
-      <option value="4">Android</option>
+      <option value="4" data-i18n-opt="o:Android">Android</option>
 
-      <option value="255">Other</option>
+      <option value="255" data-i18n-opt="o:Other">Other</option>
 
       </select>
     </div>
@@ -963,16 +975,16 @@ pre {
 
     <div class="row">
 
-<label for="f48">Cursor Park Position</label>
+<label for="f48" data-i18n="f:Cursor Park Position">Cursor Park Position</label>
 
       <select class="api" data-type="uint8" data-key="48" id="f48" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="0">Top</option>
+      <option value="0" data-i18n-opt="o:Top">Top</option>
 
-      <option value="1">Bottom</option>
+      <option value="1" data-i18n-opt="o:Bottom">Bottom</option>
 
-      <option value="3">Previous</option>
+      <option value="3" data-i18n-opt="o:Previous">Previous</option>
 
       </select>
     </div>
@@ -983,7 +995,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Pointer speed</h3>
+      <h3 class="sub" data-i18n="f:Pointer speed">Pointer speed</h3>
       <div class="group">
 
 
@@ -1007,27 +1019,27 @@ pre {
     <input class="api" type="number" hidden data-type="uint8" data-key="167" /><input class="api" type="number" hidden data-type="uint16" data-key="168" /><input class="api" type="number" hidden data-type="uint16" data-key="169" />
     <div data-speed="40" data-pointer="167">
       <div class="row">
-        <label for="p42">Speed</label>
+        <label for="p42" data-i18n="page:speed">Speed</label>
         <span class="slider"><output></output><input id="p42" class="range feel" type="range" min="1" max="20" /></span>
       </div>
       <div class="row" hidden>
-        <label for="py42">Speed Y</label>
+        <label for="py42" data-i18n="page:speedY">Speed Y</label>
         <span class="slider"><output></output><input id="py42" class="range feel-y" type="range" min="1" max="128" /></span>
       </div>
       <div class="row">
-        <label for="ps42">Monitor size</label>
+        <label for="ps42" data-i18n="page:monitorSize">Monitor size</label>
         <span class="speed-size"><span class="detected"></span>
           <select id="ps42" class="size">
             <option value="1920x1080">1920 × 1080</option>
             <option value="2560x1440">2560 × 1440</option>
             <option value="3840x2160">3840 × 2160</option>
-            <option value="other">Other</option>
+            <option value="other" data-i18n-opt="page:other">Other</option>
           </select>
-          <input class="size-w" type="number" min="1" max="16384" aria-label="Width in pixels" hidden />
-          <input class="size-h" type="number" min="1" max="16384" aria-label="Height in pixels" hidden /></span>
+          <input class="size-w" type="number" min="1" max="16384" aria-label="Width in pixels" data-i18n-aria="page:widthPx" hidden />
+          <input class="size-h" type="number" min="1" max="16384" aria-label="Height in pixels" data-i18n-aria="page:heightPx" hidden /></span>
       </div>
       <div class="row">
-        <label for="pl42">Same speed both directions</label>
+        <label for="pl42" data-i18n="f:Same speed both directions">Same speed both directions</label>
         <input id="pl42" class="link switch" type="checkbox" checked />
       </div>
       <div class="row speed-note"><p class="hint"></p><p class="hint result" aria-live="polite"></p><p class="hint warn"></p></div>
@@ -1039,7 +1051,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Screensaver</h3>
+      <h3 class="sub" data-i18n="f:Screensaver">Screensaver</h3>
       <div class="group">
 
 
@@ -1062,16 +1074,16 @@ pre {
 
     <div class="row">
 
-<label for="f49">Mode</label>
+<label for="f49" data-i18n="f:Mode">Mode</label>
 
       <select class="api" data-type="uint8" data-key="49" id="f49" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="0">Disabled</option>
+      <option value="0" data-i18n-opt="o:Disabled">Disabled</option>
 
-      <option value="1">Pong</option>
+      <option value="1" data-i18n-opt="o:Pong">Pong</option>
 
-      <option value="2">Jitter</option>
+      <option value="2" data-i18n-opt="o:Jitter">Jitter</option>
 
       </select>
     </div>
@@ -1099,7 +1111,7 @@ pre {
 
     <div class="row">
 
-<label for="f50">Only If Inactive</label>
+<label for="f50" data-i18n="f:Only If Inactive">Only If Inactive</label>
 
 
 <input class="api switch" type="checkbox" name="name50" data-type="uint8" data-key="50"
@@ -1130,14 +1142,14 @@ pre {
 
     <div class="row">
 
-<label for="f51">Idle Time (seconds)</label>
+<label for="f51" data-i18n="f:Idle Time (seconds)">Idle Time (seconds)</label>
 
 
 <input class="api" type="number" name="name51" data-type="uint64" data-key="51" data-scale="1000000"
 
  id="f51"
         min="0" max="4294.967295" step="0.000001" aria-describedby="timer-range-51" />
-      <span class="timer-hint" id="timer-range-51">0 to under 4,295 seconds</span>
+      <span class="timer-hint" id="timer-range-51"><span data-i18n="form:secondsRange">0 to under 4,295 seconds</span></span>
       <small class="timer-error" id="timer-error-51" aria-live="polite"></small>
     </div>
 
@@ -1164,14 +1176,14 @@ pre {
 
     <div class="row">
 
-<label for="f52">Max Time (seconds)</label>
+<label for="f52" data-i18n="f:Max Time (seconds)">Max Time (seconds)</label>
 
 
 <input class="api" type="number" name="name52" data-type="uint64" data-key="52" data-scale="1000000"
 
  id="f52"
         min="0" max="4294.967295" step="0.000001" aria-describedby="timer-range-52" />
-      <span class="timer-hint" id="timer-range-52">0 = no time limit</span>
+      <span class="timer-hint" id="timer-range-52"><span data-i18n="form:noTimeLimit">0 = no time limit</span></span>
       <small class="timer-error" id="timer-error-52" aria-live="polite"></small>
     </div>
 
@@ -1181,7 +1193,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Key mapping</h3>
+      <h3 class="sub" data-i18n="f:Key mapping">Key mapping</h3>
       <div class="group">
 
 
@@ -1204,7 +1216,7 @@ pre {
 
     <div class="row">
 
-<label for="f53">Swap Ctrl and Cmd</label>
+<label for="f53" data-i18n="f:Swap Ctrl and Cmd">Swap Ctrl and Cmd</label>
 
 
 <input class="api switch" type="checkbox" name="name53" data-type="uint8" data-key="53"
@@ -1235,9 +1247,9 @@ pre {
 
     <div class="row keymap-field" data-keymap-output="1"
          data-keymap-kind="overrides">
-      <label for="k1overrides">Key overrides</label>
+      <label for="k1overrides" data-i18n="f:Key overrides">Key overrides</label>
       <textarea id="k1overrides" class="keymap-text" rows="3" autocomplete="off" spellcheck="false"
-                placeholder="capslock=lctrl"></textarea>
+                placeholder="capslock=lctrl" data-i18n-ph="form:phOverrides"></textarea>
       <small class="keymap-error" aria-live="polite"></small>
     </div>
 
@@ -1264,9 +1276,9 @@ pre {
 
     <div class="row keymap-field" data-keymap-output="1"
          data-keymap-kind="passthrough">
-      <label for="k1passthrough">Passthrough keys</label>
+      <label for="k1passthrough" data-i18n="f:Passthrough keys">Passthrough keys</label>
       <textarea id="k1passthrough" class="keymap-text" rows="3" autocomplete="off" spellcheck="false"
-                placeholder="capslock, f1"></textarea>
+                placeholder="capslock, f1" data-i18n-ph="form:phPassthrough"></textarea>
       <small class="keymap-error" aria-live="polite"></small>
     </div>
 
@@ -1280,7 +1292,7 @@ pre {
 
 
         <details id="advanced">
-          <summary>Advanced</summary>
+          <summary data-i18n="desk:advanced">Advanced</summary>
 
           <div class="computer" data-computer="A" id="advanced-A">
 
@@ -1305,24 +1317,24 @@ pre {
 
     <div class="row">
 
-<label for="f11">Screen Count</label>
+<label for="f11" data-i18n="f:Screen Count">Screen Count</label>
 
       <select class="api" data-type="uint32" data-key="11" id="f11" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="1">1</option>
+      <option value="1" data-i18n-opt="o:1">1</option>
 
-      <option value="2">2</option>
+      <option value="2" data-i18n-opt="o:2">2</option>
 
-      <option value="3">3</option>
+      <option value="3" data-i18n-opt="o:3">3</option>
 
-      <option value="4">4</option>
+      <option value="4" data-i18n-opt="o:4">4</option>
 
-      <option value="5">5</option>
+      <option value="5" data-i18n-opt="o:5">5</option>
 
-      <option value="6">6</option>
+      <option value="6" data-i18n-opt="o:6">6</option>
 
-      <option value="7">7</option>
+      <option value="7" data-i18n-opt="o:7">7</option>
 
       </select>
     </div>
@@ -1350,7 +1362,7 @@ pre {
 
     <form class="row">
 
-<label for="f12">Speed X</label>
+<label for="f12" data-i18n="f:Speed X">Speed X</label>
 
       <span class="slider">
 
@@ -1390,7 +1402,7 @@ pre {
 
     <form class="row">
 
-<label for="f13">Speed Y</label>
+<label for="f13" data-i18n="f:Speed Y">Speed Y</label>
 
       <span class="slider">
 
@@ -1430,7 +1442,7 @@ pre {
 
     <div class="row">
 
-<label for="f14">Legacy seam fallback start (not layout offset)</label>
+<label for="f14" data-i18n="f:Legacy seam fallback start (not layout offset)">Legacy seam fallback start (not layout offset)</label>
 
 
 <input class="api" type="text" name="name14" data-type="int32" data-key="14"
@@ -1463,7 +1475,7 @@ pre {
 
     <div class="row">
 
-<label for="f15">Legacy seam fallback end (not layout offset)</label>
+<label for="f15" data-i18n="f:Legacy seam fallback end (not layout offset)">Legacy seam fallback end (not layout offset)</label>
 
 
 <input class="api" type="text" name="name15" data-type="int32" data-key="15"
@@ -1496,18 +1508,18 @@ pre {
 
     <div class="row">
 
-<label for="f17">Border Direction</label>
+<label for="f17" data-i18n="f:Border Direction">Border Direction</label>
 
       <select class="api" data-type="uint8" data-key="17" id="f17" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="1">Left</option>
+      <option value="1" data-i18n-opt="o:Left">Left</option>
 
-      <option value="2">Right</option>
+      <option value="2" data-i18n-opt="o:Right">Right</option>
 
-      <option value="4">Top</option>
+      <option value="4" data-i18n-opt="o:Top">Top</option>
 
-      <option value="5">Bottom</option>
+      <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
 
       </select>
     </div>
@@ -1535,18 +1547,18 @@ pre {
 
     <div class="row">
 
-<label for="f98">Chain Direction</label>
+<label for="f98" data-i18n="f:Chain Direction">Chain Direction</label>
 
       <select class="api" data-type="uint8" data-key="98" id="f98" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="1">Left</option>
+      <option value="1" data-i18n-opt="o:Left">Left</option>
 
-      <option value="2">Right</option>
+      <option value="2" data-i18n-opt="o:Right">Right</option>
 
-      <option value="4">Top</option>
+      <option value="4" data-i18n-opt="o:Top">Top</option>
 
-      <option value="5">Bottom</option>
+      <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
 
       </select>
     </div>
@@ -1557,7 +1569,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Seam ranges — Start/End show layout offset</h3>
+      <h3 class="sub" data-i18n="f:Seam ranges — Start/End show layout offset">Seam ranges — Start/End show layout offset</h3>
       <div class="group">
 
 
@@ -1579,17 +1591,17 @@ pre {
 
 
     <div class="row seam-range">
-      <span>Segment 1</span>
+      <span><span data-i18n="form:segment">Segment </span>1</span>
       <span class="seam-inputs">
-        <label>Screen
+        <label><span data-i18n="form:screen">Screen </span>
 <input class="api seam-input" type="number" data-type="uint8" data-key="140"
   min="0" max="7" onchange="valueChangedHandler(this)" />
 </label>
-        <label>Start
+        <label><span data-i18n="form:start">Start </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="141"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
-        <label>End
+        <label><span data-i18n="form:end">End </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="142"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
@@ -1618,17 +1630,17 @@ pre {
 
 
     <div class="row seam-range">
-      <span>Segment 2</span>
+      <span><span data-i18n="form:segment">Segment </span>2</span>
       <span class="seam-inputs">
-        <label>Screen
+        <label><span data-i18n="form:screen">Screen </span>
 <input class="api seam-input" type="number" data-type="uint8" data-key="143"
   min="0" max="7" onchange="valueChangedHandler(this)" />
 </label>
-        <label>Start
+        <label><span data-i18n="form:start">Start </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="144"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
-        <label>End
+        <label><span data-i18n="form:end">End </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="145"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
@@ -1657,17 +1669,17 @@ pre {
 
 
     <div class="row seam-range">
-      <span>Segment 3</span>
+      <span><span data-i18n="form:segment">Segment </span>3</span>
       <span class="seam-inputs">
-        <label>Screen
+        <label><span data-i18n="form:screen">Screen </span>
 <input class="api seam-input" type="number" data-type="uint8" data-key="146"
   min="0" max="7" onchange="valueChangedHandler(this)" />
 </label>
-        <label>Start
+        <label><span data-i18n="form:start">Start </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="147"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
-        <label>End
+        <label><span data-i18n="form:end">End </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="148"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
@@ -1696,17 +1708,17 @@ pre {
 
 
     <div class="row seam-range">
-      <span>Segment 4</span>
+      <span><span data-i18n="form:segment">Segment </span>4</span>
       <span class="seam-inputs">
-        <label>Screen
+        <label><span data-i18n="form:screen">Screen </span>
 <input class="api seam-input" type="number" data-type="uint8" data-key="149"
   min="0" max="7" onchange="valueChangedHandler(this)" />
 </label>
-        <label>Start
+        <label><span data-i18n="form:start">Start </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="150"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
-        <label>End
+        <label><span data-i18n="form:end">End </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="151"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
@@ -1744,24 +1756,24 @@ pre {
 
     <div class="row">
 
-<label for="f41">Screen Count</label>
+<label for="f41" data-i18n="f:Screen Count">Screen Count</label>
 
       <select class="api" data-type="uint32" data-key="41" id="f41" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="1">1</option>
+      <option value="1" data-i18n-opt="o:1">1</option>
 
-      <option value="2">2</option>
+      <option value="2" data-i18n-opt="o:2">2</option>
 
-      <option value="3">3</option>
+      <option value="3" data-i18n-opt="o:3">3</option>
 
-      <option value="4">4</option>
+      <option value="4" data-i18n-opt="o:4">4</option>
 
-      <option value="5">5</option>
+      <option value="5" data-i18n-opt="o:5">5</option>
 
-      <option value="6">6</option>
+      <option value="6" data-i18n-opt="o:6">6</option>
 
-      <option value="7">7</option>
+      <option value="7" data-i18n-opt="o:7">7</option>
 
       </select>
     </div>
@@ -1789,7 +1801,7 @@ pre {
 
     <form class="row">
 
-<label for="f42">Speed X</label>
+<label for="f42" data-i18n="f:Speed X">Speed X</label>
 
       <span class="slider">
 
@@ -1829,7 +1841,7 @@ pre {
 
     <form class="row">
 
-<label for="f43">Speed Y</label>
+<label for="f43" data-i18n="f:Speed Y">Speed Y</label>
 
       <span class="slider">
 
@@ -1869,7 +1881,7 @@ pre {
 
     <div class="row">
 
-<label for="f44">Legacy seam fallback start (not layout offset)</label>
+<label for="f44" data-i18n="f:Legacy seam fallback start (not layout offset)">Legacy seam fallback start (not layout offset)</label>
 
 
 <input class="api" type="text" name="name44" data-type="int32" data-key="44"
@@ -1902,7 +1914,7 @@ pre {
 
     <div class="row">
 
-<label for="f45">Legacy seam fallback end (not layout offset)</label>
+<label for="f45" data-i18n="f:Legacy seam fallback end (not layout offset)">Legacy seam fallback end (not layout offset)</label>
 
 
 <input class="api" type="text" name="name45" data-type="int32" data-key="45"
@@ -1935,18 +1947,18 @@ pre {
 
     <div class="row">
 
-<label for="f47">Border Direction</label>
+<label for="f47" data-i18n="f:Border Direction">Border Direction</label>
 
       <select class="api" data-type="uint8" data-key="47" id="f47" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="1">Left</option>
+      <option value="1" data-i18n-opt="o:Left">Left</option>
 
-      <option value="2">Right</option>
+      <option value="2" data-i18n-opt="o:Right">Right</option>
 
-      <option value="4">Top</option>
+      <option value="4" data-i18n-opt="o:Top">Top</option>
 
-      <option value="5">Bottom</option>
+      <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
 
       </select>
     </div>
@@ -1974,18 +1986,18 @@ pre {
 
     <div class="row">
 
-<label for="f99">Chain Direction</label>
+<label for="f99" data-i18n="f:Chain Direction">Chain Direction</label>
 
       <select class="api" data-type="uint8" data-key="99" id="f99" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="1">Left</option>
+      <option value="1" data-i18n-opt="o:Left">Left</option>
 
-      <option value="2">Right</option>
+      <option value="2" data-i18n-opt="o:Right">Right</option>
 
-      <option value="4">Top</option>
+      <option value="4" data-i18n-opt="o:Top">Top</option>
 
-      <option value="5">Bottom</option>
+      <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
 
       </select>
     </div>
@@ -1996,7 +2008,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Seam ranges — Start/End show layout offset</h3>
+      <h3 class="sub" data-i18n="f:Seam ranges — Start/End show layout offset">Seam ranges — Start/End show layout offset</h3>
       <div class="group">
 
 
@@ -2018,17 +2030,17 @@ pre {
 
 
     <div class="row seam-range">
-      <span>Segment 1</span>
+      <span><span data-i18n="form:segment">Segment </span>1</span>
       <span class="seam-inputs">
-        <label>Screen
+        <label><span data-i18n="form:screen">Screen </span>
 <input class="api seam-input" type="number" data-type="uint8" data-key="152"
   min="0" max="7" onchange="valueChangedHandler(this)" />
 </label>
-        <label>Start
+        <label><span data-i18n="form:start">Start </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="153"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
-        <label>End
+        <label><span data-i18n="form:end">End </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="154"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
@@ -2057,17 +2069,17 @@ pre {
 
 
     <div class="row seam-range">
-      <span>Segment 2</span>
+      <span><span data-i18n="form:segment">Segment </span>2</span>
       <span class="seam-inputs">
-        <label>Screen
+        <label><span data-i18n="form:screen">Screen </span>
 <input class="api seam-input" type="number" data-type="uint8" data-key="155"
   min="0" max="7" onchange="valueChangedHandler(this)" />
 </label>
-        <label>Start
+        <label><span data-i18n="form:start">Start </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="156"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
-        <label>End
+        <label><span data-i18n="form:end">End </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="157"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
@@ -2096,17 +2108,17 @@ pre {
 
 
     <div class="row seam-range">
-      <span>Segment 3</span>
+      <span><span data-i18n="form:segment">Segment </span>3</span>
       <span class="seam-inputs">
-        <label>Screen
+        <label><span data-i18n="form:screen">Screen </span>
 <input class="api seam-input" type="number" data-type="uint8" data-key="158"
   min="0" max="7" onchange="valueChangedHandler(this)" />
 </label>
-        <label>Start
+        <label><span data-i18n="form:start">Start </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="159"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
-        <label>End
+        <label><span data-i18n="form:end">End </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="160"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
@@ -2135,17 +2147,17 @@ pre {
 
 
     <div class="row seam-range">
-      <span>Segment 4</span>
+      <span><span data-i18n="form:segment">Segment </span>4</span>
       <span class="seam-inputs">
-        <label>Screen
+        <label><span data-i18n="form:screen">Screen </span>
 <input class="api seam-input" type="number" data-type="uint8" data-key="161"
   min="0" max="7" onchange="valueChangedHandler(this)" />
 </label>
-        <label>Start
+        <label><span data-i18n="form:start">Start </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="162"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
-        <label>End
+        <label><span data-i18n="form:end">End </span>
 <input class="api seam-input" type="number" data-type="uint16" data-key="163"
   min="0" max="65535" onchange="valueChangedHandler(this)" />
 </label>
@@ -2164,7 +2176,7 @@ pre {
       </section>
 
       <section data-section="keyboard" aria-labelledby="keyboard-title" hidden>
-        <h2 id="keyboard-title">Keyboard &amp; Mouse</h2>
+        <h2 id="keyboard-title" data-i18n="sec:keyboard">Keyboard &amp; Mouse</h2>
 
 
 
@@ -2291,7 +2303,7 @@ pre {
 
 
 
-      <h3 class="sub">Mouse</h3>
+      <h3 class="sub" data-i18n="f:Mouse">Mouse</h3>
       <div class="group">
 
 
@@ -2314,7 +2326,7 @@ pre {
 
     <div class="row">
 
-<label for="f71">Force Mouse Boot Mode</label>
+<label for="f71" data-i18n="f:Force Mouse Boot Mode">Force Mouse Boot Mode</label>
 
 
 <input class="api switch" type="checkbox" name="name71" data-type="uint8" data-key="71"
@@ -2345,7 +2357,7 @@ pre {
 
     <div class="row">
 
-<label for="f75">Enable Acceleration</label>
+<label for="f75" data-i18n="f:Enable Acceleration">Enable Acceleration</label>
 
 
 <input class="api switch" type="checkbox" name="name75" data-type="uint8" data-key="75"
@@ -2376,7 +2388,7 @@ pre {
 
     <form class="row">
 
-<label for="f77">Jump Threshold</label>
+<label for="f77" data-i18n="f:Jump Threshold">Jump Threshold</label>
 
       <span class="slider">
 
@@ -2399,7 +2411,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Keyboard</h3>
+      <h3 class="sub" data-i18n="f:Keyboard">Keyboard</h3>
       <div class="group">
 
 
@@ -2422,7 +2434,7 @@ pre {
 
     <div class="row">
 
-<label for="f72">Force KBD Boot Protocol</label>
+<label for="f72" data-i18n="f:Force KBD Boot Protocol">Force KBD Boot Protocol</label>
 
 
 <input class="api switch" type="checkbox" name="name72" data-type="uint8" data-key="72"
@@ -2453,7 +2465,7 @@ pre {
 
     <div class="row">
 
-<label for="f73">KBD LED as Indicator</label>
+<label for="f73" data-i18n="f:KBD LED as Indicator">KBD LED as Indicator</label>
 
 
 <input class="api switch" type="checkbox" name="name73" data-type="uint8" data-key="73"
@@ -2484,7 +2496,7 @@ pre {
 
     <div class="row">
 
-<label for="f76">Enforce Ports</label>
+<label for="f76" data-i18n="f:Enforce Ports">Enforce Ports</label>
 
 
 <input class="api switch" type="checkbox" name="name76" data-type="uint8" data-key="76"
@@ -2498,7 +2510,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Status LED</h3>
+      <h3 class="sub" data-i18n="f:Status LED">Status LED</h3>
       <div class="group">
 
 
@@ -2521,18 +2533,18 @@ pre {
 
     <div class="row">
 
-<label for="f101">Turn off</label>
+<label for="f101" data-i18n="f:Turn off">Turn off</label>
 
       <select class="api" data-type="uint8" data-key="101" id="f101" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="0">Never</option>
+      <option value="0" data-i18n-opt="o:Never">Never</option>
 
-      <option value="1">When idle</option>
+      <option value="1" data-i18n-opt="o:When idle">When idle</option>
 
-      <option value="2">After a switch</option>
+      <option value="2" data-i18n-opt="o:After a switch">After a switch</option>
 
-      <option value="3">Always</option>
+      <option value="3" data-i18n-opt="o:Always">Always</option>
 
       </select>
     </div>
@@ -2560,24 +2572,24 @@ pre {
 
     <div class="row">
 
-<label for="f102">After</label>
+<label for="f102" data-i18n="f:After">After</label>
 
       <select class="api" data-type="uint16" data-key="102" id="f102" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="5">5 seconds</option>
+      <option value="5" data-i18n-opt="o:5 seconds">5 seconds</option>
 
-      <option value="10">10 seconds</option>
+      <option value="10" data-i18n-opt="o:10 seconds">10 seconds</option>
 
-      <option value="30">30 seconds</option>
+      <option value="30" data-i18n-opt="o:30 seconds">30 seconds</option>
 
-      <option value="60">1 minute</option>
+      <option value="60" data-i18n-opt="o:1 minute">1 minute</option>
 
-      <option value="300">5 minutes</option>
+      <option value="300" data-i18n-opt="o:5 minutes">5 minutes</option>
 
-      <option value="900">15 minutes</option>
+      <option value="900" data-i18n-opt="o:15 minutes">15 minutes</option>
 
-      <option value="3600">1 hour</option>
+      <option value="3600" data-i18n-opt="o:1 hour">1 hour</option>
 
       </select>
     </div>
@@ -2589,7 +2601,7 @@ pre {
   </div>
 
 
-        <p class="hint">When idle: any key or mouse move turns it back on. Config mode always blinks.</p>
+        <p class="hint" data-i18n="hint:idleWake">When idle: any key or mouse move turns it back on. Config mode always blinks.</p>
 
 
 
@@ -2700,7 +2712,7 @@ pre {
 
 
 
-      <h3 class="sub">Power</h3>
+      <h3 class="sub" data-i18n="f:Power">Power</h3>
       <div class="group">
 
 
@@ -2723,14 +2735,14 @@ pre {
 
     <div class="row">
 
-<label for="f103">Sleep sync</label>
+<label for="f103" data-i18n="f:Sleep sync">Sleep sync</label>
 
       <select class="api" data-type="uint8" data-key="103" id="f103" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="0">Off</option>
+      <option value="0" data-i18n-opt="o:Off">Off</option>
 
-      <option value="1">On</option>
+      <option value="1" data-i18n-opt="o:On">On</option>
 
       </select>
     </div>
@@ -2758,24 +2770,24 @@ pre {
 
     <div class="row">
 
-<label for="f104">Sleep when idle</label>
+<label for="f104" data-i18n="f:Sleep when idle">Sleep when idle</label>
 
       <select class="api" data-type="uint8" data-key="104" id="f104" onchange="redrawLayout()" required>
       <option disabled selected value></option>
 
-      <option value="0">Never</option>
+      <option value="0" data-i18n-opt="o:Never">Never</option>
 
-      <option value="255">Immediately</option>
+      <option value="255" data-i18n-opt="o:Immediately">Immediately</option>
 
-      <option value="1">1 minute</option>
+      <option value="1" data-i18n-opt="o:1 minute">1 minute</option>
 
-      <option value="15">15 minutes</option>
+      <option value="15" data-i18n-opt="o:15 minutes">15 minutes</option>
 
-      <option value="30">30 minutes</option>
+      <option value="30" data-i18n-opt="o:30 minutes">30 minutes</option>
 
-      <option value="60">1 hour</option>
+      <option value="60" data-i18n-opt="o:1 hour">1 hour</option>
 
-      <option value="120">2 hours</option>
+      <option value="120" data-i18n-opt="o:2 hours">2 hours</option>
 
       </select>
     </div>
@@ -2787,15 +2799,15 @@ pre {
   </div>
 
 
-        <p class="hint">Sleep sync: when the computer you're using goes to sleep, the other one
+        <p class="hint" data-i18n="hint:sleepSync">Sleep sync: when the computer you're using goes to sleep, the other one
           sleeps too. Sleep when idle: if the other computer is asleep, the computer
           you're using sleeps after this long with no input. Immediately: it sleeps as soon as
           the other computer goes to sleep.</p>
       </section>
 
       <section data-section="hotkeys" aria-labelledby="hotkeys-title" hidden>
-        <h2 id="hotkeys-title">Hotkeys</h2>
-        <p class="hint">Key names joined with +, for example lctrl+rshift+c+o.</p>
+        <h2 id="hotkeys-title" data-i18n="sec:hotkeys">Hotkeys</h2>
+        <p class="hint" data-i18n="hint:hotkeyFormat">Key names joined with +, for example lctrl+rshift+c+o.</p>
 
 
 
@@ -2942,7 +2954,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="0">
-      <label for="h0">output_toggle</label>
+      <label for="h0" data-i18n="f:output_toggle">output_toggle</label>
       <input id="h0" class="hotkey-text" type="text" data-hotkey-key="110"
              data-action-name="output_toggle" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -2970,7 +2982,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="1">
-      <label for="h1">mouse_zoom</label>
+      <label for="h1" data-i18n="f:mouse_zoom">mouse_zoom</label>
       <input id="h1" class="hotkey-text" type="text" data-hotkey-key="112"
              data-action-name="mouse_zoom" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -2998,7 +3010,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="2">
-      <label for="h2">switch_lock</label>
+      <label for="h2" data-i18n="f:switch_lock">switch_lock</label>
       <input id="h2" class="hotkey-text" type="text" data-hotkey-key="114"
              data-action-name="switch_lock" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3026,7 +3038,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="3">
-      <label for="h3">screen_lock</label>
+      <label for="h3" data-i18n="f:screen_lock">screen_lock</label>
       <input id="h3" class="hotkey-text" type="text" data-hotkey-key="116"
              data-action-name="screen_lock" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3054,7 +3066,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="4">
-      <label for="h4">gaming_mode</label>
+      <label for="h4" data-i18n="f:gaming_mode">gaming_mode</label>
       <input id="h4" class="hotkey-text" type="text" data-hotkey-key="118"
              data-action-name="gaming_mode" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3082,7 +3094,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="5">
-      <label for="h5">screensaver_pong</label>
+      <label for="h5" data-i18n="f:screensaver_pong">screensaver_pong</label>
       <input id="h5" class="hotkey-text" type="text" data-hotkey-key="120"
              data-action-name="screensaver_pong" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3110,7 +3122,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="6">
-      <label for="h6">screensaver_jitter</label>
+      <label for="h6" data-i18n="f:screensaver_jitter">screensaver_jitter</label>
       <input id="h6" class="hotkey-text" type="text" data-hotkey-key="122"
              data-action-name="screensaver_jitter" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3138,7 +3150,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="7">
-      <label for="h7">screensaver_disable</label>
+      <label for="h7" data-i18n="f:screensaver_disable">screensaver_disable</label>
       <input id="h7" class="hotkey-text" type="text" data-hotkey-key="124"
              data-action-name="screensaver_disable" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3166,7 +3178,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="8">
-      <label for="h8">wipe_config</label>
+      <label for="h8" data-i18n="f:wipe_config">wipe_config</label>
       <input id="h8" class="hotkey-text" type="text" data-hotkey-key="126"
              data-action-name="wipe_config" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3194,7 +3206,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="9">
-      <label for="h9">screen_seam</label>
+      <label for="h9" data-i18n="f:screen_seam">screen_seam</label>
       <input id="h9" class="hotkey-text" type="text" data-hotkey-key="128"
              data-action-name="screen_seam" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3222,7 +3234,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="10">
-      <label for="h10">config_mode</label>
+      <label for="h10" data-i18n="f:config_mode">config_mode</label>
       <input id="h10" class="hotkey-text" type="text" data-hotkey-key="130"
              data-action-name="config_mode" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3250,7 +3262,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="11">
-      <label for="h11">firmware_upgrade_a</label>
+      <label for="h11" data-i18n="f:firmware_upgrade_a">firmware_upgrade_a</label>
       <input id="h11" class="hotkey-text" type="text" data-hotkey-key="132"
              data-action-name="firmware_upgrade_a" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3278,7 +3290,7 @@ pre {
 
 
     <div class="row hotkey-field" data-hotkey-action="12">
-      <label for="h12">firmware_upgrade_b</label>
+      <label for="h12" data-i18n="f:firmware_upgrade_b">firmware_upgrade_b</label>
       <input id="h12" class="hotkey-text" type="text" data-hotkey-key="134"
              data-action-name="firmware_upgrade_b" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -3294,7 +3306,7 @@ pre {
       </section>
 
       <section data-section="clipboard" aria-labelledby="clipboard-title" hidden>
-        <h2 id="clipboard-title">Clipboard</h2>
+        <h2 id="clipboard-title" data-i18n="sec:clipboard">Clipboard</h2>
 
 
 
@@ -3422,7 +3434,7 @@ pre {
 
     <div class="row">
 
-<label for="f89">Block clipboard A to B</label>
+<label for="f89" data-i18n="f:Block clipboard A to B">Block clipboard A to B</label>
 
 
 <input class="api switch" type="checkbox" name="name89" data-type="uint8" data-key="89"
@@ -3453,7 +3465,7 @@ pre {
 
     <div class="row">
 
-<label for="f90">Block clipboard B to A</label>
+<label for="f90" data-i18n="f:Block clipboard B to A">Block clipboard B to A</label>
 
 
 <input class="api switch" type="checkbox" name="name90" data-type="uint8" data-key="90"
@@ -3484,7 +3496,7 @@ pre {
 
     <form class="row">
 
-<label for="f100">Clipboard size cap (MB)</label>
+<label for="f100" data-i18n="f:Clipboard size cap (MB)">Clipboard size cap (MB)</label>
 
       <span class="slider">
 
@@ -3511,7 +3523,7 @@ pre {
       </section>
 
       <section data-section="status" aria-labelledby="status-title" hidden>
-        <h2 id="status-title">Status</h2>
+        <h2 id="status-title" data-i18n="sec:status">Status</h2>
 
 
 
@@ -3535,7 +3547,7 @@ pre {
 
 <div class="row">
 
-<label for="f78">This board FW version</label>
+<label for="f78" data-i18n="f:This board FW version">This board FW version</label>
 
 
 <input class="api" type="text" name="name78" data-type="uint16" data-key="78"
@@ -3568,7 +3580,7 @@ pre {
 
 <div class="row">
 
-<label for="f84">Other board FW version</label>
+<label for="f84" data-i18n="f:Other board FW version">Other board FW version</label>
 
 
 <input class="api" type="text" name="name84" data-type="uint16" data-key="84"
@@ -3601,7 +3613,7 @@ pre {
 
 <div class="row">
 
-<label for="f79">Running FW checksum</label>
+<label for="f79" data-i18n="f:Running FW checksum">Running FW checksum</label>
 
 
 <input class="api content" type="text" name="name79" data-type="uint32" data-key="79"
@@ -3634,7 +3646,7 @@ pre {
 
 <div class="row">
 
-<label for="f85">Other board FW checksum</label>
+<label for="f85" data-i18n="f:Other board FW checksum">Other board FW checksum</label>
 
 
 <input class="api content" type="text" name="name85" data-type="uint32" data-key="85"
@@ -3667,7 +3679,7 @@ pre {
 
 <div class="row">
 
-<label for="f83">Build</label>
+<label for="f83" data-i18n="f:Build">Build</label>
 
 
 <input class="api" type="text" name="name83" data-type="uint8" data-key="83"
@@ -3753,7 +3765,7 @@ pre {
 
 <div class="row">
 
-<label for="f88">Paired helper</label>
+<label for="f88" data-i18n="f:Paired helper">Paired helper</label>
 
 
 <input class="api content" type="text" name="name88" data-type="uint8" data-key="88"
@@ -3768,7 +3780,7 @@ pre {
 
 
       </div>
-      <h3 class="sub">Channel drops (since this boot)</h3>
+      <h3 class="sub" data-i18n="f:Channel drops (since this boot)">Channel drops (since this boot)</h3>
       <div class="group">
 
 
@@ -3792,7 +3804,7 @@ pre {
 
 <div class="row">
 
-<label for="f91">Reports not taken</label>
+<label for="f91" data-i18n="f:Reports not taken">Reports not taken</label>
 
 
 <input class="api content" type="text" name="name91" data-type="uint32" data-key="91"
@@ -3825,7 +3837,7 @@ pre {
 
 <div class="row">
 
-<label for="f92">From peer board</label>
+<label for="f92" data-i18n="f:From peer board">From peer board</label>
 
 
 <input class="api content" type="text" name="name92" data-type="uint32" data-key="92"
@@ -3858,7 +3870,7 @@ pre {
 
 <div class="row">
 
-<label for="f93">Outbound refused</label>
+<label for="f93" data-i18n="f:Outbound refused">Outbound refused</label>
 
 
 <input class="api content" type="text" name="name93" data-type="uint32" data-key="93"
@@ -3891,7 +3903,7 @@ pre {
 
 <div class="row">
 
-<label for="f94">Inter-board refused</label>
+<label for="f94" data-i18n="f:Inter-board refused">Inter-board refused</label>
 
 
 <input class="api content" type="text" name="name94" data-type="uint32" data-key="94"
@@ -3924,7 +3936,7 @@ pre {
 
 <div class="row">
 
-<label for="f95">Peer orphan packets</label>
+<label for="f95" data-i18n="f:Peer orphan packets">Peer orphan packets</label>
 
 
 <input class="api content" type="text" name="name95" data-type="uint32" data-key="95"
@@ -3957,7 +3969,7 @@ pre {
 
 <div class="row">
 
-<label for="f96">Peer frames truncated</label>
+<label for="f96" data-i18n="f:Peer frames truncated">Peer frames truncated</label>
 
 
 <input class="api content" type="text" name="name96" data-type="uint32" data-key="96"
@@ -3990,7 +4002,7 @@ pre {
 
 <div class="row">
 
-<label for="f97">Relay queue refused</label>
+<label for="f97" data-i18n="f:Relay queue refused">Relay queue refused</label>
 
 
 <input class="api content" type="text" name="name97" data-type="uint32" data-key="97"
@@ -4005,20 +4017,20 @@ pre {
 
   </div>
 
-        <h3>Cursor transition trace</h3>
+        <h3 data-i18n="status:cursorTrace">Cursor transition trace</h3>
         <div class="group">
-          <div class="row"><button type="button" class="online" onclick="readCursorTraceHandler()">Read trace</button></div>
-          <pre id="cursorTrace">No trace read.</pre>
+          <div class="row"><button type="button" class="online" onclick="readCursorTraceHandler()" data-i18n="status:readTrace">Read trace</button></div>
+          <pre id="cursorTrace" data-i18n="status:noTrace">No trace read.</pre>
         </div>
       </section>
 
       <section data-section="service" aria-labelledby="service-title" hidden>
-        <h2 id="service-title">Service</h2>
+        <h2 id="service-title" data-i18n="sec:service">Service</h2>
         <div class="group" id="service-buttons">
-          <div class="row"><span>Blink this board's LED</span><button type="button" class="online" data-handler="blinkHandler">Blink</button></div>
-          <div class="row"><span>Blink both boards' LEDs</span><button type="button" class="online" data-handler="blinkBothHandler">Blink both</button></div>
-          <div class="row"><span>Reboot into the bootloader for a firmware upgrade</span><button type="button" class="online" data-handler="enterBootloaderHandler" data-arm="Click again to reboot">Bootloader</button></div>
-          <div class="row"><span>Erase every setting and the helper pairing</span><button type="button" class="online" data-handler="wipeConfigHandler" data-arm="Click again to wipe">Wipe Config</button></div>
+          <div class="row"><span data-i18n="service:blinkThis">Blink this board's LED</span><button type="button" class="online" data-handler="blinkHandler" data-i18n="service:blink">Blink</button></div>
+          <div class="row"><span data-i18n="service:blinkBoth">Blink both boards' LEDs</span><button type="button" class="online" data-handler="blinkBothHandler" data-i18n="service:blinkBothBtn">Blink both</button></div>
+          <div class="row"><span data-i18n="service:bootloader">Reboot into the bootloader for a firmware upgrade</span><button type="button" class="online" data-handler="enterBootloaderHandler" data-arm="Click again to reboot" data-i18n="service:bootloaderBtn" data-i18n-arm="service:armReboot">Bootloader</button></div>
+          <div class="row"><span data-i18n="service:wipe">Erase every setting and the helper pairing</span><button type="button" class="online" data-handler="wipeConfigHandler" data-arm="Click again to wipe" data-i18n="service:wipeBtn" data-i18n-arm="service:armWipe">Wipe Config</button></div>
         </div>
       </section>
       </fieldset>
@@ -4027,7 +4039,271 @@ pre {
 </div>
 
   <script>
-  const mgmtReportId = 6;
+  /* ==========================================================================
+ * i18n — 中英双语界面（移植自 Movio 的 i18n 模块，GPL-3.0）
+ *
+ * 设计：页面上每个可翻译元素的英文原文留在 HTML 里（作为兜底与回归基准），
+ * 元素带 data-i18n 属性（值是 slug），本文件按 slug 查中文。
+ * 这样英文版永远是模板原文，不会因为翻译漏项而出现空白。
+ *
+ * 可选属性：
+ *   data-i18n            文本（textContent）
+ *   data-i18n-title      title 属性
+ *   data-i18n-arm        data-arm 属性（按钮二次确认文案）
+ *   data-i18n-aria       aria-label
+ *   data-i18n-ph         placeholder
+ * ========================================================================== */
+
+const I18N = (function () {
+  "use strict";
+
+  /* 字典：slug -> 中文。缺项时回退到元素自身的英文原文。 */
+  const ZH = {
+    "sec:desk": "桌面",
+    "sec:keyboard": "键盘与鼠标",
+    "sec:hotkeys": "热键",
+    "sec:clipboard": "剪贴板",
+    "sec:status": "状态",
+    "sec:service": "维护",
+    "ui:connect": "连接",
+    "ui:read": "读取",
+    "ui:save": "保存",
+    "ui:exit": "退出",
+    "ui:notConnected": "未连接",
+    "ui:connectedConfig": "已连接 — 配置模式",
+    "ui:connectedConfigError": "未连接 — ",
+    "warn:noWebhid": "此浏览器不支持 WebHID。",
+    "warn:noWebhidBody": "请用 Chrome 或其他 Chromium 内核浏览器打开本页，才能连上板子。",
+    "refuse:saveRefused": "保存被拒绝。",
+    "desk:connectToSee": "连接后即可看到你的显示器布局。",
+    "hint:dragLabel": "拖动标签条可以移动整台电脑；把 Main 拖到本机最后一个编号屏上可以翻转排列方向。拖动过程中就会校验吸附位置。点一台电脑可以看它下面的设置。沿接缝的偏移量存在 Advanced 里的 Segment Start / End。",
+    "hint:saveThenTry": "保存后，保持本页连接再试布局。要多屏跳转正确，等 helper 显示「已连接并配对 — 配置模式」。如果它显示「设备在配置模式」，请先按 Exit 再测多屏跳转。进出配置模式都会重启，5 分钟无操作会自动退出。在 Mac 上，先按 Exit 或等超时之前，请在访达里推出 DESKHOP 盘 —— 已挂载的盘突然消失会让 macOS 的磁盘挂载器卡住。",
+    "desk:outputA": "输出 A",
+    "desk:outputB": "输出 B",
+    "desk:advanced": "高级",
+    "hint:idleWake": "空闲时：任意按键或鼠标移动都会唤醒。配置模式一定会闪灯。",
+    "hint:sleepSync": "睡眠同步：你正在用的电脑睡了，另一台也一起睡。空闲时睡眠：如果另一台已经睡了，你正在用的这台在这段时间没有输入后也睡。「立即」表示另一台一睡它就跟着睡。",
+    "hint:hotkeyFormat": "键名用 + 连接，例如 lctrl+rshift+c+o。",
+    "status:cursorTrace": "光标跳转追踪",
+    "status:readTrace": "读取追踪",
+    "status:noTrace": "尚未读取追踪。",
+    "service:blinkThis": "让本板 LED 闪烁",
+    "service:blinkBoth": "让两块板的 LED 一起闪",
+    "service:bootloader": "重启进入引导模式以升级固件",
+    "service:wipe": "清除所有设置与 helper 配对信息",
+    "service:blink": "闪烁",
+    "service:blinkBothBtn": "双闪",
+    "service:bootloaderBtn": "引导模式",
+    "service:wipeBtn": "清除配置",
+    "service:armReboot": "再点一次即重启",
+    "service:armWipe": "再点一次即清除",
+    "layout:main": "Main",
+    "layout:monitorLayout": "显示器布局",
+    "layout:releaseToApply": "松开即应用。",
+    "layout:segmentsNotSet": "分段尚未设置。移动一块显示器即可设置。",
+    "layout:notAddedMax": "未添加：每台电脑最多 7 块显示器。",
+    "layout:notMovedAxis": "未移动：请把显示器放到主屏的旁边、上方或下方。",
+    "layout:notMovedSeam": "未移动：主屏必须紧贴另一台电脑。",
+    "layout:notMovedOverlap": "未移动：两台电脑会重叠。请让它们边缘相接。",
+    "layout:notRemovedMain": "未移除：每台电脑的主屏不能删。",
+    "layout:customInAdvanced": "自定义值在「高级」里设置。在这里移动显示器会覆盖它们。",
+    "page:custom": "自定义",
+    "page:detected": "检测到：",
+    "page:monitorSize": "显示器尺寸",
+    "page:speed": "速度",
+    "page:speedY": "速度 Y",
+    "page:other": "其他",
+    "page:widthPx": "宽度（像素）",
+    "page:heightPx": "高度（像素）",
+    "page:mainFeelsDifferent": "主屏的手感和其它屏略有不同。",
+    "page:speedClampLow": "该指针速度需要小于 1，页面按 1 处理。",
+    "page:speedClampHigh": "该指针速度需要大于 128，页面按 128 处理。",
+    "page:speedYFollowsShape": "速度 Y 跟随屏幕形状，所以两个方向手感一致。",
+    "page:output": "输出 ",
+    "form:segment": "分段 ",
+    "form:screen": "屏幕 ",
+    "form:start": "起点 ",
+    "form:end": "终点 ",
+    "form:noTimeLimit": "0 = 不限时",
+    "form:secondsRange": "0 到略小于 4,295 秒",
+    "form:phOverrides": "capslock=lctrl",
+    "form:phPassthrough": "capslock, f1",
+    "f:After": "之后",
+    "f:Block clipboard A to B": "禁止 A → B 剪贴板",
+    "f:Block clipboard B to A": "禁止 B → A 剪贴板",
+    "f:Border Direction": "接缝方向",
+    "f:Build": "构建",
+    "f:Chain Direction": "屏幕排列方向",
+    "f:Channel drops (since this boot)": "通道丢包（自本次启动）",
+    "f:Clipboard size cap (MB)": "剪贴板上限（MB）",
+    "f:Cursor Park Position": "光标停放位置",
+    "f:Enable Acceleration": "启用鼠标加速",
+    "f:Enforce Ports": "固定端口",
+    "f:Force KBD Boot Protocol": "强制键盘引导协议",
+    "f:Force Mouse Boot Mode": "强制鼠标引导模式",
+    "f:From peer board": "来自对面板",
+    "f:Idle Time (seconds)": "空闲时间（秒）",
+    "f:Inter-board refused": "板间拒绝",
+    "f:Jump Threshold": "跨越阈值",
+    "f:KBD LED as Indicator": "键盘 LED 作指示",
+    "f:Key mapping": "按键映射",
+    "f:Keyboard": "键盘",
+    "f:Legacy seam fallback end (not layout offset)": "旧版接缝回退终点（不是布局偏移）",
+    "f:Legacy seam fallback start (not layout offset)": "旧版接缝回退起点（不是布局偏移）",
+    "f:Max Time (seconds)": "最长时间（秒）",
+    "f:Mode": "模式",
+    "f:Mouse": "鼠标",
+    "f:Only If Inactive": "仅当未活动",
+    "f:Operating System": "操作系统",
+    "f:Other board FW checksum": "对面固件校验和",
+    "f:Other board FW version": "对面固件版本",
+    "f:Outbound refused": "出站拒绝",
+    "f:Paired helper": "已配对 helper",
+    "f:Peer frames truncated": "对面帧被截断",
+    "f:Peer orphan packets": "对面孤立包",
+    "f:Pointer speed": "指针速度",
+    "f:Power": "电源",
+    "f:Relay queue refused": "中继队列拒绝",
+    "f:Reports not taken": "未接收的报文",
+    "f:Running FW checksum": "运行固件校验和",
+    "f:Screen Count": "屏幕数量",
+    "f:Screensaver": "屏保",
+    "f:Seam ranges — Start/End show layout offset": "接缝分段 —— Start/End 是布局偏移",
+    "f:Sleep sync": "睡眠同步",
+    "f:Sleep when idle": "空闲多久后睡眠",
+    "f:Same speed both directions": "两个方向同速",
+    "f:Speed X": "速度 X",
+    "f:Speed Y": "速度 Y",
+    "f:Status LED": "状态 LED",
+    "f:Swap Ctrl and Cmd": "交换 Ctrl 与 Cmd",
+    "f:This board FW version": "本板固件版本",
+    "f:Turn off": "关闭",
+    "o:Off": "关",
+    "o:On": "开",
+    "o:Linux": "Linux",
+    "o:MacOS": "macOS",
+    "o:Windows": "Windows",
+    "o:Android": "Android",
+    "o:Other": "其他",
+    "o:Left": "左",
+    "o:Right": "右",
+    "o:Top": "上",
+    "o:Bottom": "下",
+    "o:Previous": "上一次",
+    "o:Disabled": "关闭",
+    "o:Pong": "乒乓",
+    "o:Jitter": "抖动",
+    "o:Never": "从不",
+    "o:Immediately": "立即",
+    "o:1 minute": "1 分钟",
+    "o:15 minutes": "15 分钟",
+    "o:30 minutes": "30 分钟",
+    "o:1 hour": "1 小时",
+    "o:2 hours": "2 小时",
+    "f:output_toggle": "切换输出",
+    "f:mouse_zoom": "慢速鼠标",
+    "f:switch_lock": "禁止跨屏",
+    "f:screen_lock": "锁定两台电脑",
+    "f:gaming_mode": "游戏模式",
+    "f:screensaver_pong": "屏保（乒乓）",
+    "f:screensaver_jitter": "屏保（抖动）",
+    "f:screensaver_disable": "关闭屏保",
+    "f:wipe_config": "清除配置",
+    "f:screen_seam": "保存接缝高度",
+    "f:config_mode": "配置模式",
+    "f:firmware_upgrade_a": "升级固件（A 板）",
+    "f:firmware_upgrade_b": "升级固件（B 板）",
+    "f:Key overrides": "按键重映射",
+    "f:Passthrough keys": "透传按键",
+    "o:Always": "总是",
+    "o:When idle": "空闲时",
+    "o:After a switch": "切换之后",
+    "o:5 seconds": "5 秒",
+    "o:10 seconds": "10 秒",
+    "o:30 seconds": "30 秒",
+    "o:5 minutes": "5 分钟",
+    "refuse:tailSingular": " 个字段需要修正；未发送任何数据。",
+    "refuse:tailPlural": " 个字段需要修正；未发送任何数据。",
+    "page:speedXLabel": "速度 X",
+    "page:speedYLabel": "速度 Y",
+    "page:noteWindows": "把这里设成 Windows 显示的鼠标指针速度（设置 → 蓝牙和其他设备 → 鼠标）。在「其他鼠标设置 → 指针选项」里关掉「提高指针精确度」。Windows 两个方向用同一个速度；「启用加速」只影响主屏。",
+    "page:crossingsEdge": " 跨屏会落在屏幕边缘。",
+    "page:customPrefix": "自定义：",
+    "page:moveSlider": " 拖动滑块与 Windows 对齐。",
+    "layout:gap": "未移动：两台电脑之间会留出空隙。请让它们边缘相接。",
+    "layout:corner": "未移动：两台电脑只会有一个角接触。请让一条边贴着另一条边。",
+    "layout:notMovedFlip": "未移动：把 Main 拖到最后一个编号屏上可以翻转排列，或者拖标签条移动整台电脑。",
+    "layout:openAdvanced": "打开「高级」",
+    "script:noBoardChosen": "未选择板子。",
+    "script:readingTrace": "正在读取追踪…",
+    "script:traceEmpty": "追踪为空。"
+
+  };
+
+  const ATTR_MAP = [
+    ["data-i18n", "textContent"],
+    ["data-i18n-title", "title"],
+    ["data-i18n-arm", "data-arm"],
+    ["data-i18n-aria", "aria-label"],
+    ["data-i18n-ph", "placeholder"]
+  ];
+
+  let lang = localStorage.getItem("dhp-lang") || "zh";
+  const originals = new WeakMap();
+
+  function t(slug, fallback) {
+    if (lang === "zh") {
+      const hit = ZH[slug];
+      if (hit !== undefined) return hit;
+    }
+    return fallback !== undefined ? fallback : slug;
+  }
+
+  function remember(el, prop) {
+    let rec = originals.get(el);
+    if (!rec) { rec = {}; originals.set(el, rec); }
+    if (!(prop in rec)) {
+      rec[prop] = prop === "textContent" ? el.textContent : el.getAttribute(prop);
+    }
+    return rec[prop];
+  }
+
+  function apply(root) {
+    const scope = root || document;
+    for (const [attr, prop] of ATTR_MAP) {
+      for (const el of scope.querySelectorAll("[" + attr + "]")) {
+        const english = remember(el, prop);
+        const text = t(el.getAttribute(attr), english);
+        if (prop === "textContent") el.textContent = text;
+        else if (text === null || text === undefined) el.removeAttribute(prop);
+        else el.setAttribute(prop, text);
+      }
+    }
+    for (const opt of scope.querySelectorAll("option[data-i18n-opt]")) {
+      const english = remember(opt, "textContent");
+      opt.textContent = t(opt.getAttribute("data-i18n-opt"), english);
+    }
+    for (const btn of scope.querySelectorAll("[data-lang-btn]")) {
+      btn.classList.toggle("active", btn.getAttribute("data-lang-btn") === lang);
+    }
+    document.documentElement.setAttribute("lang", lang === "zh" ? "zh-CN" : "en");
+  }
+
+  function setLang(next) {
+    lang = next === "en" ? "en" : "zh";
+    localStorage.setItem("dhp-lang", lang);
+    apply();
+  }
+
+  function toggle() { setLang(lang === "zh" ? "en" : "zh"); }
+
+  document.addEventListener("DOMContentLoaded", function () { apply(); });
+
+  return { t: t, apply: apply, setLang: setLang, toggle: toggle,
+           get lang() { return lang; } };
+})();
+
+const mgmtReportId = 6;
 var device;
 
 const packetType = {
@@ -4145,7 +4421,7 @@ async function connectHandler() {
 
   /* No board chosen: the prompt was cancelled or listed nothing. */
   if (!devices.length)
-    throw Error('No board chosen.');
+    throw Error(I18N.t('script:noBoardChosen', 'No board chosen.'));
 
   device = devices[0];
   await device.open();
@@ -4547,7 +4823,7 @@ async function handleCursorTraceReport(data) {
   if (index === 0xff) {
     const count = data[4];
     cursorTraceParts.clear();
-    document.getElementById('cursorTrace').textContent = count ? "Reading trace…" : "Trace is empty.";
+    document.getElementById('cursorTrace').textContent = count ? I18N.t('script:readingTrace', 'Reading trace…') : I18N.t('script:traceEmpty', 'Trace is empty.');
     for (let i = 0; i < count; i++) {
       await sendReport(packetType.getCursorTraceMsg, [i, 0]);
       await sendReport(packetType.getCursorTraceMsg, [i, 1]);
@@ -4710,8 +4986,8 @@ function layoutFromFields(fields) {
   const minY = Math.min(...a.concat(b).map(m => m.y));
   a.concat(b).forEach(m => {m.x -= minX; m.y -= minY;});
   bands.forEach(s => [s.start,s.end].forEach(p => {p[0] -= minX; p[1] -= minY;}));
-  return {outputs, bands, note:empty ? 'Segments are not set. Move a monitor to set them.' :
-    custom ? 'Custom values are set in Advanced. Moving a monitor here replaces them.' : ''};
+  return {outputs, bands, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
+    custom ? I18N.t('layout:customInAdvanced', 'Custom values are set in Advanced. Moving a monitor here replaces them.') : ''};
 }
 
 function fieldsFromLayout(layout) {
@@ -4719,9 +4995,9 @@ function fieldsFromLayout(layout) {
   const bounds = ms => [0,1].map(axis => [Math.min(...ms.map(m => at(m, axis))), Math.max(...ms.map(m => at(m, axis)))+1]);
   const [boxA, boxB] = [bounds(a), bounds(b)];
   const overlap = [0,1].map(axis => Math.min(boxA[axis][1], boxB[axis][1]) - Math.max(boxA[axis][0], boxB[axis][0]));
-  if (overlap.some(v => v < 0)) return {refused:'Not moved: that leaves a gap between the computers. Put them edge to edge.'};
-  if (overlap.every(v => v > 0)) return {refused:'Not moved: the computers would overlap. Put them edge to edge.'};
-  if (overlap.every(v => v === 0)) return {refused:'Not moved: the computers would touch only at a corner. Put an edge against an edge.'};
+  if (overlap.some(v => v < 0)) return {refused:I18N.t('layout:gap', 'Not moved: that leaves a gap between the computers. Put them edge to edge.')};
+  if (overlap.every(v => v > 0)) return {refused:I18N.t('layout:notMovedOverlap', 'Not moved: the computers would overlap. Put them edge to edge.')};
+  if (overlap.every(v => v === 0)) return {refused:I18N.t('layout:corner', 'Not moved: the computers would touch only at a corner. Put an edge against an edge.')};
   const normal = overlap[0] === 0 ? 0 : 1, tangent = 1-normal;
   const forward = boxA[normal][1] === boxB[normal][0];
   const seam = boxA[normal][forward ? 1 : 0];
@@ -4734,7 +5010,7 @@ function fieldsFromLayout(layout) {
     if (ms.length > 1) {
       const dx = ms[1].x-ms[0].x, dy = ms[1].y-ms[0].y;
       chain = dx < 0 ? 1 : dx > 0 ? 2 : dy < 0 ? 4 : 5;
-      if (chain === borders[i]) return {refused:'Not moved: put the main monitor next to the other computer.'};
+      if (chain === borders[i]) return {refused:I18N.t('layout:notMovedSeam', 'Not moved: put the main monitor next to the other computer.')};
     }
     fields[base+1] = ms.length; fields[98+i] = chain; fields[base+7] = borders[i];
   }
@@ -4764,22 +5040,22 @@ function moveMonitor(layout, gesture) {
   const line = (from, [dx, dy], count) => Array.from({length:count}, (_, n) => ({number:n+1, x:from.x+n*dx, y:from.y+n*dy}));
   let monitors;
   if (gesture.add > 0) {
-    if (ms.length >= 7) return {layout, refused:'Not added: a computer holds at most 7 monitors.'};
+    if (ms.length >= 7) return {layout, refused:I18N.t('layout:notAddedMax', 'Not added: a computer holds at most 7 monitors.')};
     monitors = line(main, dir, ms.length+1);
   } else if (gesture.add < 0) {
-    if (ms.length < 2) return {layout, refused:'Not removed: a computer keeps its main monitor.'};
+    if (ms.length < 2) return {layout, refused:I18N.t('layout:notRemovedMain', 'Not removed: a computer keeps its main monitor.')};
     monitors = ms.slice(0, -1);
   } else if (!gesture.monitor || ms.length < 2) {
     monitors = ms.map(m => ({...m, x:m.x+gesture.dx, y:m.y+gesture.dy}));
   } else if (gesture.monitor === 1) {
     if (last.x !== main.x+gesture.dx || last.y !== main.y+gesture.dy)
-      return {layout, refused:`Not moved: drop Main on monitor ${last.number} to flip it, or drag the label to move the whole computer.`};
+      return {layout, refused:I18N.t('layout:notMovedFlip', 'Not moved: drop Main on the last monitor to flip it, or drag the label to move the whole computer.')};
     monitors = line(last, dir.map(v => -v), ms.length);
   } else {
     const m = ms[gesture.monitor-1];
     const d = [m.x+gesture.dx-main.x, m.y+gesture.dy-main.y];
     const along = dir[0] ? 0 : 1, axis = d[1-along] ? 1-along : along;
-    if (!d[axis]) return {layout, refused:'Not moved: drop a monitor beside, above or below the main monitor.'};
+    if (!d[axis]) return {layout, refused:I18N.t('layout:notMovedAxis', 'Not moved: drop a monitor beside, above or below the main monitor.')};
     monitors = line(main, axis ? [0, Math.sign(d[1])] : [Math.sign(d[0]), 0], ms.length);
   }
   const outputs = layout.outputs.map(p => p === o ? {...o, monitors} : p);
@@ -4800,12 +5076,12 @@ function renderLayout(layout) {
   const groups = layout.outputs.map(o => {
     const left = Math.min(...o.monitors.map(m => m.x))*100+12, top = Math.min(...o.monitors.map(m => m.y))*100+12;
     const right = Math.max(...o.monitors.map(m => m.x))*100+88;
-    return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="Output ${o.letter}: ${o.os}"><g class="layout-handle"><rect x="${left}" y="${top}" width="${right-left}" height="18" rx="5"/><text x="${(left+right)/2}" y="${top+13}">${right-left > 76 ? 'Output ' : ''}${o.letter} · ${o.os}</text></g>${o.monitors.map(m =>
-      `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+36}" width="76" height="52" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+68}">${m.number === 1 ? 'Main' : m.number}</text></g>`).join('')}</g>`;
+    return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)}: ${I18N.t('o:' + o.os, o.os)}"><g class="layout-handle"><rect x="${left}" y="${top}" width="${right-left}" height="18" rx="5"/><text x="${(left+right)/2}" y="${top+13}">${right-left > 76 ? 'Output ' : ''}${o.letter} · ${I18N.t('o:' + o.os, o.os)}</text></g>${o.monitors.map(m =>
+      `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+36}" width="76" height="52" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+68}">${m.number === 1 ? I18N.t('layout:main', 'Main') : m.number}</text></g>`).join('')}</g>`;
   }).join('');
   const bands = layout.bands.map(s => `<g data-segment="${s.number}"><line class="layout-band" x1="${s.start[0]*100}" y1="${s.start[1]*100}" x2="${s.end[0]*100}" y2="${s.end[1]*100}"/><text class="layout-band-number" x="${(s.start[0]+s.end[0])*50}" y="${(s.start[1]+s.end[1])*50+5}">${s.number}</text></g>`).join('');
   const counts = layout.outputs.map(o => `<span>Output ${o.letter}: <button type="button" aria-label="Remove a monitor from Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:-1})">−</button> ${o.monitors.length} <button type="button" aria-label="Add a monitor to Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:1})">+</button></span>`).join('');
-  return `<svg role="group" aria-label="Monitor layout" viewBox="-10 ${-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">Open Advanced</a></p>` : ''}`;
+  return `<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a></p>` : ''}`;
 }
 
 function readFields() {
@@ -4852,7 +5128,7 @@ document.getElementById('layout').addEventListener('pointerdown', event => {
     moving.setAttribute('transform', `translate(${[current.dx,current.dy].map(v => v*100).join(' ')})`);
     if (!current.dx && !current.dy) return showLayoutStatus();
     const result = moveMonitor(layoutFromFields(readFields()), current);
-    showLayoutStatus(result.refused || 'Release to apply.', !result.refused);
+    showLayoutStatus(result.refused || I18N.t('layout:releaseToApply', 'Release to apply.'), !result.refused);
   };
   const drop = e => {
     if (!samePointer(e)) return;
@@ -4897,7 +5173,7 @@ function selectComputer(letter) {
 function refreshTitles() {
   document.querySelectorAll('[data-os-of]').forEach(span => {
     const os = [...document.querySelectorAll(`.computer[data-computer="${span.dataset.osOf}"] .row`)]
-      .find(row => row.querySelector('label')?.textContent === 'Operating System')?.querySelector('select');
+      .find(row => row.querySelector('label')?.dataset.i18n === 'f:Operating System')?.querySelector('select');
     const name = os && os.selectedIndex > 0 ? os.options[os.selectedIndex].text : '';
     span.textContent = name ? ' · ' + name : '';
   });
@@ -4919,7 +5195,7 @@ const connected = () => document.getElementById('connection').dataset.on === '1'
 
 function setConnected(on) {
   const words = document.getElementById('connection');
-  words.textContent = on ? 'Connected — config mode' : 'Not connected';
+  words.textContent = on ? I18N.t('ui:connectedConfig', 'Connected — config mode') : I18N.t('ui:notConnected', 'Not connected');
   words.dataset.on = on ? '1' : '';
   document.getElementById('fields').disabled = !on;
   document.querySelectorAll('.online').forEach(b => {b.disabled = !on;});
@@ -4992,7 +5268,7 @@ document.getElementById('menu-buttons').addEventListener('click', async event =>
     console.error(error);
     setConnected(false);
     document.querySelector('[data-handler="connectHandler"]').disabled = false;
-    document.getElementById('connection').textContent = 'Not connected — ' + (error.message || error);
+    document.getElementById('connection').textContent = I18N.t('ui:connectedConfigError', 'Not connected — ') + (error.message || error);
   }
   refresh();
 });
@@ -5023,10 +5299,11 @@ function showRefusal(refused) {
   const name = row => {
     const section = row.closest('section[data-section]').querySelector('h2').textContent;
     const computer = row.closest('.computer[data-computer]');
-    return `${section} › ${computer ? 'Output ' + computer.dataset.computer + ' ' : ''}${row.querySelector('label').textContent}`;
+    return `${section} › ${computer ? I18N.t('page:output', 'Output ') + computer.dataset.computer + ' ' : ''}${row.querySelector('label').textContent}`;
   };
   const esc = text => text.replace(/[&<>]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'}[c]));
-  strip.lastElementChild.innerHTML = `<strong>Save refused.</strong> ${rows.length} field${rows.length > 1 ? 's need' : ' needs'} a fix; nothing was sent.<ul>` +
+  const tail = rows.length > 1 ? I18N.t('refuse:tailPlural', ' fields need a fix; nothing was sent.') : I18N.t('refuse:tailSingular', ' field needs a fix; nothing was sent.');
+  strip.lastElementChild.innerHTML = `<strong>${I18N.t('refuse:saveRefused', 'Save refused.')}</strong> ${rows.length}${tail}<ul>` +
     rows.map(row => `<li><a href="#">${esc(name(row))}</a>: ${esc(row.querySelector('small').textContent)}</li>`).join('') + '</ul>';
   strip.querySelectorAll('a').forEach((a, i) => a.addEventListener('click', e => {e.preventDefault(); revealField(control(rows[i]));}));
   revealField(control(rows[0]));
@@ -5114,11 +5391,11 @@ function refreshSpeed() {
       const near = speedSizes.find(s => s.every((v, i) => Math.abs(v - px[i]) <= (saved ? 0 : v / 50)));
       size.value = !saved && !detect ? '1920x1080' : near ? near.join('x') : 'other';
       if ((saved || detect) && !near) [ui('.size-w').value, ui('.size-h').value] = px;
-      ui('.detected').textContent = detect ? `Detected: ${(near || px).join(' × ')}` : '';
+      ui('.detected').textContent = detect ? I18N.t('page:detected', 'Detected: ') + (near || px).join(' × ') : '';
     }
     ui('.size-w').hidden = ui('.size-h').hidden = size.value !== 'other';
     const s = speedInputs(group), windows = matchesWindows(s.os, s.screens), feel = ui('.feel');
-    let note, result = `Speed X ${s.x} · Speed Y ${s.y}.`, warnings = [];
+    let note, result = `${I18N.t('page:speedXLabel', 'Speed X')} ${s.x} · ${I18N.t('page:speedYLabel', 'Speed Y')} ${s.y}.`, warnings = [];
     if (windows) {
       feel.max = windowsSteps.length;
       const matched = speedFor(s);
@@ -5126,27 +5403,27 @@ function refreshSpeed() {
       const fits = step && speedFor({...s, step}).x === s.x && speedFor({...s, step}).y === s.y;
       if (step) {feel.value = step; warnings = speedFor({...s, step}).warnings;}
       group.dataset.custom = fits ? '' : '1';
-      feel.previousElementSibling.textContent = step || 'Custom';
-      note = 'Set this to the number Windows shows for Mouse pointer speed (Settings → Bluetooth & devices → Mouse). ' +
+      feel.previousElementSibling.textContent = step || I18N.t('page:custom', 'Custom');
+      note = I18N.t('page:noteWindows', 'Set this to the number Windows shows for Mouse pointer speed (Settings → Bluetooth & devices → Mouse). ' +
         'Turn off Enhance pointer precision in Additional mouse settings → Pointer Options. ' +
-        'Windows uses one speed for both directions. Enable Acceleration changes only the main screen.';
-      result = fits ? `→ ${result}${warnings.length ? '' : ' Crossings land on the edge.'}`
-        : `Custom: ${result} Move the slider to match Windows.`;
+        'Windows uses one speed for both directions. Enable Acceleration changes only the main screen.');
+      result = fits ? `→ ${result}${warnings.length ? '' : I18N.t('page:crossingsEdge', ' Crossings land on the edge.')}`
+        : `${I18N.t('page:customPrefix', 'Custom: ')}${result}${I18N.t('page:moveSlider', ' Move the slider to match Windows.')}`;
     } else {
       feel.max = 128;
       feel.value = s.x;
       feel.previousElementSibling.textContent = s.x;
       ui('.link').checked = !group.dataset.unlinked && speedFor({...s, linked: true}).y === s.y;
       ui('.feel-y').value = ui('.feel-y').previousElementSibling.textContent = s.y;
-      note = ui('.link').checked ? 'Speed Y follows the screen shape, so both directions feel the same.' : '';
+      note = ui('.link').checked ? I18N.t('page:speedYFollowsShape', 'Speed Y follows the screen shape, so both directions feel the same.') : '';
     }
     row('.link').hidden = windows;
     row('.feel-y').hidden = windows || ui('.link').checked;
     ui('.speed-note .hint').textContent = note;
     ui('.result').textContent = result;
-    ui('.warn').textContent = [...warnings.map(w => ({below: 'This pointer speed needs less than 1, so the page uses 1.',
-      above: 'This pointer speed needs more than 128, so the page uses 128.'})[w]),
-      warnings.length && 'The main screen feels a little different from the others.'].filter(Boolean).join(' ');
+    ui('.warn').textContent = [...warnings.map(w => ({below: I18N.t('page:speedClampLow', 'This pointer speed needs less than 1, so the page uses 1.'),
+      above: I18N.t('page:speedClampHigh', 'This pointer speed needs more than 128, so the page uses 128.')})[w]),
+      warnings.length && I18N.t('page:mainFeelsDifferent', 'The main screen feels a little different from the others.')].filter(Boolean).join(' ');
   }
 }
   </script>

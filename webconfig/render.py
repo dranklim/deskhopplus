@@ -23,7 +23,13 @@ OUTPUT_UNPACKED = "config-unpacked.htm"
 # The buffer the packer inflates into, in the browser. A page larger than it
 # would be cut short in silence: writes past a typed array's end are dropped,
 # and document.write would show a broken page. So the render fails instead.
-INFLATE_BUFFER = 131072
+#
+# Raised to 256 kB for the bilingual page (the Chinese dictionary plus the
+# data-i18n attributes add ~22 kB of markup). This buffer lives only in the
+# browser's memory, so raising it costs the device nothing. What the device
+# does constrain is the *packed* page: the config disk carries 128 sectors
+# (64 kB) and disk/capacity.py fails the build past that.
+INFLATE_BUFFER = 262144
 
 def render(filename, *args, **kwargs):
     env = Environment(loader=FileSystemLoader(TEMPLATE_PATH))

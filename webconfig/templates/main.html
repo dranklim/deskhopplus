@@ -42,8 +42,8 @@
 {# Every section's markup is always in the document: the field query paths,
    Read and the Save loop see every field whether its section is shown or not.
    The sidebar only decides which one is visible. #}
-{% set sections = [('desk', 'Desk'), ('keyboard', 'Keyboard & Mouse'), ('hotkeys', 'Hotkeys'),
-                   ('clipboard', 'Clipboard'), ('status', 'Status'), ('service', 'Service')] %}
+{% set sections = [('desk', 'Desk', 'sec:desk'), ('keyboard', 'Keyboard & Mouse', 'sec:keyboard'), ('hotkeys', 'Hotkeys', 'sec:hotkeys'),
+                   ('clipboard', 'Clipboard', 'sec:clipboard'), ('status', 'Status', 'sec:status'), ('service', 'Service', 'sec:service')] %}
 
 {# Field lists are flat, with label items as headings. A label starts a new
    grouped box with the label as its title, the way the OS groups its rows;
@@ -53,7 +53,7 @@
   {% for item in fields %}
     {% if item.elem == 'label' %}
       {% if ns.open %}</div>{% endif %}
-      <h3 class="sub">{{ item.name }}</h3>
+      <h3 class="sub" data-i18n="f:{{ item.name }}">{{ item.name }}</h3>
       <div class="group">{% set ns.open = True %}
     {% else %}
       {% if not ns.open %}<div class="group">{% set ns.open = True %}{% endif %}
@@ -81,40 +81,44 @@
 <div class="window">
   <nav class="sidebar" id="sidebar" aria-label="Sections">
     <h1><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">{{ glyph_rects() }}</svg>DeskHopPlus</h1>
-    {% for id, name in sections %}
-    <button type="button" data-section="{{ id }}"{% if loop.first %} aria-current="page"{% endif %}>{{ name }}</button>
+    {% for id, name, slug in sections %}
+    <button type="button" data-section="{{ id }}" data-i18n="{{ slug }}"{% if loop.first %} aria-current="page"{% endif %}>{{ name }}</button>
     {% endfor %}
   </nav>
 
   <div class="pane">
     <header class="toolbar">
-      <p id="connection" aria-live="polite">Not connected</p>
+      <p id="connection" aria-live="polite" data-i18n="ui:notConnected">Not connected</p>
       <div id="menu-buttons">
-        <button type="button" data-handler="connectHandler">Connect</button>
-        <button type="button" data-handler="readHandler" class="online" disabled>Read</button>
-        <button type="button" data-handler="saveHandler" class="online primary" disabled>Save<span id="unsaved" hidden></span></button>
-        <button type="button" data-handler="rebootHandler" class="online" disabled>Exit</button>
+        <span class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-opt" data-lang-btn="en" onclick="I18N.setLang('en')">EN</button>
+          <button type="button" class="lang-opt" data-lang-btn="zh" onclick="I18N.setLang('zh')">中文</button>
+        </span>
+        <button type="button" data-handler="connectHandler" data-i18n="ui:connect">Connect</button>
+        <button type="button" data-handler="readHandler" class="online" disabled data-i18n="ui:read">Read</button>
+        <button type="button" data-handler="saveHandler" class="online primary" disabled data-i18n="ui:save">Save<span id="unsaved" hidden></span></button>
+        <button type="button" data-handler="rebootHandler" class="online" disabled data-i18n="ui:exit">Exit</button>
       </div>
     </header>
 
     <div id="warning" class="strip" role="alert" hidden>{{ alert_glyph() }}<div>
-      <strong>This browser has no WebHID.</strong> Open this page in Chrome or another
-      Chromium browser to connect to the board.
+      <strong data-i18n="warn:noWebhid">This browser has no WebHID.</strong> <span data-i18n="warn:noWebhidBody">Open this page in Chrome or another
+      Chromium browser to connect to the board.</span>
     </div></div>
     <div id="refusal" class="strip" role="alert" hidden>{{ alert_glyph() }}<div></div></div>
 
     <main id="main">
       <fieldset id="fields" disabled>
       <section data-section="desk" aria-labelledby="desk-title">
-        <h2 id="desk-title">Desk</h2>
+        <h2 id="desk-title" data-i18n="sec:desk">Desk</h2>
         <div class="well">
-          <div id="layout" data-selected="A">Connect to see your monitor layout.</div>
+          <div id="layout" data-selected="A" data-i18n="desk:connectToSee">Connect to see your monitor layout.</div>
           <p id="layout-status" aria-live="polite"></p>
         </div>
-        <p class="hint">Drag a label to move a computer; drag Main onto its last numbered monitor to flip it.
+        <p class="hint" data-i18n="hint:dragLabel">Drag a label to move a computer; drag Main onto its last numbered monitor to flip it.
           The snapped drop is checked while you drag. Click a computer to see its settings below.
           Along-seam offsets are stored in the Segment Start and End values under Advanced.</p>
-        <p class="hint">Save, then try the layout while this page stays connected. Wait for the helper
+        <p class="hint" data-i18n="hint:saveThenTry">Save, then try the layout while this page stays connected. Wait for the helper
           to say “Connected and paired — config mode” for correct multi-monitor hops. If it says
           “Device in config mode”, Exit before testing multi-monitor hops. Config mode reboots on
           entry and Exit, and ends automatically after five minutes. On a Mac, eject the DESKHOP
@@ -123,13 +127,13 @@
 
         {% for letter, fields in [('A', screen_A), ('B', screen_B)] %}
         <div class="computer" data-computer="{{ letter }}"{% if not loop.first %} hidden{% endif %}>
-          <h3>Output {{ letter }}<span data-os-of="{{ letter }}"></span></h3>
+          <h3><span data-i18n="desk:output{{ letter }}">Output {{ letter }}</span><span data-os-of="{{ letter }}"></span></h3>
           {{ grouped(fields | rejectattr('advanced') | list) }}
         </div>
         {% endfor %}
 
         <details id="advanced">
-          <summary>Advanced</summary>
+          <summary data-i18n="desk:advanced">Advanced</summary>
           {% for letter, fields in [('A', screen_A), ('B', screen_B)] %}
           <div class="computer" data-computer="{{ letter }}" id="advanced-{{ letter }}"{% if not loop.first %} hidden{% endif %}>
             {{ grouped(fields | selectattr('advanced') | list) }}
@@ -139,44 +143,44 @@
       </section>
 
       <section data-section="keyboard" aria-labelledby="keyboard-title" hidden>
-        <h2 id="keyboard-title">Keyboard &amp; Mouse</h2>
+        <h2 id="keyboard-title" data-i18n="sec:keyboard">Keyboard &amp; Mouse</h2>
         {{ common(['Mouse', 'Keyboard', 'Status LED']) }}
-        <p class="hint">When idle: any key or mouse move turns it back on. Config mode always blinks.</p>
+        <p class="hint" data-i18n="hint:idleWake">When idle: any key or mouse move turns it back on. Config mode always blinks.</p>
         {{ common(['Power']) }}
-        <p class="hint">Sleep sync: when the computer you're using goes to sleep, the other one
+        <p class="hint" data-i18n="hint:sleepSync">Sleep sync: when the computer you're using goes to sleep, the other one
           sleeps too. Sleep when idle: if the other computer is asleep, the computer
           you're using sleeps after this long with no input. Immediately: it sleeps as soon as
           the other computer goes to sleep.</p>
       </section>
 
       <section data-section="hotkeys" aria-labelledby="hotkeys-title" hidden>
-        <h2 id="hotkeys-title">Hotkeys</h2>
-        <p class="hint">Key names joined with +, for example lctrl+rshift+c+o.</p>
+        <h2 id="hotkeys-title" data-i18n="sec:hotkeys">Hotkeys</h2>
+        <p class="hint" data-i18n="hint:hotkeyFormat">Key names joined with +, for example lctrl+rshift+c+o.</p>
         {{ common(['Hotkeys'], headings=False) }}
       </section>
 
       <section data-section="clipboard" aria-labelledby="clipboard-title" hidden>
-        <h2 id="clipboard-title">Clipboard</h2>
+        <h2 id="clipboard-title" data-i18n="sec:clipboard">Clipboard</h2>
         {{ common(['Clipboard'], headings=False) }}
       </section>
 
       <section data-section="status" aria-labelledby="status-title" hidden>
-        <h2 id="status-title">Status</h2>
+        <h2 id="status-title" data-i18n="sec:status">Status</h2>
         {{ grouped(status) }}
-        <h3>Cursor transition trace</h3>
+        <h3 data-i18n="status:cursorTrace">Cursor transition trace</h3>
         <div class="group">
-          <div class="row"><button type="button" class="online" onclick="readCursorTraceHandler()">Read trace</button></div>
-          <pre id="cursorTrace">No trace read.</pre>
+          <div class="row"><button type="button" class="online" onclick="readCursorTraceHandler()" data-i18n="status:readTrace">Read trace</button></div>
+          <pre id="cursorTrace" data-i18n="status:noTrace">No trace read.</pre>
         </div>
       </section>
 
       <section data-section="service" aria-labelledby="service-title" hidden>
-        <h2 id="service-title">Service</h2>
+        <h2 id="service-title" data-i18n="sec:service">Service</h2>
         <div class="group" id="service-buttons">
-          <div class="row"><span>Blink this board's LED</span><button type="button" class="online" data-handler="blinkHandler">Blink</button></div>
-          <div class="row"><span>Blink both boards' LEDs</span><button type="button" class="online" data-handler="blinkBothHandler">Blink both</button></div>
-          <div class="row"><span>Reboot into the bootloader for a firmware upgrade</span><button type="button" class="online" data-handler="enterBootloaderHandler" data-arm="Click again to reboot">Bootloader</button></div>
-          <div class="row"><span>Erase every setting and the helper pairing</span><button type="button" class="online" data-handler="wipeConfigHandler" data-arm="Click again to wipe">Wipe Config</button></div>
+          <div class="row"><span data-i18n="service:blinkThis">Blink this board's LED</span><button type="button" class="online" data-handler="blinkHandler" data-i18n="service:blink">Blink</button></div>
+          <div class="row"><span data-i18n="service:blinkBoth">Blink both boards' LEDs</span><button type="button" class="online" data-handler="blinkBothHandler" data-i18n="service:blinkBothBtn">Blink both</button></div>
+          <div class="row"><span data-i18n="service:bootloader">Reboot into the bootloader for a firmware upgrade</span><button type="button" class="online" data-handler="enterBootloaderHandler" data-arm="Click again to reboot" data-i18n="service:bootloaderBtn" data-i18n-arm="service:armReboot">Bootloader</button></div>
+          <div class="row"><span data-i18n="service:wipe">Erase every setting and the helper pairing</span><button type="button" class="online" data-handler="wipeConfigHandler" data-arm="Click again to wipe" data-i18n="service:wipeBtn" data-i18n-arm="service:armWipe">Wipe Config</button></div>
         </div>
       </section>
       </fieldset>

@@ -8,7 +8,7 @@
 {% endmacro %}
 
 {% macro label(item, add='') %}
-<label for="f{{ key }}">{{ item.name }}{{ add }}</label>
+<label for="f{{ key }}" data-i18n="f:{{ item.name }}">{{ item.name }}{{ add }}</label>
 {% endmacro %}
 
 {% macro seam_input(key, type, minimum, maximum) %}
@@ -56,7 +56,7 @@
 
   {% elif item.get("elem") == "hotkey" %}
     <div class="row hotkey-field" data-hotkey-action="{{ item.action }}">
-      <label for="h{{ item.action }}">{{ item.name }}</label>
+      <label for="h{{ item.action }}" data-i18n="f:{{ item.name }}">{{ item.name }}</label>
       <input id="h{{ item.action }}" class="hotkey-text" type="text" data-hotkey-key="{{ key }}"
              data-action-name="{{ item.name }}" autocomplete="off" spellcheck="false" />
       <small class="hotkey-error" aria-live="polite"></small>
@@ -65,19 +65,19 @@
   {% elif item.get("elem") == "keymap" %}
     <div class="row keymap-field" data-keymap-output="{{ item.keymap_output }}"
          data-keymap-kind="{{ item.keymap_kind }}">
-      <label for="k{{ item.keymap_output }}{{ item.keymap_kind }}">{{ item.name }}</label>
+      <label for="k{{ item.keymap_output }}{{ item.keymap_kind }}" data-i18n="f:{{ item.name }}">{{ item.name }}</label>
       <textarea id="k{{ item.keymap_output }}{{ item.keymap_kind }}" class="keymap-text" rows="3" autocomplete="off" spellcheck="false"
-                placeholder="{% if item.keymap_kind == 'overrides' %}capslock=lctrl{% else %}capslock, f1{% endif %}"></textarea>
+                {% if item.keymap_kind == 'overrides' %}placeholder="capslock=lctrl" data-i18n-ph="form:phOverrides"{% else %}placeholder="capslock, f1" data-i18n-ph="form:phPassthrough"{% endif %}></textarea>
       <small class="keymap-error" aria-live="polite"></small>
     </div>
 
   {% elif item.get("elem") == "seam_range" %}
     <div class="row seam-range">
-      <span>Segment {{ item.segment }}</span>
+      <span><span data-i18n="form:segment">Segment </span>{{ item.segment }}</span>
       <span class="seam-inputs">
-        <label>Screen {{ seam_input(item.screen_key, 'uint8', 0, 7) }}</label>
-        <label>Start {{ seam_input(item.start_key, 'uint16', 0, 65535) }}</label>
-        <label>End {{ seam_input(item.end_key, 'uint16', 0, 65535) }}</label>
+        <label><span data-i18n="form:screen">Screen </span>{{ seam_input(item.screen_key, 'uint8', 0, 7) }}</label>
+        <label><span data-i18n="form:start">Start </span>{{ seam_input(item.start_key, 'uint16', 0, 65535) }}</label>
+        <label><span data-i18n="form:end">End </span>{{ seam_input(item.end_key, 'uint16', 0, 65535) }}</label>
       </span>
     </div>
 
@@ -100,25 +100,25 @@
     {% for type in ['uint8', 'uint16', 'uint16'] %}<input class="api" type="number" hidden data-type="{{ type }}" data-key="{{ item.pointer_key + loop.index0 }}" />{% endfor %}
     <div data-speed="{{ key - 2 }}" data-pointer="{{ item.pointer_key }}">
       <div class="row">
-        <label for="p{{ key }}">Speed</label>
+        <label for="p{{ key }}" data-i18n="page:speed">Speed</label>
         <span class="slider"><output></output><input id="p{{ key }}" class="range feel" type="range" min="1" max="20" /></span>
       </div>
       <div class="row" hidden>
-        <label for="py{{ key }}">Speed Y</label>
+        <label for="py{{ key }}" data-i18n="page:speedY">Speed Y</label>
         <span class="slider"><output></output><input id="py{{ key }}" class="range feel-y" type="range" min="1" max="128" /></span>
       </div>
       <div class="row">
-        <label for="ps{{ key }}">Monitor size</label>
+        <label for="ps{{ key }}" data-i18n="page:monitorSize">Monitor size</label>
         <span class="speed-size"><span class="detected"></span>
           <select id="ps{{ key }}" class="size">{% for w, h in speed_sizes %}
             <option value="{{ w }}x{{ h }}">{{ w }} × {{ h }}</option>{% endfor %}
-            <option value="other">Other</option>
+            <option value="other" data-i18n-opt="page:other">Other</option>
           </select>
-          <input class="size-w" type="number" min="1" max="16384" aria-label="Width in pixels" hidden />
-          <input class="size-h" type="number" min="1" max="16384" aria-label="Height in pixels" hidden /></span>
+          <input class="size-w" type="number" min="1" max="16384" aria-label="Width in pixels" data-i18n-aria="page:widthPx" hidden />
+          <input class="size-h" type="number" min="1" max="16384" aria-label="Height in pixels" data-i18n-aria="page:heightPx" hidden /></span>
       </div>
       <div class="row">
-        <label for="pl{{ key }}">Same speed both directions</label>
+        <label for="pl{{ key }}" data-i18n="f:Same speed both directions">Same speed both directions</label>
         <input id="pl{{ key }}" class="link switch" type="checkbox" checked />
       </div>
       <div class="row speed-note"><p class="hint"></p><p class="hint result" aria-live="polite"></p><p class="hint warn"></p></div>
@@ -136,7 +136,7 @@
       <select class="api" data-type="{{ item.type }}" data-key="{{ key }}" id="f{{ key }}" onchange="redrawLayout()" required>
       <option disabled selected value></option>
       {% for k, v in item["values"].items() %}
-      <option value="{{ k }}">{{ v }}</option>
+      <option value="{{ k }}" data-i18n-opt="o:{{ v }}">{{ v }}</option>
       {% endfor %}
       </select>
     </div>
@@ -146,7 +146,7 @@
       {{ label(item) }}
       {{ input(item, type=('number' if item.scale != 1 else 'text')) }} id="f{{ key }}"{% if item.scale != 1 %}
         min="0" max="4294.967295" step="0.000001" aria-describedby="timer-range-{{ key }}"{% endif %} />
-      {% if item.scale != 1 %}<span class="timer-hint" id="timer-range-{{ key }}">{% if key in [22, 52] %}0 = no time limit{% else %}0 to under 4,295 seconds{% endif %}</span>{% endif %}
+      {% if item.scale != 1 %}<span class="timer-hint" id="timer-range-{{ key }}">{% if key in [22, 52] %}<span data-i18n="form:noTimeLimit">0 = no time limit</span>{% else %}<span data-i18n="form:secondsRange">0 to under 4,295 seconds</span>{% endif %}</span>{% endif %}
       {% if item.scale != 1 %}<small class="timer-error" id="timer-error-{{ key }}" aria-live="polite"></small>{% endif %}
     </div>
 

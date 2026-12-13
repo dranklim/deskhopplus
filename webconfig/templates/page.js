@@ -27,7 +27,7 @@ function selectComputer(letter) {
 function refreshTitles() {
   document.querySelectorAll('[data-os-of]').forEach(span => {
     const os = [...document.querySelectorAll(`.computer[data-computer="${span.dataset.osOf}"] .row`)]
-      .find(row => row.querySelector('label')?.textContent === 'Operating System')?.querySelector('select');
+      .find(row => row.querySelector('label')?.dataset.i18n === 'f:Operating System')?.querySelector('select');
     const name = os && os.selectedIndex > 0 ? os.options[os.selectedIndex].text : '';
     span.textContent = name ? ' · ' + name : '';
   });
@@ -56,7 +56,7 @@ const connected = () => document.getElementById('connection').dataset.on === '1'
 
 function setConnected(on) {
   const words = document.getElementById('connection');
-  words.textContent = on ? 'Connected — config mode' : 'Not connected';
+  words.textContent = on ? I18N.t('ui:connectedConfig', 'Connected — config mode') : I18N.t('ui:notConnected', 'Not connected');
   words.dataset.on = on ? '1' : '';
   document.getElementById('fields').disabled = !on;
   document.querySelectorAll('.online').forEach(b => {b.disabled = !on;});
@@ -146,7 +146,7 @@ document.getElementById('menu-buttons').addEventListener('click', async event =>
     console.error(error);
     setConnected(false);
     document.querySelector('[data-handler="connectHandler"]').disabled = false;
-    document.getElementById('connection').textContent = 'Not connected — ' + (error.message || error);
+    document.getElementById('connection').textContent = I18N.t('ui:connectedConfigError', 'Not connected — ') + (error.message || error);
   }
   refresh();
 });
@@ -177,10 +177,11 @@ function showRefusal(refused) {
   const name = row => {
     const section = row.closest('section[data-section]').querySelector('h2').textContent;
     const computer = row.closest('.computer[data-computer]');
-    return `${section} › ${computer ? 'Output ' + computer.dataset.computer + ' ' : ''}${row.querySelector('label').textContent}`;
+    return `${section} › ${computer ? I18N.t('page:output', 'Output ') + computer.dataset.computer + ' ' : ''}${row.querySelector('label').textContent}`;
   };
   const esc = text => text.replace(/[&<>]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'}[c]));
-  strip.lastElementChild.innerHTML = `<strong>Save refused.</strong> ${rows.length} field${rows.length > 1 ? 's need' : ' needs'} a fix; nothing was sent.<ul>` +
+  const tail = rows.length > 1 ? I18N.t('refuse:tailPlural', ' fields need a fix; nothing was sent.') : I18N.t('refuse:tailSingular', ' field needs a fix; nothing was sent.');
+  strip.lastElementChild.innerHTML = `<strong>${I18N.t('refuse:saveRefused', 'Save refused.')}</strong> ${rows.length}${tail}<ul>` +
     rows.map(row => `<li><a href="#">${esc(name(row))}</a>: ${esc(row.querySelector('small').textContent)}</li>`).join('') + '</ul>';
   strip.querySelectorAll('a').forEach((a, i) => a.addEventListener('click', e => {e.preventDefault(); revealField(control(rows[i]));}));
   revealField(control(rows[0]));
@@ -295,11 +296,11 @@ function refreshSpeed() {
       const near = speedSizes.find(s => s.every((v, i) => Math.abs(v - px[i]) <= (saved ? 0 : v / 50)));
       size.value = !saved && !detect ? '1920x1080' : near ? near.join('x') : 'other';
       if ((saved || detect) && !near) [ui('.size-w').value, ui('.size-h').value] = px;
-      ui('.detected').textContent = detect ? `Detected: ${(near || px).join(' × ')}` : '';
+      ui('.detected').textContent = detect ? I18N.t('page:detected', 'Detected: ') + (near || px).join(' × ') : '';
     }
     ui('.size-w').hidden = ui('.size-h').hidden = size.value !== 'other';
     const s = speedInputs(group), windows = matchesWindows(s.os, s.screens), feel = ui('.feel');
-    let note, result = `Speed X ${s.x} · Speed Y ${s.y}.`, warnings = [];
+    let note, result = `${I18N.t('page:speedXLabel', 'Speed X')} ${s.x} · ${I18N.t('page:speedYLabel', 'Speed Y')} ${s.y}.`, warnings = [];
     if (windows) {
       feel.max = windowsSteps.length;
       const matched = speedFor(s);
@@ -309,12 +310,12 @@ function refreshSpeed() {
       const fits = step && speedFor({...s, step}).x === s.x && speedFor({...s, step}).y === s.y;
       if (step) {feel.value = step; warnings = speedFor({...s, step}).warnings;}
       group.dataset.custom = fits ? '' : '1';
-      feel.previousElementSibling.textContent = step || 'Custom';
-      note = 'Set this to the number Windows shows for Mouse pointer speed (Settings → Bluetooth & devices → Mouse). ' +
+      feel.previousElementSibling.textContent = step || I18N.t('page:custom', 'Custom');
+      note = I18N.t('page:noteWindows', 'Set this to the number Windows shows for Mouse pointer speed (Settings → Bluetooth & devices → Mouse). ' +
         'Turn off Enhance pointer precision in Additional mouse settings → Pointer Options. ' +
-        'Windows uses one speed for both directions. Enable Acceleration changes only the main screen.';
-      result = fits ? `→ ${result}${warnings.length ? '' : ' Crossings land on the edge.'}`
-        : `Custom: ${result} Move the slider to match Windows.`;
+        'Windows uses one speed for both directions. Enable Acceleration changes only the main screen.');
+      result = fits ? `→ ${result}${warnings.length ? '' : I18N.t('page:crossingsEdge', ' Crossings land on the edge.')}`
+        : `${I18N.t('page:customPrefix', 'Custom: ')}${result}${I18N.t('page:moveSlider', ' Move the slider to match Windows.')}`;
     } else {
       feel.max = 128;
       feel.value = s.x;
@@ -323,14 +324,14 @@ function refreshSpeed() {
       // time: Read lands Speed X before Speed Y, so a half-read pair is off.
       ui('.link').checked = !group.dataset.unlinked && speedFor({...s, linked: true}).y === s.y;
       ui('.feel-y').value = ui('.feel-y').previousElementSibling.textContent = s.y;
-      note = ui('.link').checked ? 'Speed Y follows the screen shape, so both directions feel the same.' : '';
+      note = ui('.link').checked ? I18N.t('page:speedYFollowsShape', 'Speed Y follows the screen shape, so both directions feel the same.') : '';
     }
     row('.link').hidden = windows;
     row('.feel-y').hidden = windows || ui('.link').checked;
     ui('.speed-note .hint').textContent = note;
     ui('.result').textContent = result;
-    ui('.warn').textContent = [...warnings.map(w => ({below: 'This pointer speed needs less than 1, so the page uses 1.',
-      above: 'This pointer speed needs more than 128, so the page uses 128.'})[w]),
-      warnings.length && 'The main screen feels a little different from the others.'].filter(Boolean).join(' ');
+    ui('.warn').textContent = [...warnings.map(w => ({below: I18N.t('page:speedClampLow', 'This pointer speed needs less than 1, so the page uses 1.'),
+      above: I18N.t('page:speedClampHigh', 'This pointer speed needs more than 128, so the page uses 128.')})[w]),
+      warnings.length && I18N.t('page:mainFeelsDifferent', 'The main screen feels a little different from the others.')].filter(Boolean).join(' ');
   }
 }
