@@ -234,6 +234,19 @@ const field_map_t api_field_map[] = {
     WINDOWS_MONITOR_SIZE_FIELDS(DH_WINDOWS_MONITOR_FIELD_B_BASE, 1),
 #undef WINDOWS_MONITOR_SIZE_FIELDS
 
+    /* Where screens 2-7 sit across the chain (#313): an int16 each. Zero is
+       level with the main screen, which is what older firmware assumed. */
+#define WINDOWS_MONITOR_OFFSET_FIELDS(base, output_idx) \
+    {base + 0, false, INT16, 2, offsetof(device_t, config.output[output_idx].monitor_offset[1])}, \
+    {base + 1, false, INT16, 2, offsetof(device_t, config.output[output_idx].monitor_offset[2])}, \
+    {base + 2, false, INT16, 2, offsetof(device_t, config.output[output_idx].monitor_offset[3])}, \
+    {base + 3, false, INT16, 2, offsetof(device_t, config.output[output_idx].monitor_offset[4])}, \
+    {base + 4, false, INT16, 2, offsetof(device_t, config.output[output_idx].monitor_offset[5])}, \
+    {base + 5, false, INT16, 2, offsetof(device_t, config.output[output_idx].monitor_offset[6])}
+    WINDOWS_MONITOR_OFFSET_FIELDS(DH_WINDOWS_MONITOR_OFFSET_FIELD_A_BASE, 0),
+    WINDOWS_MONITOR_OFFSET_FIELDS(DH_WINDOWS_MONITOR_OFFSET_FIELD_B_BASE, 1),
+#undef WINDOWS_MONITOR_OFFSET_FIELDS
+
 #define DH_HOTKEY_ACTION(symbol, name) \
     {DH_HOTKEY_CONFIG_FIELD_BASE + 2 * DH_HOTKEY_ACTION_##symbol, false, UINT64, 6, \
      offsetof(device_t, config.hotkeys[DH_HOTKEY_ACTION_##symbol])}, \
@@ -268,6 +281,18 @@ _Static_assert(DH_WINDOWS_MONITOR_FIELD_A_BASE +
                        DH_WINDOWS_MONITOR_FIELDS_PER_SCREEN * DH_WINDOWS_MONITOR_SCREENS ==
                    DH_WINDOWS_MONITOR_FIELD_B_BASE,
                "the per-screen monitor size blocks must sit one after the other");
+
+/* The per-screen offsets (#313) follow the size fields: one id a screen past
+   the main one, A then B. A field id is one byte in the config packet. */
+_Static_assert(DH_WINDOWS_MONITOR_FIELD_B_BASE +
+                       DH_WINDOWS_MONITOR_FIELDS_PER_SCREEN * DH_WINDOWS_MONITOR_SCREENS <=
+                   DH_WINDOWS_MONITOR_OFFSET_FIELD_A_BASE,
+               "the monitor size fields run into the monitor offset fields");
+_Static_assert(DH_WINDOWS_MONITOR_OFFSET_FIELD_A_BASE + DH_WINDOWS_MONITOR_SCREENS ==
+                   DH_WINDOWS_MONITOR_OFFSET_FIELD_B_BASE,
+               "the per-screen monitor offset blocks must sit one after the other");
+_Static_assert(DH_WINDOWS_MONITOR_OFFSET_FIELD_B_BASE + DH_WINDOWS_MONITOR_SCREENS <= 256,
+               "a config field id must fit in the packet's one-byte id");
 
 /* Fields 86 and 87 cover the helper key id exactly. A wider key id would leave
    its tail unreadable, and the config page would show a truncated value as if

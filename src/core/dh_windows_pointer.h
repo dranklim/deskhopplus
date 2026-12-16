@@ -30,6 +30,10 @@
    bases from here too. */
 #define DH_WINDOWS_MONITOR_FIELD_A_BASE 170u
 #define DH_WINDOWS_MONITOR_FIELD_B_BASE 182u
+/* Where screens 2-7 sit across the chain, in pixels from the main screen's own
+   start (#313): one id a screen, an int16, six a computer. */
+#define DH_WINDOWS_MONITOR_OFFSET_FIELD_A_BASE 194u
+#define DH_WINDOWS_MONITOR_OFFSET_FIELD_B_BASE 200u
 #define DH_WINDOWS_MONITOR_FIELDS_PER_SCREEN 2u
 /* Six screens past the main one; screen.h's DH_MONITOR_SIZE_CAPACITY is the
    same 7. protocol.c asserts the two, since this header is compiled without

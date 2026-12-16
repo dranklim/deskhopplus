@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
+#include "dh_screen_geometry.h"
+
+#include "dh_windows_pointer.h"
+
+#define SCREEN_UNITS (MAX_SCREEN_COORD + 1)
+
+/* A screen number to its index in the per-screen arrays: a number past the
+   last screen, or none at all, is the main screen. */
+static uint32_t screen_index_of(uint32_t screen) {
+    return screen >= 1 && screen <= DH_MONITOR_SIZE_CAPACITY ? screen - 1 : 0;
+}
+
+/* The screen's size, or the main screen's when it has none of its own. */
+static uint16_t screen_size_of(const output_t *output, uint32_t index, bool vertical) {
+    const dh_monitor_size_t *size = &output->monitor_size[index];
+    if (!size->width || !size->height)
+        size = &output->monitor_size[0];
+    return vertical ? size->height : size->width;
+}
+
+int32_t dh_screen_pixels(const output_t *output, bool vertical, uint32_t screen) {
+    if (output->os != WINDOWS || !dh_windows_pointer_speed_is_set(output->pointer_speed))
+        return 0;
+    return screen_size_of(output, screen_index_of(screen), vertical);
+}
+
+int32_t dh_screen_chain_keep(const output_t *output, uint32_t from_screen, uint32_t to_screen,
+                             bool chain_vertical, int32_t units) {
+    const uint32_t from = screen_index_of(from_screen);
+    const uint32_t to = screen_index_of(to_screen);
+    if (from == to)
+        return units;
+
+    /* Across the chain: the axis the screens are not laid out along. */
+    const bool across = !chain_vertical;
+    const uint16_t from_px = screen_size_of(output, from, across);
+    const uint16_t to_px = screen_size_of(output, to, across);
+    if (!from_px || !to_px)
+        return units;
+    const int16_t from_offset = output->monitor_offset[from];
+    const int16_t to_offset = output->monitor_offset[to];
+    /* Same size, hung level: nothing to work out, and no pixel rounding to
+       lose on a desk that has been crossing like this all along. */
+    if (from_px == to_px && from_offset == to_offset)
+        return units;
+
+    /* The pixel across the chain the coordinate is in, measured from the main
+       screen's edge, then the same distance from the new screen's edge. */
+    const int64_t global = from_offset + (int64_t)units * from_px / SCREEN_UNITS;
+    int64_t local = global - to_offset;
+    if (local < 0)
+        local = 0;
+    if (local > (int64_t)to_px - 1)
+        local = (int64_t)to_px - 1;
+    /* The first board unit of that pixel, as the Windows estimate does. */
+    const int64_t kept = (local * SCREEN_UNITS + to_px - 1) / to_px;
+    return (int32_t)(kept > MAX_SCREEN_COORD ? MAX_SCREEN_COORD : kept);
+}

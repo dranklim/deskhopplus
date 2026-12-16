@@ -75,11 +75,11 @@ add_test(NAME windows_pointer_test COMMAND windows_pointer_test)
 # One monitor size per screen (config version 16): the pixel size the Windows
 # pointer maths uses for a screen, and the fallbacks. screen.h lives in
 # src/include, so this test names both include directories.
-add_executable(screen_pixels_test screen_pixels_test.c ${CORE}/dh_screen_pixels.c
+add_executable(screen_geometry_test screen_geometry_test.c ${CORE}/dh_screen_geometry.c
                ${CORE}/dh_windows_pointer.c)
-target_include_directories(screen_pixels_test PRIVATE ${CORE}
+target_include_directories(screen_geometry_test PRIVATE ${CORE}
                            ${CMAKE_CURRENT_SOURCE_DIR}/../src/include)
-add_test(NAME screen_pixels_test COMMAND screen_pixels_test)
+add_test(NAME screen_geometry_test COMMAND screen_geometry_test)
 
 add_executable(cursor_trace_test cursor_trace_test.c ${CORE}/dh_cursor_trace.c)
 target_include_directories(cursor_trace_test PRIVATE ${CORE})
@@ -98,7 +98,7 @@ add_test(NAME usb_wake_test COMMAND usb_wake_test)
 add_executable(mouse_seam_test mouse_seam_test.c
                cursor_trace_adapter_stub.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/mouse_logic.c ${CORE}/dh_mouse_layout.c
-               ${CORE}/dh_screen_pixels.c
+               ${CORE}/dh_screen_geometry.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/cursor_position.c ${CORE}/dh_seam_map.c
                ${CORE}/dh_windows_pointer.c ${CORE}/dh_place.c)
 target_include_directories(mouse_seam_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stubs ${CORE}
@@ -112,7 +112,7 @@ add_test(NAME mouse_seam_test COMMAND mouse_seam_test)
 add_executable(crossing_model_test crossing_model_test.c
                cursor_trace_adapter_stub.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/mouse_logic.c ${CORE}/dh_mouse_layout.c
-               ${CORE}/dh_screen_pixels.c
+               ${CORE}/dh_screen_geometry.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/cursor_position.c ${CORE}/dh_seam_map.c
                ${CORE}/dh_windows_pointer.c ${CORE}/dh_place.c)
 target_include_directories(crossing_model_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stubs ${CORE}
@@ -136,7 +136,7 @@ add_executable(cursor_position_test cursor_position_test.c
                cursor_trace_adapter_stub.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/cursor_position.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/mouse_logic.c
-               ${CORE}/dh_screen_pixels.c
+               ${CORE}/dh_screen_geometry.c
                ${CORE}/dh_mouse_layout.c ${CORE}/dh_seam_map.c ${CORE}/dh_windows_pointer.c
                ${CORE}/dh_place.c)
 if(NOT MSVC)

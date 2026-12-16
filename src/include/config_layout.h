@@ -60,8 +60,13 @@
  *      (monitor_size[7]) — four monitors in a room no longer have to share
  *      one resolution. The array grows the stored layout by 24 bytes an
  *      output, so old bytes are not read as new ones.
+ *  17: each output gained where each screen sits across the chain
+ *      (monitor_offset[7], pixels from the main screen's own start), so a
+ *      crossing between screens of different heights or hung at different
+ *      heights lands where the OS puts the cursor (#313). The array adds 14
+ *      bytes an output, and the alignment padding after it 2 more.
  */
-#define CURRENT_CONFIG_VERSION 16
+#define CURRENT_CONFIG_VERSION 17
 
 _Static_assert(sizeof(dh_seam_range_t) == 6,
                "dh_seam_range_t must contain no unnamed persisted padding");
@@ -74,11 +79,12 @@ _Static_assert(offsetof(output_t, pointer_speed) == offsetof(output_t, swap_ctrl
                "output_t: pointer_speed must fill the padding after swap_ctrl_gui");
 _Static_assert(offsetof(output_t, monitor_size) ==
                        offsetof(output_t, keymap) + sizeof(dh_keymap_profile_t) &&
-                   offsetof(output_t, screensaver) ==
+                   offsetof(output_t, monitor_offset) ==
                        offsetof(output_t, monitor_size) +
                            sizeof(dh_monitor_size_t) * DH_MONITOR_SIZE_CAPACITY &&
-                   sizeof(output_t) == 192,
-               "output_t: the per-screen monitor sizes must sit before the screensaver");
+                   offsetof(output_t, screensaver) == offsetof(output_t, monitor_offset) + 16 &&
+                   sizeof(output_t) == 208,
+               "output_t: the per-screen monitor sizes and offsets must sit before the screensaver");
 
 typedef struct {
     uint32_t magic_header;

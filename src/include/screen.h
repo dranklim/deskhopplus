@@ -64,6 +64,16 @@ typedef struct {
     uint16_t height;
 } dh_monitor_size_t;
 
+/* Where a screen sits across the chain, in pixels from the main screen's own
+   start on that axis (index 0 is the main screen, index n is screen n+1).
+   Windows and macOS keep the cursor at the same height when it crosses onto
+   the next screen of a chain, so two screens of different heights or hung at
+   different heights put it somewhere the board has to work out (#313). The
+   axis is the one the chain does not run along: y for a left/right chain, x
+   for a top/bottom one. A zero offset means level with the main screen, and a
+   screen with no size uses the main screen's size as well. */
+#define DH_MONITOR_OFFSET_LIMIT 16384
+
 typedef struct {
     uint32_t number;           // Number of this output (e.g. OUTPUT_A = 0 etc)
     uint32_t screen_count;     // How many monitors per output (e.g. Output A is Windows with 3 monitors)
@@ -83,5 +93,6 @@ typedef struct {
     dh_seam_range_t seam_ranges[DH_SEAM_RANGE_CAPACITY]; // Corresponding seam segments
     dh_keymap_profile_t keymap; // Physical-key transform for this output
     dh_monitor_size_t monitor_size[DH_MONITOR_SIZE_CAPACITY]; // Per-screen pixels, 0 = main's
+    int16_t monitor_offset[DH_MONITOR_SIZE_CAPACITY]; // Per-screen pixels across the chain, 0 = level
     screensaver_t screensaver; // Screensaver parameters for this output
 } output_t;

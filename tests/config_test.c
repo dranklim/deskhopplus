@@ -288,8 +288,41 @@ static void test_monitor_sizes_survive_persistence(void) {
           "a changed screen size still validated: it is outside the checksum");
 }
 
+static void test_monitor_offsets_survive_persistence(void) {
+    CHECK(CURRENT_CONFIG_VERSION >= 17, "monitor_offset",
+          "the per-screen monitor offsets did not bump stored config version");
+    CHECK(sizeof(((output_t *)0)->monitor_offset) ==
+              sizeof(int16_t) * DH_MONITOR_SIZE_CAPACITY,
+          "monitor_offset", "an output does not hold one screen offset each");
+
+    config_t cfg = a_populated_config();
+    memset(cfg.output[0].monitor_offset, 0, sizeof cfg.output[0].monitor_offset);
+    memset(cfg.output[1].monitor_offset, 0, sizeof cfg.output[1].monitor_offset);
+    cfg.output[0].monitor_offset[1] = 360;    /* screen 2, hung lower */
+    cfg.output[0].monitor_offset[6] = -200;   /* screen 7, hung higher */
+    cfg.output[1].monitor_offset[2] = -1080;
+    config_seal(&cfg);
+
+    config_t loaded;
+    memcpy(&loaded, &cfg, sizeof loaded);
+    CHECK(config_is_valid(&loaded), "monitor_offset", "the saved offsets did not validate");
+    CHECK(memcmp(loaded.output[0].monitor_offset, cfg.output[0].monitor_offset,
+                 sizeof cfg.output[0].monitor_offset) == 0,
+          "monitor_offset", "output A's screen offsets changed on reload");
+    CHECK(memcmp(loaded.output[1].monitor_offset, cfg.output[1].monitor_offset,
+                 sizeof cfg.output[1].monitor_offset) == 0,
+          "monitor_offset", "output B's screen offsets changed on reload");
+    CHECK(loaded.output[0].monitor_offset[6] == -200,
+          "monitor_offset", "a negative offset did not survive as a negative");
+
+    /* A byte the checksum does not cover is one flash can lose silently. */
+    loaded.output[1].monitor_offset[2] ^= 0x01;
+    CHECK(!config_is_valid(&loaded), "monitor_offset",
+          "a changed screen offset still validated: it is outside the checksum");
+}
+
 static void test_layout_directions_require_the_new_config_version(void) {
-    CHECK(CURRENT_CONFIG_VERSION == 16, "monitor_size",
+    CHECK(CURRENT_CONFIG_VERSION >= 16, "monitor_size",
           "the per-screen monitor size layout did not bump stored config version");
 
     output_t output = {0};
@@ -327,6 +360,7 @@ int main(void) {
     test_keymap_profiles_survive_persistence();
     test_layout_directions_require_the_new_config_version();
     test_monitor_sizes_survive_persistence();
+    test_monitor_offsets_survive_persistence();
     test_seam_ranges_survive_persistence();
 
     if (failures) {

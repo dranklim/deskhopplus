@@ -5,7 +5,7 @@
  * Hardware adapters provide the lock, clock, channel and output effects.
  * Core 1 drives movement/completion; core 0 publishes readback under the lock.
  */
-#include "dh_screen_pixels.h"
+#include "dh_screen_geometry.h"
 #include "main.h"
 #include "dh_place.h"
 #include <math.h>
@@ -279,6 +279,22 @@ static dh_mouse_coordinates_t walk_landing(device_t *state, const output_t *outp
     return at;
 }
 
+/* The OS keeps the cursor at the same place across a screen chain, measured
+   from the screens' own edges. Two screens of different sizes or hung at
+   different heights therefore put it somewhere else than the coordinate the
+   board carried over (#313); dh_screen_chain_keep works that out, and screens
+   of one size hung level carry over untouched. */
+static void keep_chain_perp(device_t *state, const output_t *output, uint32_t to_screen,
+                            bool chain_vertical) {
+    const int32_t units = chain_vertical ? state->pointer_x : state->pointer_y;
+    const int32_t kept = dh_screen_chain_keep(output, output->screen_index, to_screen,
+                                             chain_vertical, units);
+    if (chain_vertical)
+        state->pointer_x = (int16_t)kept;
+    else
+        state->pointer_y = (int16_t)kept;
+}
+
 static void switch_virtual_desktop(device_t *state, output_t *output, int new_index, int direction) {
     const dh_mouse_coordinates_t pointer = {.x = state->pointer_x, .y = state->pointer_y};
     switch (output->os) {
@@ -301,6 +317,8 @@ static void switch_virtual_desktop(device_t *state, output_t *output, int new_in
                     walk_landing(state, output, (uint32_t)new_index, direction, pointer);
                 state->pointer_x = (int16_t)landed.x;
                 state->pointer_y = (int16_t)landed.y;
+                keep_chain_perp(state, output, (uint32_t)new_index,
+                                dh_direction_is_vertical((dh_direction_t)direction));
                 (void)select_cursor_screen(state, (uint8_t)output->number, (uint8_t)new_index);
                 return;
             }
@@ -327,6 +345,8 @@ static void switch_virtual_desktop(device_t *state, output_t *output, int new_in
     }
     state->pointer_x = (int16_t)entry.x;
     state->pointer_y = (int16_t)entry.y;
+    keep_chain_perp(state, output, (uint32_t)new_index,
+                    dh_direction_is_vertical((dh_direction_t)direction));
     (void)select_cursor_screen(state, (uint8_t)output->number, (uint8_t)new_index);
 }
 

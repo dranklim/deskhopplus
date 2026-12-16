@@ -16,6 +16,12 @@ POINTER_FIELD_BASES = tuple(int(re.search(rf"DH_WINDOWS_POINTER_FIELD_{name}_BAS
 # Per-screen monitor sizes for screens 2-7, two field ids a screen (#312).
 MONITOR_FIELD_BASES = tuple(int(re.search(rf"DH_WINDOWS_MONITOR_FIELD_{name}_BASE\s+(\d+)u",
                                           _POINTER_HEADER).group(1)) for name in ("A", "B"))
+# Where screens 2-7 sit across the chain, one field id a screen (#313).
+MONITOR_OFFSET_FIELD_BASES = tuple(
+    int(re.search(rf"DH_WINDOWS_MONITOR_OFFSET_FIELD_{name}_BASE\s+(\d+)u",
+                  _POINTER_HEADER).group(1)) for name in ("A", "B"))
+_SCREEN_HEADER = (Path(__file__).parent.parent / "src/include/screen.h").read_text()
+MONITOR_OFFSET_LIMIT = int(re.search(r"DH_MONITOR_OFFSET_LIMIT\s+(\d+)", _SCREEN_HEADER).group(1))
 # Windows' pointer speed multipliers in 1/32, steps 1–20 (#312).
 POINTER_MULT32 = [int(n) for n in re.search(r"DH_WINDOWS_POINTER_MULT32\s*\\\s*\{([^}]*)\}",
                                              _POINTER_HEADER).group(1).split(",")]
@@ -171,11 +177,24 @@ OUTPUT_ = [
     # Page-only controls that write Speed X / Y (#311); its key is Speed X's.
     FormField(1011, "Pointer speed", elem="label"),
     FormField(2, "Speed", elem="speed"),
-    FormField(1012, "Per-screen monitor sizes (0 = main screen)", elem="label", advanced=True),
-    *[FormField(0, f"Screen {screen} {part}", 0, {"min": 0, "max": 16384}, "uint16", "number",
-                output_keys=tuple(base + 2 * (screen - 2) + index
-                                  for base in MONITOR_FIELD_BASES), advanced=True)
-      for screen in range(2, 8) for index, part in enumerate(("width", "height"))],
+    FormField(1012, "Per-screen monitor size and position", elem="label", advanced=True),
+    *[field
+      for screen in range(2, 8)
+      for field in (
+          FormField(0, f"Screen {screen} width", 0, {"min": 0, "max": 16384}, "uint16",
+                    "number",
+                    output_keys=tuple(base + 2 * (screen - 2)
+                                      for base in MONITOR_FIELD_BASES), advanced=True),
+          FormField(0, f"Screen {screen} height", 0, {"min": 0, "max": 16384}, "uint16",
+                    "number",
+                    output_keys=tuple(base + 2 * (screen - 2) + 1
+                                      for base in MONITOR_FIELD_BASES), advanced=True),
+          FormField(0, f"Screen {screen} offset", 0,
+                    {"min": -MONITOR_OFFSET_LIMIT, "max": MONITOR_OFFSET_LIMIT}, "int16",
+                    "number",
+                    output_keys=tuple(base + (screen - 2)
+                                      for base in MONITOR_OFFSET_FIELD_BASES), advanced=True),
+      )],
     FormField(1003, "Screensaver", elem="label"),
     FormField(9, "Mode", 0, {0: "Disabled", 1: "Pong", 2: "Jitter"}, "uint8"),
     FormField(10, "Only If Inactive", None, {}, "uint8", "checkbox"),
