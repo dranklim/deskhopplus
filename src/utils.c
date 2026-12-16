@@ -11,6 +11,7 @@
  */
 
 #include "main.h"
+#include "config_legacy.h"
 #include "core/dh_session.h"
 #include "core/dh_status_led.h"
 
@@ -127,6 +128,19 @@ void load_config(device_t *state) {
     /* Everything this function decides is in config_is_valid, which is pure
        and therefore testable (#74). All that is left here is the flash read
        and the fallback. */
+    if (!config_is_valid(running_config)) {
+        /*
+         * A configuration an earlier firmware wrote. Read through the frozen
+         * copy of that layout and carried over to this one, so an upgrade
+         * keeps the settings and the pairing instead of dropping them on a
+         * version bump (#313). In memory only: a boot still writes no flash,
+         * and the next Save stores the new layout for good.
+         */
+        config_t migrated;
+        if (config_migrate_from(config, sizeof(config_t), &migrated))
+            memcpy(running_config, &migrated, sizeof(config_t));
+    }
+
     if (!config_is_valid(running_config) ||
         !dh_hotkey_table_is_valid(running_config->hotkeys, DH_HOTKEY_ACTION_COUNT))
         memcpy(running_config, &default_config, sizeof(config_t));

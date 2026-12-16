@@ -1,0 +1,269 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
+/*
+ * An upgrade keeps the settings (#313).
+ *
+ * A stored configuration from an earlier firmware is read through the frozen
+ * layout it was written with and carried over to this one: every setting, the
+ * pairing key and the pairing secret, and the one monitor size earlier
+ * versions had lands on the main screen. It is the gate that the migration is
+ * telling the truth about old bytes — a checksum over the wrong layout is
+ * exactly the failure that would read settings from the wrong offsets.
+ */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "config_legacy.h"
+#include "config_store.h"
+#include "dh_crc32.h"
+
+static int failures;
+
+static void check(bool ok, const char *what) {
+    if (!ok) {
+        failures++;
+        fprintf(stderr, "FAIL: %s\n", what);
+    }
+}
+
+/* A stored configuration as an earlier firmware sealed it: its own layout, its
+   own length, its own checksum. */
+static void seal_legacy(void *cfg, size_t checked, size_t checksum_offset) {
+    const uint32_t checksum = dh_crc32((const uint8_t *)cfg, checked);
+    memcpy((uint8_t *)cfg + checksum_offset, &checksum, sizeof checksum);
+}
+
+static void fill_bytes(void *to, size_t length, uint8_t seed) {
+    uint8_t *bytes = to;
+    for (size_t i = 0; i < length; i++)
+        bytes[i] = (uint8_t)(seed + i);
+}
+
+static void test_v15_keeps_settings(void) {
+    config_v15_t old;
+    memset(&old, 0, sizeof old);
+    old.magic_header = CONFIG_MAGIC_HEADER;
+    old.version = CONFIG_VERSION_V15;
+    old.force_mouse_boot_mode = 7;
+    old.force_kbd_boot_protocol = 9;
+    old.kbd_led_as_indicator = 11;
+    old.enable_acceleration = 1;
+    old.enforce_ports = 2;
+    old.jump_threshold = 1234;
+    old.channel_paired = 1;
+    fill_bytes(old.channel_helper_key_id, sizeof old.channel_helper_key_id, 0x21);
+    fill_bytes(old.channel_shared_secret, sizeof old.channel_shared_secret, 0x5a);
+    old.clip_block_a_to_b = 3;
+    old.clip_block_b_to_a = 4;
+    old.clip_cap_mb = 25;
+    old.led_off_mode = 5;
+    old.led_off_sec = 900;
+    old.sleep_sync = 6;
+    old.sleep_idle_min = 42;
+    fill_bytes(old.hotkeys, sizeof old.hotkeys, 0x11);
+    old.output[0].number = 0;
+    old.output[0].screen_count = 3;
+    old.output[0].screen_index = 2;
+    old.output[0].speed_x = 13;
+    old.output[0].speed_y = 17;
+    old.output[0].border.start = 100;
+    old.output[0].border.end = 200;
+    old.output[0].os = WINDOWS;
+    old.output[0].chain_direction = 2;
+    old.output[0].border_direction = 1;
+    old.output[0].mouse_park_pos = 4;
+    old.output[0].swap_ctrl_gui = 1;
+    old.output[0].pointer_speed = 12;
+    old.output[0].monitor_width = 2560;
+    old.output[0].monitor_height = 1440;
+    old.output[0].seam_ranges[2].screen_index = 3;
+    old.output[0].seam_ranges[2].start = 1000;
+    old.output[0].seam_ranges[2].end = 2000;
+    fill_bytes(&old.output[0].keymap, sizeof old.output[0].keymap, 0x77);
+    old.output[0].screensaver.mode = 1;
+    old.output[0].screensaver.idle_time_us = 123456789012ull;
+    old.output[1].os = MACOS;
+    old.output[1].screen_count = 2;
+    old.output[1].monitor_width = 1920;
+    old.output[1].monitor_height = 1080;
+    old.output[1].speed_x = 21;
+    seal_legacy(&old, offsetof(config_v15_t, checksum), offsetof(config_v15_t, checksum));
+
+    config_t migrated;
+    check(config_migrate_from(&old, sizeof old, &migrated), "a version 15 config migrated");
+    check(config_is_valid(&migrated), "the migrated config is one this firmware may use");
+    check(migrated.version == CURRENT_CONFIG_VERSION, "the migrated config carries this version");
+
+    check(migrated.force_mouse_boot_mode == 7 && migrated.force_kbd_boot_protocol == 9 &&
+              migrated.kbd_led_as_indicator == 11,
+          "the boot and LED settings carried over");
+    check(migrated.enable_acceleration == 1 && migrated.enforce_ports == 2 &&
+              migrated.jump_threshold == 1234,
+          "the pointer settings carried over");
+    check(memcmp(migrated.hotkeys, old.hotkeys, sizeof old.hotkeys) == 0,
+          "every hotkey carried over");
+    check(migrated.channel_paired == 1 &&
+              memcmp(migrated.channel_helper_key_id, old.channel_helper_key_id,
+                     sizeof old.channel_helper_key_id) == 0,
+          "the paired helper key id carried over");
+    check(memcmp(migrated.channel_shared_secret, old.channel_shared_secret,
+                 sizeof old.channel_shared_secret) == 0,
+          "the pairing secret carried over: no need to pair again");
+    check(migrated.clip_block_a_to_b == 3 && migrated.clip_block_b_to_a == 4 &&
+              migrated.clip_cap_mb == 25,
+          "the clipboard settings carried over");
+    check(migrated.led_off_mode == 5 && migrated.led_off_sec == 900 &&
+              migrated.sleep_sync == 6 && migrated.sleep_idle_min == 42,
+          "the LED and sleep settings carried over");
+
+    check(migrated.output[0].screen_count == 3 && migrated.output[0].screen_index == 2 &&
+              migrated.output[0].os == WINDOWS && migrated.output[0].pointer_speed == 12 &&
+              migrated.output[0].chain_direction == 2 &&
+              migrated.output[0].border_direction == 1 &&
+              migrated.output[0].mouse_park_pos == 4 && migrated.output[0].swap_ctrl_gui == 1,
+          "output A's settings carried over");
+    check(migrated.output[0].speed_x == 13 && migrated.output[0].speed_y == 17 &&
+              migrated.output[0].border.start == 100 && migrated.output[0].border.end == 200,
+          "output A's speeds and border carried over");
+    check(memcmp(migrated.output[0].seam_ranges, old.output[0].seam_ranges,
+                 sizeof old.output[0].seam_ranges) == 0,
+          "output A's seam ranges carried over");
+    check(memcmp(&migrated.output[0].keymap, &old.output[0].keymap,
+                 sizeof old.output[0].keymap) == 0,
+          "output A's keymap carried over");
+    check(migrated.output[0].screensaver.mode == 1 &&
+              migrated.output[0].screensaver.idle_time_us == 123456789012ull,
+          "output A's screensaver carried over");
+    check(migrated.output[1].os == MACOS && migrated.output[1].screen_count == 2 &&
+              migrated.output[1].speed_x == 21,
+          "output B's settings carried over");
+
+    /* The one size per output is the main screen's now; every other screen
+       follows it, and no screen has an offset of its own. */
+    check(migrated.output[0].monitor_size[0].width == 2560 &&
+              migrated.output[0].monitor_size[0].height == 1440,
+          "output A's monitor size became the main screen's");
+    check(migrated.output[1].monitor_size[0].width == 1920 &&
+              migrated.output[1].monitor_size[0].height == 1080,
+          "output B's monitor size became the main screen's");
+    for (unsigned int i = 1; i < DH_MONITOR_SIZE_CAPACITY; i++)
+        check(migrated.output[0].monitor_size[i].width == 0 &&
+                  migrated.output[0].monitor_size[i].height == 0,
+              "the other screens follow the main screen until they are filled in");
+    for (unsigned int i = 0; i < DH_MONITOR_SIZE_CAPACITY; i++)
+        check(migrated.output[0].monitor_offset[i] == 0, "screens start level with the main one");
+}
+
+static void test_v16_keeps_per_screen_sizes(void) {
+    config_v16_t old;
+    memset(&old, 0, sizeof old);
+    old.magic_header = CONFIG_MAGIC_HEADER;
+    old.version = CONFIG_VERSION_V16;
+    old.jump_threshold = 777;
+    old.channel_paired = 1;
+    fill_bytes(old.channel_shared_secret, sizeof old.channel_shared_secret, 0x3c);
+    old.output[0].screen_count = 4;
+    old.output[0].os = WINDOWS;
+    old.output[0].pointer_speed = 18;
+    old.output[0].monitor_size[0] = (dh_monitor_size_t){3840, 2160};
+    old.output[0].monitor_size[1] = (dh_monitor_size_t){2560, 1440};
+    old.output[0].monitor_size[3] = (dh_monitor_size_t){1920, 1080};
+    old.output[0].seam_ranges[1].screen_index = 2;
+    old.output[0].seam_ranges[1].start = 33;
+    old.output[0].seam_ranges[1].end = 65534;
+    old.output[1].monitor_size[0] = (dh_monitor_size_t){1920, 1200};
+    seal_legacy(&old, offsetof(config_v16_t, checksum), offsetof(config_v16_t, checksum));
+
+    config_t migrated;
+    check(config_migrate_from(&old, sizeof old, &migrated), "a version 16 config migrated");
+    check(config_is_valid(&migrated), "the migrated version 16 config validates");
+    check(migrated.jump_threshold == 777 && migrated.channel_paired == 1 &&
+              memcmp(migrated.channel_shared_secret, old.channel_shared_secret,
+                     sizeof old.channel_shared_secret) == 0,
+          "the version 16 config's settings and pairing carried over");
+    check(migrated.output[0].monitor_size[0].width == 3840 &&
+              migrated.output[0].monitor_size[0].height == 2160 &&
+              migrated.output[0].monitor_size[1].width == 2560 &&
+              migrated.output[0].monitor_size[3].width == 1920 &&
+              migrated.output[0].monitor_size[3].height == 1080,
+          "every per-screen size carried over");
+    check(migrated.output[0].monitor_size[2].width == 0 &&
+              migrated.output[0].monitor_size[6].width == 0,
+          "the screens that had no size of their own still have none");
+    check(migrated.output[1].monitor_size[0].width == 1920 &&
+              migrated.output[1].monitor_size[0].height == 1200,
+          "output B's per-screen sizes carried over");
+    check(migrated.output[0].seam_ranges[1].screen_index == 2 &&
+              migrated.output[0].seam_ranges[1].start == 33 &&
+              migrated.output[0].seam_ranges[1].end == 65534,
+          "the version 16 seam ranges carried over");
+    for (unsigned int i = 0; i < DH_MONITOR_SIZE_CAPACITY; i++)
+        check(migrated.output[0].monitor_offset[i] == 0,
+              "screens the version 16 config never placed start level");
+}
+
+static void test_refuses_what_it_cannot_read(void) {
+    config_v15_t old;
+    memset(&old, 0, sizeof old);
+    old.magic_header = CONFIG_MAGIC_HEADER;
+    old.version = CONFIG_VERSION_V15;
+    old.jump_threshold = 555;
+    seal_legacy(&old, offsetof(config_v15_t, checksum), offsetof(config_v15_t, checksum));
+
+    config_t out;
+    /* A disturbed configuration: the checksum no longer covers what it holds. */
+    config_v15_t disturbed = old;
+    disturbed.jump_threshold = 556;
+    check(!config_migrate_from(&disturbed, sizeof disturbed, &out),
+          "a disturbed version 15 config is not migrated");
+
+    /* The checksum of the new layout, over the old bytes: not the same bytes
+       and not the same length, so it cannot be accepted. */
+    config_v15_t wrong_checksum = old;
+    const uint32_t checksum =
+        dh_crc32((const uint8_t *)&wrong_checksum, offsetof(config_v15_t, checksum));
+    memcpy((uint8_t *)&wrong_checksum + offsetof(config_v15_t, checksum) - 4, &checksum, 4);
+    check(!config_migrate_from(&wrong_checksum, sizeof wrong_checksum, &out),
+          "a checksum written over other bytes is not migrated");
+
+    /* An erased sector. */
+    config_v15_t erased;
+    memset(&erased, 0xff, sizeof erased);
+    check(!config_migrate_from(&erased, sizeof erased, &out), "an erased sector is not migrated");
+
+    /* A configuration from this firmware: load_config's own check handles it,
+       and there is nothing to translate. */
+    config_v15_t current = old;
+    current.version = CURRENT_CONFIG_VERSION;
+    seal_legacy(&current, offsetof(config_v15_t, checksum), offsetof(config_v15_t, checksum));
+    check(!config_migrate_from(&current, sizeof current, &out),
+          "a config from this firmware is not migrated");
+
+    /* A version from firmware this board has never run. */
+    config_v15_t future = old;
+    future.version = CURRENT_CONFIG_VERSION + 1;
+    seal_legacy(&future, offsetof(config_v15_t, checksum), offsetof(config_v15_t, checksum));
+    check(!config_migrate_from(&future, sizeof future, &out),
+          "a config from a newer firmware is not migrated");
+
+    /* A buffer too short to hold the layout the version claims. */
+    check(!config_migrate_from(&old, sizeof old - 1, &out),
+          "a truncated version 15 config is not migrated");
+    check(!config_migrate_from(&old, 4, &out), "four bytes are not a config");
+    check(!config_migrate_from(NULL, sizeof old, &out), "no stored config is not a config");
+}
+
+int main(void) {
+    test_v15_keeps_settings();
+    test_v16_keeps_per_screen_sizes();
+    test_refuses_what_it_cannot_read();
+
+    if (failures) {
+        fprintf(stderr, "%d config migration check(s) failed\n", failures);
+        return 1;
+    }
+    puts("config_migrate_test: ok");
+    return 0;
+}

@@ -310,6 +310,13 @@ add_executable(config_test config_test.c ${FW}/config_store.c ${CORE}/dh_crc32.c
 target_include_directories(config_test PRIVATE ${CORE} ${FW}/include)
 add_test(NAME config_test COMMAND config_test)
 
+# An upgrade keeps the settings (#313): a configuration an earlier firmware
+# wrote is read through the frozen copy of that layout and carried over.
+add_executable(config_migrate_test config_migrate_test.c ${FW}/config_store.c
+               ${FW}/config_migrate.c ${CORE}/dh_crc32.c)
+target_include_directories(config_migrate_test PRIVATE ${CORE} ${FW}/include)
+add_test(NAME config_migrate_test COMMAND config_migrate_test)
+
 # When the Status LED goes dark on its own (#283): a pure decision in the
 # core, plus the config fields it reads, so an old config's zeros are checked.
 add_executable(status_led_test status_led_test.c)
