@@ -2,6 +2,18 @@
 
 ![DeskHopPlus config page](img/config-page.gif)
 
+> **中文配置页（本仓库默认分支 `zh-cn`）**
+>
+> 在 DeskHopPlus v1.2 之上只改配置页：默认中文、工具栏 EN / 中文 一键切换、语言记在 `localStorage`。
+> 固件逻辑、2D 布局、helper 协议、剪贴板行为**一行没动** —— 所以配套用官方 v1.2 的 helper 即可。
+>
+> - 已编译固件：**[v1.2-zh-cn Release](https://github.com/dranklim/deskhopplus/releases/tag/v1.2-zh-cn)**（`deskhop.uf2`，单镜像，A/B 角色自动识别）
+> - 改了什么：`webconfig/templates/i18n.js`（178 条 slug→中文）、`i18n.js` 被 `script.js` 顶部 include、`main.html` / `form.html` 挂 `data-i18n`、`page.js` / `layout.js` / `script.js` 的动态文案走 `I18N.t()`
+> - 改了配置页之后：`cd webconfig && python3 render.py && python3 check-i18n.py`（漏翻退出码非 0，0 才算过）→ 回仓库根 `./tools/build.sh fw`
+> - 与上游同步：`git fetch origin main && git merge origin/main`（`origin` = `myn/deskhopplus`），冲突只可能落在配置页那几个文件
+>
+> 下面正文是上游 DeskHopPlus 的原文，未改动。
+
 > **A hard fork of [DeskHop](https://github.com/hrvach/deskhop) by Hrvoje Cavrak.**
 >
 > DeskHopPlus adds a generalized 2-D screen layout (so the computers can sit above and below each other, not only side by side), per-direction key remapping, a configurable hotkey table, and clipboard sharing over a vendor-defined USB HID channel with per-OS companion helpers.
