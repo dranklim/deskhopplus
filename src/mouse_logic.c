@@ -5,6 +5,7 @@
  * Hardware adapters provide the lock, clock, channel and output effects.
  * Core 1 drives movement/completion; core 0 publishes readback under the lock.
  */
+#include "dh_screen_pixels.h"
 #include "main.h"
 #include "dh_place.h"
 #include <math.h>
@@ -24,8 +25,6 @@ static int walk_push(const output_t *output) {
     return two_pixels > 2 ? two_pixels : 2;
 }
 
-static int32_t windows_pixels(const output_t *output, bool vertical);
-
 static bool position_is_at_pending_edge(const device_t *state, int16_t x, int16_t y) {
     const cursor_crossing_t *crossing = &state->cursor_crossing;
     int threshold = crossing->kind == CURSOR_CROSSING_CHAIN_REANCHOR
@@ -37,8 +36,9 @@ static bool position_is_at_pending_edge(const device_t *state, int16_t x, int16_
        the edge is at it (#321). */
     if (crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR) {
         const output_t *output = &state->config.output[crossing->output];
-        const int32_t pixels = windows_pixels(
-            output, dh_direction_is_vertical((dh_direction_t)crossing->direction));
+        const int32_t pixels =
+            dh_screen_pixels(output, dh_direction_is_vertical((dh_direction_t)crossing->direction),
+                           output->screen_index);
         const int one_count = pixels ? (int)((MAX_SCREEN_COORD + pixels) / pixels *
                                              dh_windows_pixels_per_count(output->pointer_speed))
                                      : 0;
@@ -224,23 +224,16 @@ static int walk_speed(const output_t *output, int direction) {
     return speed > 0 ? speed : 1;
 }
 
-/* The axis's monitor size in pixels when the board copies Windows' pointer
-   maths for this output (#312), else 0. */
-static int32_t windows_pixels(const output_t *output, bool vertical) {
-    if (output->os != WINDOWS || !dh_windows_pointer_speed_is_set(output->pointer_speed) ||
-        !output->monitor_width || !output->monitor_height)
-        return 0;
-    return vertical ? output->monitor_height : output->monitor_width;
-}
 
 /* Where `counts` along one axis move a relative Windows cursor from `at`, in
    board units: Windows' own maths when saved (#312), with the part-pixel it
    keeps, else counts × the walk speed. A result past an edge is on the next
    monitor along. */
 static int32_t windows_moved(device_t *state, const output_t *output, bool vertical,
-                             int32_t at, int32_t counts) {
+                             uint32_t screen, int32_t at, int32_t counts) {
     return at + dh_windows_estimate_offset(
-                    at, counts, output->pointer_speed, (uint16_t)windows_pixels(output, vertical),
+                    at, counts, output->pointer_speed,
+                    (uint16_t)dh_screen_pixels(output, vertical, screen),
                     walk_speed(output, vertical ? DH_DIRECTION_TOP : DH_DIRECTION_LEFT),
                     &state->windows_part_pixel[output - state->config.output][vertical]);
 }
@@ -253,15 +246,15 @@ static int32_t on_next_monitor(int32_t at) {
 
 /* Sends `counts` along `direction` as relative reports Windows takes, and
    returns where they move its cursor from `at` on that axis. */
-static int32_t send_relative(device_t *state, const output_t *output, int direction,
-                             int32_t at, int32_t counts) {
+static int32_t send_relative(device_t *state, const output_t *output, uint32_t screen,
+                             int direction, int32_t at, int32_t counts) {
     const bool vertical = dh_direction_is_vertical((dh_direction_t)direction);
     while (counts > 0) {
         const int32_t chunk = counts < MAX_SCREEN_COORD ? counts : MAX_SCREEN_COORD;
         const dh_mouse_coordinates_t move = dh_mouse_nudge((dh_direction_t)direction, chunk);
         mouse_report_t report = {.x = (int16_t)move.x, .y = (int16_t)move.y, .mode = RELATIVE};
         output_mouse_report(&report, state);
-        at = windows_moved(state, output, vertical, at, vertical ? move.y : move.x);
+        at = windows_moved(state, output, vertical, screen, at, vertical ? move.y : move.x);
         counts -= chunk;
     }
     return at;
@@ -272,7 +265,8 @@ static int32_t send_relative(device_t *state, const output_t *output, int direct
  * keeps a relative cursor there, so the board's pointer must match it, or the
  * next small move back would cross straight back (#310).
  * ponytail: ignores Enhance pointer precision; only helper-free crossings walk. */
-static dh_mouse_coordinates_t walk_landing(device_t *state, const output_t *output, int direction,
+static dh_mouse_coordinates_t walk_landing(device_t *state, const output_t *output,
+                                           uint32_t screen, int direction,
                                            dh_mouse_coordinates_t from) {
     const bool vertical = dh_direction_is_vertical((dh_direction_t)direction);
     dh_mouse_coordinates_t at = dh_mouse_edge_coordinates(
@@ -280,7 +274,7 @@ static dh_mouse_coordinates_t walk_landing(device_t *state, const output_t *outp
     const dh_mouse_coordinates_t push = dh_mouse_nudge((dh_direction_t)direction,
                                                        walk_push(output));
     int32_t *axis = vertical ? &at.y : &at.x;
-    *axis = windows_moved(state, output, vertical, *axis, vertical ? push.y : push.x);
+    *axis = windows_moved(state, output, vertical, screen, *axis, vertical ? push.y : push.x);
     *axis = on_next_monitor(*axis);
     return at;
 }
@@ -303,7 +297,8 @@ static void switch_virtual_desktop(device_t *state, output_t *output, int new_in
             if (!state->relative_mouse &&
                 !channel_output_helper_present((uint8_t)output->number)) {
                 walk_one_screen(state, pointer, direction);
-                const dh_mouse_coordinates_t landed = walk_landing(state, output, direction, pointer);
+                const dh_mouse_coordinates_t landed =
+                    walk_landing(state, output, (uint32_t)new_index, direction, pointer);
                 state->pointer_x = (int16_t)landed.x;
                 state->pointer_y = (int16_t)landed.y;
                 (void)select_cursor_screen(state, (uint8_t)output->number, (uint8_t)new_index);
@@ -556,12 +551,14 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
     if (state->relative_mouse) {
         offset_x = dh_windows_estimate_offset(state->pointer_x, values->move_x,
                                               current->pointer_speed,
-                                              (uint16_t)windows_pixels(current, false),
+                                              (uint16_t)dh_screen_pixels(current, false,
+                                                                       current->screen_index),
                                               current->speed_x,
                                               &state->windows_part_pixel[state->active_output][0]);
         offset_y = dh_windows_estimate_offset(state->pointer_y, values->move_y,
                                               current->pointer_speed,
-                                              (uint16_t)windows_pixels(current, true),
+                                              (uint16_t)dh_screen_pixels(current, true,
+                                                                       current->screen_index),
                                               current->speed_y,
                                               &state->windows_part_pixel[state->active_output][1]);
     }
@@ -695,19 +692,19 @@ static void walk_to_arrival_screen(device_t *state, const output_t *target,
     const dh_mouse_coordinates_t entry = {.x = state->pointer_x, .y = state->pointer_y};
     const bool chain_vertical = dh_direction_is_vertical((dh_direction_t)direction);
     const int speed = walk_speed(target, direction);
-    const int32_t chain_pixels = windows_pixels(target, chain_vertical);
+    const int32_t chain_pixels = dh_screen_pixels(target, chain_vertical, screen);
     /* One screen, rounded up; without Windows' maths, within one report. */
     int32_t counts = chain_pixels
                          ? dh_windows_counts_for_pixels(chain_pixels, target->pointer_speed)
                          : (MAX_SCREEN_COORD + speed) / speed;
     if (!chain_pixels && counts > MAX_SCREEN_COORD)
         counts = MAX_SCREEN_COORD;
-    dh_mouse_coordinates_t landed = walk_landing(state, target, direction, middle);
+    dh_mouse_coordinates_t landed = walk_landing(state, target, screen, direction, middle);
     int32_t *chain_at = chain_vertical ? &landed.y : &landed.x;
     if (steps > 1 && screen == target->screen_count) {
         /* The last screen ends the chain: push past its far edge, twice
            over, and Windows stops the cursor there even at half speed. */
-        (void)send_relative(state, target, direction, 0, 2 * steps * counts);
+        (void)send_relative(state, target, screen, direction, 0, 2 * steps * counts);
         const dh_mouse_coordinates_t far = dh_mouse_edge_coordinates(
             (dh_direction_t)direction, middle, MIN_SCREEN_COORD, MAX_SCREEN_COORD);
         *chain_at = chain_vertical ? far.y : far.x;
@@ -715,7 +712,7 @@ static void walk_to_arrival_screen(device_t *state, const output_t *target,
         /* ponytail: Enhance pointer precision breaks a middle screen's
            estimate; a helper places it exactly. */
         for (int step = 1; step < steps; step++)
-            *chain_at = send_relative(state, target, direction, *chain_at, counts);
+            *chain_at = send_relative(state, target, screen, direction, *chain_at, counts);
         *chain_at = on_next_monitor(*chain_at);
     }
     state->pointer_x = (int16_t)landed.x;
@@ -727,7 +724,7 @@ static void walk_to_arrival_screen(device_t *state, const output_t *target,
     const bool seam_vertical = dh_direction_is_vertical((dh_direction_t)travel);
     const dh_direction_t along = seam_vertical ? DH_DIRECTION_RIGHT : DH_DIRECTION_BOTTOM;
     const int along_speed = walk_speed(target, along);
-    const int32_t along_pixels = windows_pixels(target, !seam_vertical);
+    const int32_t along_pixels = dh_screen_pixels(target, !seam_vertical, screen);
     int16_t *at = seam_vertical ? &state->pointer_x : &state->pointer_y;
     int distance = (seam_vertical ? entry.x : entry.y) - *at;
     if (dh_direction_is_vertical((dh_direction_t)direction) != seam_vertical) {
@@ -753,8 +750,9 @@ static void walk_to_arrival_screen(device_t *state, const output_t *target,
             pixels, target->pointer_speed,
             state->windows_part_pixel[target - state->config.output][!seam_vertical]);
     }
-    *at = (int16_t)send_relative(state, target, back < 0 ? dh_opposite_direction(along) : along,
-                                 *at, back < 0 ? -back : back);
+    *at = (int16_t)send_relative(state, target, screen,
+                                 back < 0 ? dh_opposite_direction(along) : along, *at,
+                                 back < 0 ? -back : back);
 
     /* Across the seam: a walk along the seam left the cursor mid-screen.
        The entry edge faces the other computer, so no screen of this one is
@@ -762,13 +760,14 @@ static void walk_to_arrival_screen(device_t *state, const output_t *target,
        whatever its speed. */
     if (dh_direction_is_vertical((dh_direction_t)direction) == seam_vertical)
         return;
-    const int32_t across_pixels = windows_pixels(target, seam_vertical);
+    const int32_t across_pixels = dh_screen_pixels(target, seam_vertical, screen);
     int32_t past = across_pixels
                        ? dh_windows_counts_for_pixels(2 * across_pixels, target->pointer_speed)
                        : 2 * (MAX_SCREEN_COORD + 1) / walk_speed(target, travel);
     if (!across_pixels && past > MAX_SCREEN_COORD)
         past = MAX_SCREEN_COORD;
-    (void)send_relative(state, target, dh_opposite_direction((dh_direction_t)travel), 0, past);
+    (void)send_relative(state, target, screen, dh_opposite_direction((dh_direction_t)travel), 0,
+                        past);
     if (seam_vertical)
         state->pointer_y = (int16_t)entry.y;
     else
@@ -840,7 +839,8 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                            in that pixel, not the one next to it (#323). */
                         const bool seam_vertical =
                             dh_direction_is_vertical((dh_direction_t)direction);
-                        const int32_t span = windows_pixels(target, !seam_vertical);
+                        const int32_t span =
+                            dh_screen_pixels(target, !seam_vertical, mapped_entry.screen_index);
                         if (state->relative_mouse && span) {
                             const int32_t px = dh_place_along(mapped_entry.position, span);
                             const int16_t units = (int16_t)(

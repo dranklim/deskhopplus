@@ -692,8 +692,8 @@ static void test_source_response_one_count_short_still_crosses(void) {
                     state.config.output[0].screen_index = 2;
                     state.config.output[0].border_direction = (uint8_t)edge;
                     state.config.output[0].pointer_speed = speed;
-                    state.config.output[0].monitor_width = 1920;
-                    state.config.output[0].monitor_height = (uint16_t)heights[h];
+                    state.config.output[0].monitor_size[0].width = 1920;
+                    state.config.output[0].monitor_size[0].height = (uint16_t)heights[h];
                     state.relative_mouse = true;
                     source_query_available = true;
                     output_switches = 0;

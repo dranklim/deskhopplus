@@ -24,6 +24,18 @@
 #define DH_WINDOWS_POINTER_FIELD_A_BASE 164u
 #define DH_WINDOWS_POINTER_FIELD_B_BASE 167u
 
+/* Per-screen monitor sizes for screens 2–7: width then height, two ids a
+   screen, six screens. Screen 1 keeps the ids above, and a size left at zero
+   means the screen uses the main screen's size. The config page reads these
+   bases from here too. */
+#define DH_WINDOWS_MONITOR_FIELD_A_BASE 170u
+#define DH_WINDOWS_MONITOR_FIELD_B_BASE 182u
+#define DH_WINDOWS_MONITOR_FIELDS_PER_SCREEN 2u
+/* Six screens past the main one; screen.h's DH_MONITOR_SIZE_CAPACITY is the
+   same 7. protocol.c asserts the two, since this header is compiled without
+   screen.h on the host. */
+#define DH_WINDOWS_MONITOR_SCREENS 6u
+
 /* True when `step` is a Windows pointer speed, 1–20; 0 is not set. */
 bool dh_windows_pointer_speed_is_set(uint8_t step);
 

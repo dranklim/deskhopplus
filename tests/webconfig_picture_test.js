@@ -74,7 +74,7 @@ assert.equal(Math.min(...result.outputs[0].monitors.map(m => m.x)), 0);
 assert.equal(Math.min(...result.outputs[1].monitors.map(m => m.x)), 0);
 assert.ok(context.renderLayout(result).includes('Open Advanced'));
 assert.ok(html.includes('<details id="advanced">'));
-assert.equal((html.match(/<summary>Advanced<\/summary>/g) || []).length, 1);
+assert.equal((html.match(/<summary[^>]*>Advanced<\/summary>/g) || []).length, 1);
 for (const letter of ['A','B']) {
   // One disclosure holds both computers' panels; the page shows the selected one.
   const panel = html.match(new RegExp(`id="advanced-${letter}"[^>]*>([\\s\\S]*?)(?=<div class="computer"|</details>)`));
@@ -83,7 +83,7 @@ for (const letter of ['A','B']) {
   for (const key of keys) assert.ok(panel[1].includes(`data-key="${key}"`));
   const base = letter === 'A' ? 140 : 152;
   for (let key=base; key<base+12; key++) assert.ok(panel[1].includes(`data-key="${key}"`));
-  assert.ok(panel[1].includes('<option value="7">7</option>'));
+  assert.ok(panel[1].includes('<option value="7"'));
   assert.equal((panel[1].match(/min="0" max="7"/g) || []).length, 4);
 }
 // The same geometry must survive rotating the seam to every side.

@@ -256,9 +256,41 @@ static void test_keymap_profiles_survive_persistence(void) {
           "keymaps", "output B profile changed on reload");
 }
 
+static void test_monitor_sizes_survive_persistence(void) {
+    CHECK(CURRENT_CONFIG_VERSION >= 16, "monitor_size",
+          "the per-screen monitor size predates config version 16");
+    CHECK(sizeof(((output_t *)0)->monitor_size) ==
+              sizeof(dh_monitor_size_t) * DH_MONITOR_SIZE_CAPACITY,
+          "monitor_size", "an output does not hold one monitor size a screen");
+
+    config_t cfg = a_populated_config();
+    memset(cfg.output[0].monitor_size, 0, sizeof cfg.output[0].monitor_size);
+    memset(cfg.output[1].monitor_size, 0, sizeof cfg.output[1].monitor_size);
+    cfg.output[0].monitor_size[0] = (dh_monitor_size_t){1920, 1080};
+    cfg.output[0].monitor_size[2] = (dh_monitor_size_t){2560, 1440};
+    cfg.output[1].monitor_size[0] = (dh_monitor_size_t){3840, 2160};
+    cfg.output[1].monitor_size[6] = (dh_monitor_size_t){1280, 720};
+    config_seal(&cfg);
+
+    config_t loaded;
+    memcpy(&loaded, &cfg, sizeof loaded);
+    CHECK(config_is_valid(&loaded), "monitor_size", "the saved screen sizes did not validate");
+    CHECK(memcmp(loaded.output[0].monitor_size, cfg.output[0].monitor_size,
+                 sizeof cfg.output[0].monitor_size) == 0,
+          "monitor_size", "output A's screen sizes changed on reload");
+    CHECK(memcmp(loaded.output[1].monitor_size, cfg.output[1].monitor_size,
+                 sizeof cfg.output[1].monitor_size) == 0,
+          "monitor_size", "output B's screen sizes changed on reload");
+
+    /* A byte the checksum does not cover is one flash can lose silently. */
+    loaded.output[1].monitor_size[6].height ^= 0x01;
+    CHECK(!config_is_valid(&loaded), "monitor_size",
+          "a changed screen size still validated: it is outside the checksum");
+}
+
 static void test_layout_directions_require_the_new_config_version(void) {
-    CHECK(CURRENT_CONFIG_VERSION == 15, "layout",
-          "the seam-map layout did not bump stored config version");
+    CHECK(CURRENT_CONFIG_VERSION == 16, "monitor_size",
+          "the per-screen monitor size layout did not bump stored config version");
 
     output_t output = {0};
     output.chain_direction = DH_DIRECTION_RIGHT;
@@ -294,6 +326,7 @@ int main(void) {
     test_complete_hotkey_table_fits_the_config_sector();
     test_keymap_profiles_survive_persistence();
     test_layout_directions_require_the_new_config_version();
+    test_monitor_sizes_survive_persistence();
     test_seam_ranges_survive_persistence();
 
     if (failures) {

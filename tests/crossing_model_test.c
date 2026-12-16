@@ -736,8 +736,8 @@ static void build_pixel_desk(int step, int w, int h) {
     win->speed_x = page_speed(w, pixel_mult32);
     win->speed_y = page_speed(h, pixel_mult32);
     win->pointer_speed = (uint8_t)step;
-    win->monitor_width = (uint16_t)w;
-    win->monitor_height = (uint16_t)h;
+    win->monitor_size[0].width = (uint16_t)w;
+    win->monitor_size[0].height = (uint16_t)h;
 }
 
 /* One report, then: on a relative Windows screen the board's estimate is in

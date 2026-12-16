@@ -59,8 +59,8 @@ int main(int argc, char **argv) {
 
     check_string(block, "FileDescription", "DeskHopPlus Helper");
     check_string(block, "ProductName", "DeskHopPlus");
-    check_string(block, "FileVersion", "1.2");
-    check_string(block, "ProductVersion", "1.2");
+    check_string(block, "FileVersion", "1.3");
+    check_string(block, "ProductVersion", "1.3");
 
     /* The numeric versions, 1.2.0.0; Explorer shows the file one. */
     VS_FIXEDFILEINFO *fixed = nullptr;
@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
     if (!VerQueryValueA(block.data(), "\\", reinterpret_cast<void **>(&fixed), &length) ||
         fixed->dwFileVersionMS != MAKELONG(2, 1) || fixed->dwFileVersionLS != 0 ||
         fixed->dwProductVersionMS != MAKELONG(2, 1) || fixed->dwProductVersionLS != 0) {
-        std::fprintf(stderr, "FAIL: the fixed versions are not 1.2.0.0\n");
+        std::fprintf(stderr, "FAIL: the fixed versions are not 1.3.0.0\n");
         ++failures;
     }
 

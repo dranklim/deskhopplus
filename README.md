@@ -4,12 +4,15 @@
 
 > **中文配置页（本仓库默认分支 `zh-cn`）**
 >
-> 在 DeskHopPlus v1.2 之上只改配置页：默认中文、工具栏 EN / 中文 一键切换、语言记在 `localStorage`。
-> 固件逻辑、2D 布局、helper 协议、剪贴板行为**一行没动** —— 所以配套用官方 v1.2 的 helper 即可。
+> 在 DeskHopPlus v1.2 之上加了中文界面（默认中文、工具栏 EN / 中文 一键切换、语言记在 `localStorage`），v1.3 起再改一处固件配置：**每个输出可以按屏填各自的显示器分辨率**（`monitor_size[7]`）。2D 布局、helper 协议、剪贴板行为仍是上游原样。
 >
-> - 已编译固件：**[v1.2-zh-cn Release](https://github.com/dranklim/deskhopplus/releases/tag/v1.2-zh-cn)**（`deskhop.uf2`，单镜像，A/B 角色自动识别）
-> - 改了什么：`webconfig/templates/i18n.js`（178 条 slug→中文）、`i18n.js` 被 `script.js` 顶部 include、`main.html` / `form.html` 挂 `data-i18n`、`page.js` / `layout.js` / `script.js` 的动态文案走 `I18N.t()`
+> - 已编译固件：**[v1.3-zh-cn Release](https://github.com/dranklim/deskhopplus/releases/tag/v1.3-zh-cn)**（`deskhop.uf2`，单镜像，A/B 角色自动识别）
+> - **v1.3 相对上游 v1.2 的固件改动**：`output_t` 的单一显示器尺寸改成**每屏一份**（`monitor_size[7]`，0 = 用主屏尺寸），Windows 相对模式下的指针数学按当前屏的像素尺寸算 —— 四块屏四个分辨率终于能分别填。改的是配置结构，**`CURRENT_CONFIG_VERSION` 15 → 16，旧配置会作废、刷完要重配**。
+>   配置页里在「高级 → 按屏显示器尺寸（0 = 用主屏尺寸）」填 `2 号屏宽度/高度` … `7 号屏宽度/高度`；主屏尺寸仍在「指针速度」区里选（或让它自动探测）。
+>   固件版本号为此升到 1.3（1103）；helper 协议没动，v1.2 的 helper 照旧能用。
+> - 改了什么：`webconfig/templates/i18n.js`（191 条 slug→中文）、`i18n.js` 被 `script.js` 顶部 include、`main.html` / `form.html` 挂 `data-i18n`、`page.js` / `layout.js` / `script.js` 的动态文案走 `I18N.t()`
 > - 改了配置页之后：`cd webconfig && python3 render.py && python3 check-i18n.py`（漏翻退出码非 0，0 才算过）→ 回仓库根 `./tools/build.sh fw`
+> - 主机测试：`cmake -S tests -B tests/build -G Ninja && cmake --build tests/build && ctest --test-dir tests/build` —— 51 项全过（`webconfig_chrome_test` 需要 Chrome，本地跳过）
 > - 与上游同步：`git fetch origin main && git merge origin/main`（`origin` = `myn/deskhopplus`），冲突只可能落在配置页那几个文件
 >
 > 下面正文是上游 DeskHopPlus 的原文，未改动。

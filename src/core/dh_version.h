@@ -18,5 +18,7 @@
  * one (fw_upgrade.h). Started at 1.0 rather than reset to 0.1 for exactly
  * that reason (#21).
  */
+/* zh-cn branch: 1.3 stores one monitor size per screen (config version 16), so
+   a 1.2 board keeps its old config and the pair cannot share one. */
 #define DH_VERSION_MAJOR 1
-#define DH_VERSION_MINOR 2
+#define DH_VERSION_MINOR 3

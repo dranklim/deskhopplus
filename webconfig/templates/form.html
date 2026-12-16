@@ -130,6 +130,13 @@
       {{ input(item, type="checkbox", class="api switch") }} id="f{{ key }}" />
     </div>
 
+  {% elif item.get("elem") == "number" %}
+    <div class="row">
+      {{ label(item) }}
+      <input class="api" type="number" data-type="{{ item.type }}" data-key="{{ key }}" id="f{{ key }}"
+        min="{{ item['values'].min }}" max="{{ item['values'].max }}" onchange="valueChangedHandler(this)" />
+    </div>
+
   {% elif item["values"] %}
     <div class="row">
       {{ label(item) }}

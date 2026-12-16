@@ -13,6 +13,9 @@ SEAM_FIELD_BASES = tuple(int(re.search(rf"DH_SEAM_CONFIG_FIELD_{name}_BASE\s+(\d
 _POINTER_HEADER = (Path(__file__).parent.parent / "src/core/dh_windows_pointer.h").read_text()
 POINTER_FIELD_BASES = tuple(int(re.search(rf"DH_WINDOWS_POINTER_FIELD_{name}_BASE\s+(\d+)u",
                                           _POINTER_HEADER).group(1)) for name in ("A", "B"))
+# Per-screen monitor sizes for screens 2-7, two field ids a screen (#312).
+MONITOR_FIELD_BASES = tuple(int(re.search(rf"DH_WINDOWS_MONITOR_FIELD_{name}_BASE\s+(\d+)u",
+                                          _POINTER_HEADER).group(1)) for name in ("A", "B"))
 # Windows' pointer speed multipliers in 1/32, steps 1–20 (#312).
 POINTER_MULT32 = [int(n) for n in re.search(r"DH_WINDOWS_POINTER_MULT32\s*\\\s*\{([^}]*)\}",
                                              _POINTER_HEADER).group(1).split(",")]
@@ -30,6 +33,7 @@ class FormField:
     keymap_output: int | None = None
     output_keys: tuple[int, int] | None = None
     scale: int = 1
+    advanced: bool = False
 
 @dataclass
 class SeamRangeRow:
@@ -167,6 +171,11 @@ OUTPUT_ = [
     # Page-only controls that write Speed X / Y (#311); its key is Speed X's.
     FormField(1011, "Pointer speed", elem="label"),
     FormField(2, "Speed", elem="speed"),
+    FormField(1012, "Per-screen monitor sizes (0 = main screen)", elem="label", advanced=True),
+    *[FormField(0, f"Screen {screen} {part}", 0, {"min": 0, "max": 16384}, "uint16", "number",
+                output_keys=tuple(base + 2 * (screen - 2) + index
+                                  for base in MONITOR_FIELD_BASES), advanced=True)
+      for screen in range(2, 8) for index, part in enumerate(("width", "height"))],
     FormField(1003, "Screensaver", elem="label"),
     FormField(9, "Mode", 0, {0: "Disabled", 1: "Pong", 2: "Jitter"}, "uint8"),
     FormField(10, "Only If Inactive", None, {}, "uint8", "checkbox"),
@@ -199,7 +208,7 @@ def generate_output(base, data, output_index=None):
         else:
             output.append({
             "name": field.name,
-            "advanced": field.name in (
+            "advanced": field.advanced or field.name in (
                 "Screen Count", "Speed X", "Speed Y", "Border Direction", "Chain Direction",
                 "Seam ranges — Start/End show layout offset",
                 "Legacy seam fallback start (not layout offset)",

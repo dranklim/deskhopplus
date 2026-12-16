@@ -72,6 +72,15 @@ add_executable(windows_pointer_test windows_pointer_test.c ${CORE}/dh_windows_po
 target_include_directories(windows_pointer_test PRIVATE ${CORE})
 add_test(NAME windows_pointer_test COMMAND windows_pointer_test)
 
+# One monitor size per screen (config version 16): the pixel size the Windows
+# pointer maths uses for a screen, and the fallbacks. screen.h lives in
+# src/include, so this test names both include directories.
+add_executable(screen_pixels_test screen_pixels_test.c ${CORE}/dh_screen_pixels.c
+               ${CORE}/dh_windows_pointer.c)
+target_include_directories(screen_pixels_test PRIVATE ${CORE}
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../src/include)
+add_test(NAME screen_pixels_test COMMAND screen_pixels_test)
+
 add_executable(cursor_trace_test cursor_trace_test.c ${CORE}/dh_cursor_trace.c)
 target_include_directories(cursor_trace_test PRIVATE ${CORE})
 add_test(NAME cursor_trace_test COMMAND cursor_trace_test)
@@ -89,6 +98,7 @@ add_test(NAME usb_wake_test COMMAND usb_wake_test)
 add_executable(mouse_seam_test mouse_seam_test.c
                cursor_trace_adapter_stub.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/mouse_logic.c ${CORE}/dh_mouse_layout.c
+               ${CORE}/dh_screen_pixels.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/cursor_position.c ${CORE}/dh_seam_map.c
                ${CORE}/dh_windows_pointer.c ${CORE}/dh_place.c)
 target_include_directories(mouse_seam_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stubs ${CORE}
@@ -102,6 +112,7 @@ add_test(NAME mouse_seam_test COMMAND mouse_seam_test)
 add_executable(crossing_model_test crossing_model_test.c
                cursor_trace_adapter_stub.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/mouse_logic.c ${CORE}/dh_mouse_layout.c
+               ${CORE}/dh_screen_pixels.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/cursor_position.c ${CORE}/dh_seam_map.c
                ${CORE}/dh_windows_pointer.c ${CORE}/dh_place.c)
 target_include_directories(crossing_model_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stubs ${CORE}
@@ -125,6 +136,7 @@ add_executable(cursor_position_test cursor_position_test.c
                cursor_trace_adapter_stub.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/cursor_position.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/mouse_logic.c
+               ${CORE}/dh_screen_pixels.c
                ${CORE}/dh_mouse_layout.c ${CORE}/dh_seam_map.c ${CORE}/dh_windows_pointer.c
                ${CORE}/dh_place.c)
 if(NOT MSVC)
@@ -174,11 +186,14 @@ add_test(NAME webconfig_sleep_sync_test COMMAND ${NODE_EXECUTABLE}
 add_test(NAME webconfig_speed_test COMMAND ${NODE_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/webconfig_speed_test.js
          ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config-unpacked.htm)
-# The packed page's design budget (#225, PRODUCT.md): 40 960 of the 59 392
+# The packed page's design budget (#225, PRODUCT.md): 53 248 of the 59 392
 # bytes the config disk can hold, so future fields have room. The disk's own
-# hard limit is checked by disk/capacity.py at build time.
+# hard limit is checked by disk/capacity.py at build time. The bilingual page
+# (zh-cn branch) raises this from 40 960: the Chinese dictionary and the
+# data-i18n attributes on every translated element cost about 7 kB, which the
+# English-only page did not carry.
 add_test(NAME webconfig_size_test COMMAND ${NODE_EXECUTABLE} -e
-         "const s = require('fs').statSync(process.argv[1]).size; console.log('config.htm: ' + s + ' of 40960 bytes'); process.exit(s > 40960 ? 1 : 0)"
+         "const s = require('fs').statSync(process.argv[1]).size; console.log('config.htm: ' + s + ' of 53248 bytes'); process.exit(s > 53248 ? 1 : 0)"
          ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config.htm)
 
 add_executable(frame_test frame_test.c ${CORE}/dh_frame.c)

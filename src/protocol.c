@@ -209,11 +209,30 @@ const field_map_t api_field_map[] = {
        board keeps today's estimate. */
 #define WINDOWS_POINTER_FIELDS(base, output_idx) \
     {base, false, UINT8, 1, offsetof(device_t, config.output[output_idx].pointer_speed)}, \
-    {base + 1, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_width)}, \
-    {base + 2, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_height)}
+    {base + 1, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[0].width)}, \
+    {base + 2, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[0].height)}
     WINDOWS_POINTER_FIELDS(DH_WINDOWS_POINTER_FIELD_A_BASE, 0),
     WINDOWS_POINTER_FIELDS(DH_WINDOWS_POINTER_FIELD_B_BASE, 1),
 #undef WINDOWS_POINTER_FIELDS
+
+    /* One size per screen, screens 2–7 (index 1–6): two ids a screen, width
+       then height. A zero size means the screen uses the main screen's. */
+#define WINDOWS_MONITOR_SIZE_FIELDS(base, output_idx) \
+    {base + 0, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[1].width)}, \
+    {base + 1, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[1].height)}, \
+    {base + 2, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[2].width)}, \
+    {base + 3, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[2].height)}, \
+    {base + 4, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[3].width)}, \
+    {base + 5, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[3].height)}, \
+    {base + 6, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[4].width)}, \
+    {base + 7, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[4].height)}, \
+    {base + 8, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[5].width)}, \
+    {base + 9, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[5].height)}, \
+    {base + 10, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[6].width)}, \
+    {base + 11, false, UINT16, 2, offsetof(device_t, config.output[output_idx].monitor_size[6].height)}
+    WINDOWS_MONITOR_SIZE_FIELDS(DH_WINDOWS_MONITOR_FIELD_A_BASE, 0),
+    WINDOWS_MONITOR_SIZE_FIELDS(DH_WINDOWS_MONITOR_FIELD_B_BASE, 1),
+#undef WINDOWS_MONITOR_SIZE_FIELDS
 
 #define DH_HOTKEY_ACTION(symbol, name) \
     {DH_HOTKEY_CONFIG_FIELD_BASE + 2 * DH_HOTKEY_ACTION_##symbol, false, UINT64, 6, \
@@ -239,6 +258,16 @@ _Static_assert(DH_HOTKEY_CONFIG_FIELD_BASE + 2 * DH_HOTKEY_ACTION_COUNT <= DH_SE
 /* The pointer speed fields (#312) follow output B's seam fields. */
 _Static_assert(DH_SEAM_CONFIG_FIELD_B_BASE + 3 * DH_SEAM_RANGE_CAPACITY <= DH_WINDOWS_POINTER_FIELD_A_BASE,
                "seam config fields run into the pointer speed fields");
+
+/* The per-screen monitor sizes follow the pointer speed fields, A then B. */
+_Static_assert(DH_WINDOWS_MONITOR_SCREENS + 1 == DH_MONITOR_SIZE_CAPACITY,
+               "the per-screen monitor size fields must cover every screen but the main one");
+_Static_assert(DH_WINDOWS_POINTER_FIELD_B_BASE + 3 <= DH_WINDOWS_MONITOR_FIELD_A_BASE,
+               "pointer speed fields run into the monitor size fields");
+_Static_assert(DH_WINDOWS_MONITOR_FIELD_A_BASE +
+                       DH_WINDOWS_MONITOR_FIELDS_PER_SCREEN * DH_WINDOWS_MONITOR_SCREENS ==
+                   DH_WINDOWS_MONITOR_FIELD_B_BASE,
+               "the per-screen monitor size blocks must sit one after the other");
 
 /* Fields 86 and 87 cover the helper key id exactly. A wider key id would leave
    its tail unreadable, and the config page would show a truncated value as if

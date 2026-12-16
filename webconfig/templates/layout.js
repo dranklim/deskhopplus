@@ -146,7 +146,7 @@ function moveMonitor(layout, gesture) {
     monitors = ms.map(m => ({...m, x:m.x+gesture.dx, y:m.y+gesture.dy}));
   } else if (gesture.monitor === 1) {
     if (last.x !== main.x+gesture.dx || last.y !== main.y+gesture.dy)
-      return {layout, refused:I18N.t('layout:notMovedFlip', 'Not moved: drop Main on the last monitor to flip it, or drag the label to move the whole computer.')};
+      return {layout, refused:I18N.t('layout:notMovedFlip', `Not moved: drop Main on monitor ${last.number} to flip it, or drag the label to move the whole computer.`).replace('{n}', last.number)};
     monitors = line(last, dir.map(v => -v), ms.length);
   } else {
     const m = ms[gesture.monitor-1];

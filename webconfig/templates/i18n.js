@@ -172,6 +172,19 @@ const I18N = (function () {
     "f:config_mode": "配置模式",
     "f:firmware_upgrade_a": "升级固件（A 板）",
     "f:firmware_upgrade_b": "升级固件（B 板）",
+    "f:Per-screen monitor sizes (0 = main screen)": "按屏显示器尺寸（0 = 用主屏尺寸）",
+    "f:Screen 2 width": "2 号屏宽度",
+    "f:Screen 2 height": "2 号屏高度",
+    "f:Screen 3 width": "3 号屏宽度",
+    "f:Screen 3 height": "3 号屏高度",
+    "f:Screen 4 width": "4 号屏宽度",
+    "f:Screen 4 height": "4 号屏高度",
+    "f:Screen 5 width": "5 号屏宽度",
+    "f:Screen 5 height": "5 号屏高度",
+    "f:Screen 6 width": "6 号屏宽度",
+    "f:Screen 6 height": "6 号屏高度",
+    "f:Screen 7 width": "7 号屏宽度",
+    "f:Screen 7 height": "7 号屏高度",
     "f:Key overrides": "按键重映射",
     "f:Passthrough keys": "透传按键",
     "o:Always": "总是",
@@ -191,7 +204,7 @@ const I18N = (function () {
     "page:moveSlider": " 拖动滑块与 Windows 对齐。",
     "layout:gap": "未移动：两台电脑之间会留出空隙。请让它们边缘相接。",
     "layout:corner": "未移动：两台电脑只会有一个角接触。请让一条边贴着另一条边。",
-    "layout:notMovedFlip": "未移动：把 Main 拖到最后一个编号屏上可以翻转排列，或者拖标签条移动整台电脑。",
+    "layout:notMovedFlip": "未移动：把 Main 拖到第 {n} 号屏上可以翻转排列，或者拖标签条移动整台电脑。",
     "layout:openAdvanced": "打开「高级」",
     "script:noBoardChosen": "未选择板子。",
     "script:readingTrace": "正在读取追踪…",
@@ -207,7 +220,22 @@ const I18N = (function () {
     ["data-i18n-ph", "placeholder"]
   ];
 
-  let lang = localStorage.getItem("dhp-lang") || "zh";
+  /* localStorage is missing where the page is rendered without a window
+     (the host tests) and refused on some file:// origins. The page is fully
+     usable without a remembered language, so a failure falls back to Chinese
+     instead of stopping the script here. */
+  function stored() {
+    try { return localStorage.getItem("dhp-lang"); } catch (e) { return null; }
+  }
+  function store(value) {
+    try { localStorage.setItem("dhp-lang", value); } catch (e) { /* nothing to keep */ }
+  }
+
+  /* Chinese by default on the board's page. A host without a window — the
+     test suite — has no DOM to translate and no language to remember, so it
+     keeps the English the markup is written in. */
+  const hasDom = typeof document !== "undefined" && !!document.addEventListener;
+  let lang = stored() || (hasDom ? "zh" : "en");
   const originals = new WeakMap();
 
   function t(slug, fallback) {
@@ -246,18 +274,22 @@ const I18N = (function () {
     for (const btn of scope.querySelectorAll("[data-lang-btn]")) {
       btn.classList.toggle("active", btn.getAttribute("data-lang-btn") === lang);
     }
-    document.documentElement.setAttribute("lang", lang === "zh" ? "zh-CN" : "en");
+    if (document.documentElement)
+      document.documentElement.setAttribute("lang", lang === "zh" ? "zh-CN" : "en");
   }
 
   function setLang(next) {
     lang = next === "en" ? "en" : "zh";
-    localStorage.setItem("dhp-lang", lang);
+    store(lang);
     apply();
   }
 
   function toggle() { setLang(lang === "zh" ? "en" : "zh"); }
 
-  document.addEventListener("DOMContentLoaded", function () { apply(); });
+  /* The host tests run this script in a context whose stub document has no
+     addEventListener: translating is a browser nicety there, skip it. */
+  if (document.addEventListener)
+    document.addEventListener("DOMContentLoaded", function () { apply(); });
 
   return { t: t, apply: apply, setLang: setLang, toggle: toggle,
            get lang() { return lang; } };

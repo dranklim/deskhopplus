@@ -52,6 +52,18 @@ typedef struct {
     uint64_t max_time_us;
 } screensaver_t;
 
+/* One monitor's pixel size, for Windows' pointer maths (#312). A computer may
+   hold up to seven monitors, each with its own resolution, so the size is
+   per screen rather than per output. Index 0 is screen 1 (the main screen),
+   index n is screen n+1. A screen left at 0 uses the main screen's size, so a
+   computer whose monitors are all alike only fills one entry. */
+#define DH_MONITOR_SIZE_CAPACITY 7u
+
+typedef struct {
+    uint16_t width;
+    uint16_t height;
+} dh_monitor_size_t;
+
 typedef struct {
     uint32_t number;           // Number of this output (e.g. OUTPUT_A = 0 etc)
     uint32_t screen_count;     // How many monitors per output (e.g. Output A is Windows with 3 monitors)
@@ -64,14 +76,12 @@ typedef struct {
     uint8_t border_direction; // dh_direction_t toward the other computer
     uint8_t mouse_park_pos;    // Where the mouse goes after switch
     uint8_t swap_ctrl_gui;     // Emit physical Ctrl as GUI and GUI as Ctrl
-    /* Windows' pointer speed, 1–20, and the monitor size in pixels: the board
-       copies Windows' maths with them on monitors it cannot place (#312).
-       0 is not set. They fill alignment padding that every saved config
-       holds as zero, so they cost no CURRENT_CONFIG_VERSION bump. */
+    /* Windows' pointer speed, 1–20, and one monitor size per screen in pixels:
+       the board copies Windows' maths with them on monitors it cannot place
+       (#312). 0 is not set. */
     uint8_t pointer_speed;
     dh_seam_range_t seam_ranges[DH_SEAM_RANGE_CAPACITY]; // Corresponding seam segments
     dh_keymap_profile_t keymap; // Physical-key transform for this output
-    uint16_t monitor_width;
-    uint16_t monitor_height;
+    dh_monitor_size_t monitor_size[DH_MONITOR_SIZE_CAPACITY]; // Per-screen pixels, 0 = main's
     screensaver_t screensaver; // Screensaver parameters for this output
 } output_t;
