@@ -61,6 +61,12 @@ typedef struct {
        Windows keeps for each axis. */
     long px32_x, px32_y;
     long keep32_x, keep32_y;
+    /* Mixed screens (#313): pixels across the chain for screen k of this
+       computer's chain, and how far its start sits below the main screen's on
+       that axis. 0 keeps the model's old assumption: every screen alike and
+       level, so nothing moves across the chain. */
+    int chain_px[MAX_CHAIN + 1];
+    int chain_off[MAX_CHAIN + 1];
 } computer_t;
 
 typedef struct {
@@ -111,6 +117,23 @@ static int screen_at(const computer_t *c, int cx, int cy) {
     return 0;
 }
 
+/* What the OS does with the coordinate across a chain when the cursor lands on
+   screen `to` from screen `from` (#313): the same distance from the screens'
+   own edges, clamped to the screen it lands on where the two do not overlap.
+   Screens the same size and level carry it over untouched. */
+static int keep_across(const computer_t *c, int coord, int from, int to) {
+    const int from_px = c->chain_px[from], to_px = c->chain_px[to];
+    if (!from_px || !to_px || (from_px == to_px && c->chain_off[from] == c->chain_off[to]))
+        return coord;
+    const int across = c->chain_off[from] + coord * from_px / (MAX_SCREEN_COORD + 1);
+    int local = across - c->chain_off[to];
+    if (local < 0)
+        local = 0;
+    if (local > to_px - 1)
+        local = to_px - 1;
+    return (local * (MAX_SCREEN_COORD + 1) + to_px - 1) / to_px;
+}
+
 /* Relative motion along one axis: cross onto a neighbour, or stop at the edge. */
 static void move_axis(computer_t *c, int *coord, int delta, int dx, int dy) {
     *coord += delta;
@@ -119,8 +142,14 @@ static void move_axis(computer_t *c, int *coord, int delta, int dx, int dy) {
         const int next = screen_at(c, c->cell_x[c->screen] + dx * sign,
                                    c->cell_y[c->screen] + dy * sign);
         if (next) {
+            const int from = c->screen;
             c->screen = next;
             *coord -= sign * (MAX_SCREEN_COORD + 1);
+            /* The chain ran along x here, so the coordinate across it is y. */
+            if (dx)
+                c->y = keep_across(c, c->y, from, next);
+            else
+                c->x = keep_across(c, c->x, from, next);
         }
         if (*coord > MAX_SCREEN_COORD) *coord = MAX_SCREEN_COORD;
         if (*coord < MIN_SCREEN_COORD) *coord = MIN_SCREEN_COORD;
@@ -900,6 +929,63 @@ static void mac_to_bl(int step, int w, int h, int stroke) {
         pixel_report(0, stroke);
 }
 
+/* Mixed screens (#313): a chain of screens of different sizes, hung at
+   different positions across it. The OS keeps the cursor the same distance
+   across the chain, so a point on the first screen lands on the second at a
+   coordinate the board cannot get by carrying its own over — and the helper,
+   or the board's entry point, has to put it there.
+
+   Mac A: screen 1 1920 wide, screen 2 1280 wide with its left edge 200 pixels
+   right of screen 1's; a top/bottom chain, so the axis across it is x. A
+   quarter of screen 1's width is 480 pixels, which is 480 - 200 = 280 down
+   screen 2, and 280 of its 1280 is 7168 of 32768. */
+static void mixed_screen_widths_with(bool helper) {
+    const layout_t l = {
+        .arrangement = 0, .os = {MACOS, MACOS}, .count = {2, 2},
+        .chain = {TOP, BOTTOM}, .offset = 0, .mapped = true,
+        .helper = {helper, helper},
+    };
+    if (!build(&l)) {
+        fail("mixed widths: the layout cannot exist");
+        return;
+    }
+    output_t *mac = &board.config.output[0];
+    mac->monitor_size[0] = (dh_monitor_size_t){1920, 1080};
+    mac->monitor_size[1] = (dh_monitor_size_t){1280, 1080};
+    mac->monitor_offset[1] = 200;
+    world[0].chain_px[1] = 1920;
+    world[0].chain_px[2] = 1280;
+    world[0].chain_off[2] = 200;
+
+    start(0, 1, 1, MAX_SCREEN_COORD / 4, MAX_SCREEN_COORD / 2);
+    for (int i = 0; i < 40 && board.config.output[0].screen_index == 1; i++)
+        report(0, -400);
+    if (board.config.output[0].screen_index != 2 || world[0].screen != 2) {
+        fail("mixed widths: never crossed onto the second screen");
+        return;
+    }
+    /* The helper's position is 16 bits over the whole edge, so the placement
+       it answers with costs up to one pixel of the screen it lands on: 32768
+       units over 1280 pixels is 25.6 units a pixel. The board adopts what the
+       helper reports, which is the cursor. */
+    if (abs(board.pointer_x - 7168) > 26 || world[0].x != board.pointer_x) {
+        char what[120];
+        snprintf(what, sizeof what, "mixed widths: pointer x %d, cursor x %d, not 7168 +-26",
+                 board.pointer_x, world[0].x);
+        fail(what);
+    }
+    /* And back: the same 280 pixels is 480 again. */
+    for (int i = 0; i < 40 && board.config.output[0].screen_index == 2; i++)
+        report(0, 400);
+    if (board.config.output[0].screen_index != 1 || abs(board.pointer_x - 8192) > 18 ||
+        world[0].x != board.pointer_x) {
+        char what[120];
+        snprintf(what, sizeof what, "mixed widths: back on screen 1 at x %d, cursor x %d, not 8192 +-18",
+                 board.pointer_x, world[0].x);
+        fail(what);
+    }
+}
+
 int main(void) {
     for_each_pixel_case(bl_to_mac);
     for_each_pixel_case(br_to_bl_to_mac);
@@ -909,6 +995,8 @@ int main(void) {
     test_issue_317_no_walk_with_helper();
     test_issue_317_edge_then_up();
     test_issue_319_mac_walk_is_one_push();
+    mixed_screen_widths_with(true);
+    mixed_screen_widths_with(false);
     for_each_layout(push_every_way);
     static const int gains[] = {60, 80, 125, 160, ENHANCED_PRECISION};
     for (size_t g = 0; g < sizeof gains / sizeof gains[0]; g++) {

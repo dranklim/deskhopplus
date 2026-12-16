@@ -17,6 +17,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #include "config_layout.h"
 
@@ -38,3 +39,24 @@ void config_seal(config_t *cfg);
  * answers a single question rather than reporting which check failed.
  */
 bool config_is_valid(const config_t *cfg);
+
+/*
+ * What this firmware should run with, given the bytes in flash.
+ *
+ * The one decision load_config used to make inline, and the reason it is here:
+ * a stored configuration is either this firmware's own, one an earlier layout
+ * wrote (carried over, #313), or nothing usable at all — in which case the
+ * caller's defaults are copied into `out` and the board starts fresh.
+ *
+ * The hotkey table is part of the answer in both of the first two cases: a
+ * configuration whose table cannot be read is not one this firmware may use,
+ * whatever else it holds.
+ */
+typedef enum {
+    CONFIG_SOURCE_STORED,   /* the bytes in flash are this firmware's own */
+    CONFIG_SOURCE_MIGRATED, /* an earlier layout, carried over to this one */
+    CONFIG_SOURCE_DEFAULTS, /* nothing usable: the defaults in `out` */
+} config_source_t;
+
+config_source_t config_resolve(const void *stored, size_t length, const config_t *defaults,
+                               config_t *out);

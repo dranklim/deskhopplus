@@ -7,7 +7,12 @@
 
 #include "config_store.h"
 
+#include <string.h>
+
+#include "config_legacy.h"
+
 #include "dh_crc32.h"
+#include "dh_hotkey.h"
 
 /*
  * Everything ahead of the checksum, derived from offsetof rather than from
@@ -34,4 +39,34 @@ void config_seal(config_t *cfg) {
 bool config_is_valid(const config_t *cfg) {
     return cfg->magic_header == CONFIG_MAGIC_HEADER && cfg->version == CURRENT_CONFIG_VERSION &&
            cfg->checksum == config_checksum(cfg);
+}
+
+/* Is this configuration one the board may run with? Valid, and with a hotkey
+   table it can read. */
+static bool config_is_usable(const config_t *cfg) {
+    return config_is_valid(cfg) && dh_hotkey_table_is_valid(cfg->hotkeys, DH_HOTKEY_ACTION_COUNT);
+}
+
+config_source_t config_resolve(const void *stored, size_t length, const config_t *defaults,
+                               config_t *out) {
+    memset(out, 0, sizeof *out);
+
+    if (stored && length >= sizeof(config_t)) {
+        memcpy(out, stored, sizeof *out);
+        if (config_is_usable(out))
+            return CONFIG_SOURCE_STORED;
+    }
+
+    config_t migrated;
+    /* Not gated on this layout's own size: an earlier layout is shorter than
+       this one, and the migration checks the length the version it finds
+       claims. */
+    if (stored && config_migrate_from(stored, length, &migrated) && config_is_usable(&migrated)) {
+        *out = migrated;
+        return CONFIG_SOURCE_MIGRATED;
+    }
+
+    if (defaults)
+        *out = *defaults;
+    return CONFIG_SOURCE_DEFAULTS;
 }

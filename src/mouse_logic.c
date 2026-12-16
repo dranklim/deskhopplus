@@ -891,8 +891,14 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                     (dh_direction_t)direction,
                     (dh_mouse_coordinates_t){.x = state->pointer_x,
                                              .y = state->pointer_y});
+                /* Where the helper must put the cursor: the same distance
+                   across the chain, as the board's own pointer takes it
+                   (#313). Same size and level, it is `along` untouched. */
+                const int kept = dh_screen_chain_keep(
+                    output, output->screen_index, target_screen,
+                    dh_direction_is_vertical((dh_direction_t)direction), along);
                 const uint16_t normalized = (uint16_t)(
-                    ((uint32_t)along * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
+                    ((uint32_t)kept * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
                     MAX_SCREEN_COORD);
                 const uint8_t query_id = next_cursor_query_id(state);
                 cursor_crossing_enter();

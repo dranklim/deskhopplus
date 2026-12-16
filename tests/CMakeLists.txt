@@ -306,14 +306,15 @@ add_test(NAME seal_test COMMAND seal_test)
 # flash access, which is the whole point: the defect it guards shipped because
 # the arithmetic was locked behind write_flash_page and could not be reached.
 set(FW ${CMAKE_CURRENT_SOURCE_DIR}/../src)
-add_executable(config_test config_test.c ${FW}/config_store.c ${CORE}/dh_crc32.c)
+add_executable(config_test config_test.c ${FW}/config_store.c ${FW}/config_migrate.c
+               ${CORE}/dh_crc32.c ${CORE}/dh_hotkey.c)
 target_include_directories(config_test PRIVATE ${CORE} ${FW}/include)
 add_test(NAME config_test COMMAND config_test)
 
 # An upgrade keeps the settings (#313): a configuration an earlier firmware
 # wrote is read through the frozen copy of that layout and carried over.
 add_executable(config_migrate_test config_migrate_test.c ${FW}/config_store.c
-               ${FW}/config_migrate.c ${CORE}/dh_crc32.c)
+               ${FW}/config_migrate.c ${CORE}/dh_crc32.c ${CORE}/dh_hotkey.c)
 target_include_directories(config_migrate_test PRIVATE ${CORE} ${FW}/include)
 add_test(NAME config_migrate_test COMMAND config_migrate_test)
 

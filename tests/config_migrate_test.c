@@ -21,6 +21,10 @@
 
 static int failures;
 
+/* Stands in for the firmware's default_config: what a board with no usable
+   stored configuration starts from. */
+static config_t default_config;
+
 static void check(bool ok, const char *what) {
     if (!ok) {
         failures++;
@@ -39,6 +43,18 @@ static void fill_bytes(void *to, size_t length, uint8_t seed) {
     uint8_t *bytes = to;
     for (size_t i = 0; i < length; i++)
         bytes[i] = (uint8_t)(seed + i);
+}
+
+
+/* A hotkey table the board may run with: one binding per action, no repeats. */
+static void set_valid_hotkeys(dh_hotkey_t *hotkeys) {
+    memset(hotkeys, 0, sizeof(dh_hotkey_t) * DH_HOTKEY_ACTION_COUNT);
+    for (unsigned int i = 0; i < DH_HOTKEY_ACTION_COUNT; i++) {
+        hotkeys[i].modifier = 0x02;
+        hotkeys[i].key_count = 1;
+        hotkeys[i].keys[0] = (uint8_t)(0x04 + i);
+        hotkeys[i].action_id = (uint8_t)i;
+    }
 }
 
 static void test_v15_keeps_settings(void) {
@@ -255,10 +271,95 @@ static void test_refuses_what_it_cannot_read(void) {
     check(!config_migrate_from(NULL, sizeof old, &out), "no stored config is not a config");
 }
 
+
+/* The whole decision load_config makes, from the bytes in flash to what the
+   board runs with (#313): its own configuration, an earlier one carried over,
+   or the defaults. */
+static void test_what_the_board_runs_with(void) {
+    memset(&default_config, 0, sizeof default_config);
+
+    /* A configuration this firmware wrote. */
+    config_t stored;
+    memset(&stored, 0, sizeof stored);
+    stored.magic_header = CONFIG_MAGIC_HEADER;
+    stored.version = CURRENT_CONFIG_VERSION;
+    stored.jump_threshold = 4242;
+    set_valid_hotkeys(stored.hotkeys);
+    config_seal(&stored);
+
+    config_t out;
+    check(config_resolve(&stored, sizeof stored, &default_config, &out) == CONFIG_SOURCE_STORED,
+          "a config from this firmware is used as it is");
+    check(memcmp(&out, &stored, sizeof out) == 0, "and it is exactly what was stored");
+
+    /* A configuration an earlier firmware wrote, with a table it can read. */
+    config_v15_t old;
+    memset(&old, 0, sizeof old);
+    old.magic_header = CONFIG_MAGIC_HEADER;
+    old.version = CONFIG_VERSION_V15;
+    old.jump_threshold = 9001;
+    set_valid_hotkeys(old.hotkeys);
+    old.output[0].monitor_width = 2560;
+    old.output[0].monitor_height = 1440;
+    old.channel_paired = 1;
+    seal_legacy(&old, offsetof(config_v15_t, checksum), offsetof(config_v15_t, checksum));
+
+    /* Stored in a flash page that is a page larger than the old layout. */
+    uint8_t page[CONFIG_FLASH_BYTES];
+    memset(page, 0, sizeof page);
+    memcpy(page, &old, sizeof old);
+    check(config_resolve(page, sizeof page, &default_config, &out) == CONFIG_SOURCE_MIGRATED,
+          "an older config is carried over, not dropped");
+    check(out.jump_threshold == 9001 && out.channel_paired == 1 &&
+              out.output[0].monitor_size[0].width == 2560 &&
+              out.output[0].monitor_size[0].height == 1440,
+          "and what the board runs with is the settings that were stored");
+    check(config_is_valid(&out), "the config the board runs with validates");
+
+    /* The same old bytes, but the table cannot be read: defaults. */
+    config_v15_t broken = old;
+    memset(broken.hotkeys, 0, sizeof broken.hotkeys);
+    seal_legacy(&broken, offsetof(config_v15_t, checksum), offsetof(config_v15_t, checksum));
+    check(config_resolve(&broken, sizeof broken, &default_config, &out) == CONFIG_SOURCE_DEFAULTS,
+          "an old config whose hotkey table cannot be read falls back to the defaults");
+
+    /* A version 16 configuration. */
+    config_v16_t v16;
+    memset(&v16, 0, sizeof v16);
+    v16.magic_header = CONFIG_MAGIC_HEADER;
+    v16.version = CONFIG_VERSION_V16;
+    v16.jump_threshold = 313;
+    set_valid_hotkeys(v16.hotkeys);
+    v16.output[1].monitor_size[2] = (dh_monitor_size_t){3440, 1440};
+    seal_legacy(&v16, offsetof(config_v16_t, checksum), offsetof(config_v16_t, checksum));
+    check(config_resolve(&v16, sizeof v16, &default_config, &out) == CONFIG_SOURCE_MIGRATED,
+          "a version 16 config is carried over");
+    check(out.jump_threshold == 313 && out.output[1].monitor_size[2].width == 3440 &&
+              out.output[1].monitor_size[2].height == 1440,
+          "with its per-screen sizes");
+
+    /* Erased flash, and nothing at all. */
+    uint8_t erased[CONFIG_FLASH_BYTES];
+    memset(erased, 0xff, sizeof erased);
+    check(config_resolve(erased, sizeof erased, &default_config, &out) == CONFIG_SOURCE_DEFAULTS,
+          "an erased sector falls back to the defaults");
+    check(config_resolve(NULL, 0, &default_config, &out) == CONFIG_SOURCE_DEFAULTS,
+          "no stored bytes at all fall back to the defaults");
+
+    /* A configuration this firmware wrote, with a table that cannot be read. */
+    config_t bad_table = stored;
+    memset(bad_table.hotkeys, 0, sizeof bad_table.hotkeys);
+    config_seal(&bad_table);
+    check(config_resolve(&bad_table, sizeof bad_table, &default_config, &out) ==
+              CONFIG_SOURCE_DEFAULTS,
+          "a stored config with an unreadable hotkey table falls back to the defaults");
+}
+
 int main(void) {
     test_v15_keeps_settings();
     test_v16_keeps_per_screen_sizes();
     test_refuses_what_it_cannot_read();
+    test_what_the_board_runs_with();
 
     if (failures) {
         fprintf(stderr, "%d config migration check(s) failed\n", failures);
