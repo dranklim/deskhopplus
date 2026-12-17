@@ -49,3 +49,23 @@ int32_t dh_screen_pixels(const output_t *output, bool vertical, uint32_t screen)
  */
 int32_t dh_screen_chain_keep(const output_t *output, uint32_t from_screen, uint32_t to_screen,
                              bool chain_vertical, int32_t units);
+
+/*
+ * The coordinate to keep across the seam between the two computers: the same
+ * distance down the screen in pixels, clamped to the screen it lands on, and
+ * false when either screen has no size of its own (0) — a board with the sizes
+ * unset keeps the mapping it had before the switch existed.
+ *
+ * Where dh_screen_chain_keep carries a point between two screens of one
+ * computer, this carries it between the two computers. Same idea, one size
+ * from each side: the OS keeps the cursor where the desk has it, so a point
+ * 270 pixels down a 1080-high screen is 270 pixels down a 1440-high one, not
+ * 360 (#29's hand-filled ranges did this by hand).
+ *
+ * `along_y` says which axis the coordinate runs on: true when the two
+ * computers sit left/right of each other, so the seam is vertical, y is what
+ * is carried and the screens' heights are what line up; false when they sit
+ * above/below, where it is x and the widths.
+ */
+bool dh_seam_pixels_keep(const output_t *from, uint32_t from_screen, const output_t *to,
+                         uint32_t to_screen, bool along_y, int32_t units, int32_t *kept);

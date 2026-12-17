@@ -61,6 +61,9 @@ typedef struct {
     struct {
         uint16_t jump_threshold;
         uint8_t enable_acceleration;
+        /* The seam switch (#29): 1 keeps the same distance down the screen
+           across the seam in pixels. */
+        uint8_t seam_pixel_aligned;
         output_t output[NUM_SCREENS];
     } config;
     uint8_t active_output;

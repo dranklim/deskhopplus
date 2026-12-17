@@ -247,6 +247,11 @@ const field_map_t api_field_map[] = {
     WINDOWS_MONITOR_OFFSET_FIELDS(DH_WINDOWS_MONITOR_OFFSET_FIELD_B_BASE, 1),
 #undef WINDOWS_MONITOR_OFFSET_FIELDS
 
+    /* Bring the cursor across the seam at the same distance down the screen,
+       in pixels. One switch for both outputs; zero is off, which is what every
+       stored configuration holds. */
+    {DH_SEAM_PIXEL_ALIGN_FIELD, false, UINT8, 1, offsetof(device_t, config.seam_pixel_aligned)},
+
 #define DH_HOTKEY_ACTION(symbol, name) \
     {DH_HOTKEY_CONFIG_FIELD_BASE + 2 * DH_HOTKEY_ACTION_##symbol, false, UINT64, 6, \
      offsetof(device_t, config.hotkeys[DH_HOTKEY_ACTION_##symbol])}, \
@@ -292,6 +297,13 @@ _Static_assert(DH_WINDOWS_MONITOR_OFFSET_FIELD_A_BASE + DH_WINDOWS_MONITOR_SCREE
                    DH_WINDOWS_MONITOR_OFFSET_FIELD_B_BASE,
                "the per-screen monitor offset blocks must sit one after the other");
 _Static_assert(DH_WINDOWS_MONITOR_OFFSET_FIELD_B_BASE + DH_WINDOWS_MONITOR_SCREENS <= 256,
+               "a config field id must fit in the packet's one-byte id");
+/* The seam switch sits past the per-screen monitor blocks, so those stay one
+   contiguous run, and inside the packet's one-byte id. */
+_Static_assert(DH_WINDOWS_MONITOR_OFFSET_FIELD_B_BASE + DH_WINDOWS_MONITOR_SCREENS <=
+                   DH_SEAM_PIXEL_ALIGN_FIELD,
+               "the monitor offset fields run into the seam switch");
+_Static_assert(DH_SEAM_PIXEL_ALIGN_FIELD < 256,
                "a config field id must fit in the packet's one-byte id");
 
 /* Fields 86 and 87 cover the helper key id exactly. A wider key id would leave

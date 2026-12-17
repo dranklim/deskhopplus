@@ -10,6 +10,10 @@ KEYMAP_FIELD_OFFSET = int(re.search(r"DH_KEYMAP_CONFIG_FIELD_OFFSET\s+(\d+)u", _
 _SEAM_HEADER = (Path(__file__).parent.parent / "src/core/dh_seam_map.h").read_text()
 SEAM_FIELD_BASES = tuple(int(re.search(rf"DH_SEAM_CONFIG_FIELD_{name}_BASE\s+(\d+)u",
                                        _SEAM_HEADER).group(1)) for name in ("A", "B"))
+# The seam switch, one byte for both outputs: 1 keeps the same distance down
+# the screen across the seam in pixels.
+SEAM_PIXEL_ALIGN_FIELD = int(re.search(r"DH_SEAM_PIXEL_ALIGN_FIELD\s+(\d+)u",
+                                       _SEAM_HEADER).group(1))
 _POINTER_HEADER = (Path(__file__).parent.parent / "src/core/dh_windows_pointer.h").read_text()
 POINTER_FIELD_BASES = tuple(int(re.search(rf"DH_WINDOWS_POINTER_FIELD_{name}_BASE\s+(\d+)u",
                                           _POINTER_HEADER).group(1)) for name in ("A", "B"))
@@ -103,6 +107,10 @@ CONFIG_ = [
     FormField(71, "Force Mouse Boot Mode", None, {}, "uint8", "checkbox"),
     FormField(75, "Enable Acceleration", None, {}, "uint8", "checkbox"),
     FormField(77, "Jump Threshold", 0, {"min": 0, "max": 3000}, "uint16", "range"),
+    # The same distance down the screen across the seam between the two
+    # computers, in pixels, from the per-screen sizes (#29). A select rather
+    # than a checkbox: checkboxes send on change, and this waits for Save.
+    FormField(SEAM_PIXEL_ALIGN_FIELD, "Seam pixel alignment", 0, {0: "Off", 1: "On"}, "uint8"),
 
     FormField(1002, "Keyboard", elem="label"),
     FormField(72, "Force KBD Boot Protocol", None, {}, "uint8", "checkbox"),

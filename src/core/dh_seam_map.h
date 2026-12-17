@@ -10,6 +10,10 @@
 #define DH_SEAM_POSITION_MAX UINT16_MAX
 #define DH_SEAM_CONFIG_FIELD_A_BASE 140u
 #define DH_SEAM_CONFIG_FIELD_B_BASE 152u
+/* The seam switch, one byte, both outputs: 1 keeps the same distance down the
+   screen across the seam in pixels. It sits past the per-screen monitor
+   fields (170-205) so those blocks stay contiguous. */
+#define DH_SEAM_PIXEL_ALIGN_FIELD 206u
 
 typedef struct {
     uint8_t screen_index;

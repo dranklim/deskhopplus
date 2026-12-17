@@ -140,10 +140,23 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
     return true;
 }
 
-/* Map the coordinate along the seam between the two legacy output ranges. */
-static int16_t map_output_seam_coordinate(int pointer, int screen_from, int screen_to, device_t *state) {
+/* Map the coordinate along the seam between the two legacy output ranges.
+   With the seam switch on, the same distance down the screen in pixels takes
+   over (#29): the ranges were how a user said "these two heights" by hand, and
+   the per-screen sizes say it already. Either size unset, the ranges stay. */
+static int16_t map_output_seam_coordinate(int pointer, int screen_from, int screen_to,
+                                          bool crossing_vertical, device_t *state) {
     output_t *from = &state->config.output[screen_from];
     output_t *to   = &state->config.output[screen_to];
+    if (state->config.seam_pixel_aligned) {
+        int32_t kept;
+        /* Left/right of each other: the seam is vertical and the coordinate
+           that has to line up is y, so the screens' heights are what is
+           compared. Above/below: the widths. */
+        if (dh_seam_pixels_keep(from, from->screen_index, to, to->screen_index,
+                                !crossing_vertical, pointer, &kept))
+            return (int16_t)kept;
+    }
     return (int16_t)dh_seam_map_coordinate(pointer, from->border.start, from->border.end,
                                            to->border.start, to->border.end);
 }
@@ -178,10 +191,10 @@ static void switch_to_another_pc(
     state->pointer_y = (int16_t)entry.y;
     if (vertical)
         state->pointer_x = map_output_seam_coordinate(
-            state->pointer_x, output->number, 1 - output->number, state);
+            state->pointer_x, output->number, 1 - output->number, true, state);
     else
         state->pointer_y = map_output_seam_coordinate(
-            state->pointer_y, output->number, 1 - output->number, state);
+            state->pointer_y, output->number, 1 - output->number, false, state);
 }
 
 /* Walk the OS cursor one screen in direction, starting from `from`:

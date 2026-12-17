@@ -322,6 +322,76 @@ static void test_crossing_uses_the_stored_screens(void) {
           "and lands at the height the two screens' sizes and offset put it at, not 8192");
 }
 
+/* ================================================== *
+ * 5. Across the seam between the computers, in pixels
+ * ================================================== */
+
+/* With the switch on, the cursor lands at the same distance down the other
+   computer's screen: 270 pixels down a 1080-high screen (8192) is 270 down a
+   1440-high one (6144), instead of the same fraction of it (8192). */
+static void cross_to_the_other_computer(int *pointer_y_after, uint8_t *landed_output) {
+    state->active_output = 0;
+    state->config.output[0].screen_index = 1;
+    state->config.output[1].screen_index = 1;
+    state->relative_mouse = false;
+    state->pointer_x = 40;
+    state->pointer_y = 8192;
+    state->tud_connected = true;
+    sim_usb_set_mounted(true);
+    sim_usb_set_ready(true);
+
+    for (int i = 0; i < 50 && state->active_output == 0; i++) {
+        mouse_values_t values = {.move_x = -100, .move_y = 0};
+        const enum screen_pos_e direction = update_mouse_position(state, &values);
+        if (direction != NONE)
+            do_screen_switch(state, direction);
+    }
+    *pointer_y_after = state->pointer_y;
+    *landed_output = state->active_output;
+}
+
+static void test_seam_pixel_alignment(void) {
+    sim_flash_init();
+    memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
+    boot();
+
+    hid_keyboard_report_t chord = {0};
+    config_enable_hotkey_handler(state, &chord);
+    boot();
+    check(state->config_mode_active, "config mode, to set the screens up");
+
+    uint8_t macos = MACOS, on = 1, off = 0;
+    /* Board A: 1920x1080, board B: 1920x1440. */
+    page_write(16, &macos, sizeof macos);
+    page_write(165, &(uint16_t){1920}, sizeof(uint16_t));
+    page_write(166, &(uint16_t){1080}, sizeof(uint16_t));
+    page_write(46, &macos, sizeof macos);
+    page_write(168, &(uint16_t){1920}, sizeof(uint16_t));
+    page_write(169, &(uint16_t){1440}, sizeof(uint16_t));
+    page_write(206, &on, sizeof on);
+    check(state->config.seam_pixel_aligned == 1, "the switch is written through the config page path");
+
+    save_config(state);
+    boot();
+    check(state->config.seam_pixel_aligned == 1, "and it is still on after a reboot");
+
+    int pointer_y = 0;
+    uint8_t landed = 0;
+    cross_to_the_other_computer(&pointer_y, &landed);
+    check(landed == 1, "the pointer crosses to the other computer");
+    check(pointer_y == 6144, "with the switch on: 270 pixels down 1080 is 270 down 1440");
+
+    /* And off: the same fraction of the screen it always carried. */
+    config_enable_hotkey_handler(state, &chord);
+    boot();
+    page_write(206, &off, sizeof off);
+    save_config(state);
+    boot();
+    cross_to_the_other_computer(&pointer_y, &landed);
+    check(landed == 1, "the pointer crosses to the other computer again");
+    check(pointer_y == 8192, "with the switch off: the same fraction of the screen, as before");
+}
+
 int main(void) {
     sim_flash_init();
 
@@ -329,12 +399,14 @@ int main(void) {
     test_old_configuration_is_carried_over();
     test_mouse_report_reaches_the_host();
     test_crossing_uses_the_stored_screens();
+    test_seam_pixel_alignment();
 
     if (failures) {
         fprintf(stderr, "sim: %d check(s) failed\n", failures);
         return 1;
     }
-    printf("sim: the firmware booted, kept its settings, carried an old configuration over "
-           "and sent a mouse report\n");
+    printf("sim: the firmware booted, kept its settings, carried an old configuration over, "
+           "sent a mouse report, crossed screens at the height the page stored, and crossed "
+           "to the other computer in pixels\n");
     return 0;
 }

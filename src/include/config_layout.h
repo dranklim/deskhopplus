@@ -203,12 +203,25 @@ typedef struct {
      */
     uint8_t sleep_idle_min;
 
+    /*
+     * Bring the cursor across the seam between the two computers at the same
+     * distance down the screen, in pixels, instead of at the same fraction of
+     * it — the mapping a hand-filled seam range does by hand (#29), done from
+     * the per-screen sizes (config versions 16 and 17). Off is the mapping the
+     * board has always had, so a code that carries zero keeps it.
+     *
+     * It took the first of the last two reserved bytes, which every stored
+     * configuration holds as zero — and zero is off, so no
+     * CURRENT_CONFIG_VERSION bump is owed.
+     */
+    uint8_t seam_pixel_aligned;
+
     /* The rest of the bytes that make the struct end exactly on the checksum.
        #46's 17 bytes rounded config_t up to 160 and left four bytes of padding
        *behind* the checksum, which is what broke persistence (#74); absorbing
        them here keeps the tail intentional rather than whatever alignment
        happens to leave over. */
-    uint8_t _reserved[2];
+    uint8_t _reserved[1];
 
     // Keep checksum at the end of the struct
     uint32_t checksum;
@@ -227,6 +240,12 @@ typedef struct {
  */
 _Static_assert(offsetof(config_t, checksum) == sizeof(config_t) - sizeof(uint32_t),
                "config_t: checksum must be last, with no trailing padding (see #74)");
+
+/* The seam switch took the last reserved byte that was left, so the struct is
+   the size it was and the checksum has not moved. A field added ahead of it
+   would push it past the bytes old configurations hold as zero. */
+_Static_assert(offsetof(config_t, seam_pixel_aligned) == offsetof(config_t, checksum) - 2,
+               "config_t: the seam switch must take the padding, not extend the struct");
 
 #define CONFIG_FLASH_PAGE_SIZE 256u
 #define CONFIG_FLASH_SECTOR_SIZE 4096u

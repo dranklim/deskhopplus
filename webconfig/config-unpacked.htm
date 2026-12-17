@@ -3359,6 +3359,11 @@ pre {
 
 
 
+
+
+
+
+
       <h3 class="sub" data-i18n="f:Mouse">Mouse</h3>
       <div class="group">
 
@@ -3460,6 +3465,41 @@ pre {
       </span>
     </form>
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <div class="row">
+
+<label for="f206" data-i18n="f:Seam pixel alignment">Seam pixel alignment</label>
+
+      <select class="api" data-type="uint8" data-key="206" id="f206" onchange="redrawLayout()" required>
+      <option disabled selected value></option>
+
+      <option value="0" data-i18n-opt="o:Off">Off</option>
+
+      <option value="1" data-i18n-opt="o:On">On</option>
+
+      </select>
+    </div>
 
 
 
@@ -3768,6 +3808,9 @@ pre {
 
 
 
+
+
+
       <h3 class="sub" data-i18n="f:Power">Power</h3>
       <div class="group">
 
@@ -3864,6 +3907,9 @@ pre {
       <section data-section="hotkeys" aria-labelledby="hotkeys-title" hidden>
         <h2 id="hotkeys-title" data-i18n="sec:hotkeys">Hotkeys</h2>
         <p class="hint" data-i18n="hint:hotkeyFormat">Key names joined with +, for example lctrl+rshift+c+o.</p>
+
+
+
 
 
 
@@ -4363,6 +4409,9 @@ pre {
 
       <section data-section="clipboard" aria-labelledby="clipboard-title" hidden>
         <h2 id="clipboard-title" data-i18n="sec:clipboard">Clipboard</h2>
+
+
+
 
 
 
@@ -5225,6 +5274,7 @@ const I18N = (function () {
     "f:Screen Count": "屏幕数量",
     "f:Screensaver": "屏保",
     "f:Seam ranges — Start/End show layout offset": "接缝分段 —— Start/End 是布局偏移",
+    "f:Seam pixel alignment": "接缝按物理像素对齐",
     "f:Sleep sync": "睡眠同步",
     "f:Sleep when idle": "空闲多久后睡眠",
     "f:Same speed both directions": "两个方向同速",

@@ -165,6 +165,47 @@ int main(void) {
     check(dh_screen_chain_keep(&chain, 1, 1, false, 16000) == 16000,
           "the same screen keeps its coordinate");
 
+
+    /* ---- across the seam between the two computers (#29) ---- */
+
+    output_t left = {0}, right = {0};
+    left.monitor_size[0] = (dh_monitor_size_t){1920, 1080};
+    right.monitor_size[0] = (dh_monitor_size_t){1920, 1440};
+    int32_t kept = -1;
+
+    /* 270 pixels down a 1080-high screen is 270 pixels down a 1440-high one:
+       8192 of the first is 6144 of the second, not 8192. */
+    check(dh_seam_pixels_keep(&left, 1, &right, 1, true, 8192, &kept) && kept == 6144,
+          "a quarter down a 1080 screen is a quarter of 1440's 270 pixels");
+    check(dh_seam_pixels_keep(&right, 1, &left, 1, true, 6144, &kept) && kept == 8192,
+          "and back again: 270 pixels down 1440 is 270 down 1080");
+    /* Half way is 540 pixels, which is 540 of 1440, so 12288. */
+    check(dh_seam_pixels_keep(&left, 1, &right, 1, true, 16384, &kept) && kept == 12288,
+          "half way down a 1080 screen is 540 of a 1440 screen's pixels");
+    /* Below the shorter screen's bottom: clamped to the last pixel of the
+       taller one. 1080-1 pixels down 1080 is 1079 of 1440. */
+    check(dh_seam_pixels_keep(&right, 1, &left, 1, true, 32767, &kept) && kept == 32738,
+          "the bottom of the taller screen is the bottom of the shorter one");
+
+    /* A top/bottom seam carries x, so the widths are what line up. */
+    output_t above = {0}, below = {0};
+    above.monitor_size[0] = (dh_monitor_size_t){1920, 1080};
+    below.monitor_size[0] = (dh_monitor_size_t){1280, 1080};
+    check(dh_seam_pixels_keep(&above, 1, &below, 1, false, 16384, &kept) && kept == 24576,
+          "half way across a 1920 screen is 960 of a 1280 screen's pixels");
+
+    /* Nothing saved on either side: no geometry to work with, the ranges stay. */
+    output_t unsized = {0};
+    check(!dh_seam_pixels_keep(&unsized, 1, &right, 1, true, 8192, &kept),
+          "no sizes saved: the board keeps the mapping it had");
+    check(!dh_seam_pixels_keep(&left, 1, &unsized, 1, true, 8192, &kept),
+          "no size on the screen it lands on either");
+
+    /* The size of the screen the cursor is on, not just the main one. */
+    left.monitor_size[1] = (dh_monitor_size_t){1920, 2160};
+    check(dh_seam_pixels_keep(&left, 2, &right, 1, true, 8192, &kept) && kept == 12288,
+          "a taller screen on the way out: 540 down a 2160 screen is 540 down a 1440 one");
+
     if (failures) {
         fprintf(stderr, "%d screen geometry check(s) failed\n", failures);
         return 1;

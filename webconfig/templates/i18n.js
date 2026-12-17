@@ -128,6 +128,7 @@ const I18N = (function () {
     "f:Screen Count": "屏幕数量",
     "f:Screensaver": "屏保",
     "f:Seam ranges — Start/End show layout offset": "接缝分段 —— Start/End 是布局偏移",
+    "f:Seam pixel alignment": "接缝按物理像素对齐",
     "f:Sleep sync": "睡眠同步",
     "f:Sleep when idle": "空闲多久后睡眠",
     "f:Same speed both directions": "两个方向同速",

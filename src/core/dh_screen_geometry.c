@@ -59,3 +59,21 @@ int32_t dh_screen_chain_keep(const output_t *output, uint32_t from_screen, uint3
     const int64_t kept = (local * SCREEN_UNITS + to_px - 1) / to_px;
     return (int32_t)(kept > MAX_SCREEN_COORD ? MAX_SCREEN_COORD : kept);
 }
+
+bool dh_seam_pixels_keep(const output_t *from, uint32_t from_screen, const output_t *to,
+                         uint32_t to_screen, bool along_y, int32_t units, int32_t *kept) {
+    const uint16_t from_px = screen_size_of(from, screen_index_of(from_screen), along_y);
+    const uint16_t to_px = screen_size_of(to, screen_index_of(to_screen), along_y);
+    if (!from_px || !to_px)
+        return false;
+
+    /* The pixel the coordinate is in, then the first board unit of that
+       pixel on the screen it lands on — the same rounding the chain keeps. */
+    const int64_t pixels = (int64_t)units * from_px / SCREEN_UNITS;
+    int64_t local = pixels;
+    if (local > (int64_t)to_px - 1)
+        local = (int64_t)to_px - 1;
+    const int64_t result = (local * SCREEN_UNITS + to_px - 1) / to_px;
+    *kept = (int32_t)(result > MAX_SCREEN_COORD ? MAX_SCREEN_COORD : result);
+    return true;
+}
