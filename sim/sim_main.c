@@ -14,6 +14,7 @@
 
 #include "main.h"
 #include "sim_hw.h"
+#include "sim_helper.h"
 
 #include "config_legacy.h"
 #include "config_store.h"
@@ -35,7 +36,7 @@ static void check(bool ok, const char *what) {
 
 /* What main() does before its loop, and nothing else: the harness then
    decides what runs and in what order. */
-static void boot(void) {
+void sim_boot(void) {
     /* Board A: the isolator holds BOARD_A_RX low, so the autoprobe's first
        probe (a pull-up) reads back a mismatch and the firmware calls this
        board OUTPUT_A. Left floating, it would come up as board B. */
@@ -117,7 +118,7 @@ static void valid_hotkeys(dh_hotkey_t *hotkeys) {
 
 static void test_settings_round_trip(void) {
     sim_flash_init();
-    boot();
+    sim_boot();
     check(state->config.magic_header == CONFIG_MAGIC_HEADER &&
               state->config.version == CURRENT_CONFIG_VERSION,
           "a board with an erased flash boots with the defaults");
@@ -129,7 +130,7 @@ static void test_settings_round_trip(void) {
     hid_keyboard_report_t chord = {0};
     config_enable_hotkey_handler(state, &chord);
     check(state->reboot_requested, "the config hotkey asks for a reboot");
-    boot();
+    sim_boot();
     check(state->config_mode_active, "and the next boot is in config mode");
 
     /* The page writes screen 2 of output A: 2560 x 1440, hung 200 pixels up. */
@@ -153,7 +154,7 @@ static void test_settings_round_trip(void) {
               stored->output[0].monitor_offset[1] == -200,
           "and it is the configuration the page wrote");
 
-    boot();
+    sim_boot();
     check(state->config.output[0].monitor_size[1].width == 2560 &&
               state->config.output[0].monitor_size[1].height == 1440 &&
               state->config.output[0].monitor_offset[1] == -200,
@@ -166,34 +167,40 @@ static void test_settings_round_trip(void) {
  * 2. A configuration an earlier firmware wrote is carried over
  * ================================================== */
 
+/*
+ * The bytes an older firmware leaves in the flash: its own layout, sealed with
+ * its own checksum, in the same sector. Both scenarios below start from this.
+ */
+static void old_configuration(config_v15_t *old) {
+    memset(old, 0, sizeof *old);
+    old->magic_header = CONFIG_MAGIC_HEADER;
+    old->version = CONFIG_VERSION_V15;
+    old->jump_threshold = 1234;
+    old->channel_paired = 1;
+    old->clip_cap_mb = 25;
+    old->led_off_sec = 900;
+    old->output[0].monitor_width = 2560;
+    old->output[0].monitor_height = 1440;
+    old->output[0].screen_count = 4;
+    valid_hotkeys(old->hotkeys);
+    for (size_t i = 0; i < sizeof old->channel_shared_secret; i++)
+        old->channel_shared_secret[i] = (uint8_t)(0x5a + i);
+    for (size_t i = 0; i < sizeof old->channel_helper_key_id; i++)
+        old->channel_helper_key_id[i] = (uint8_t)(0x21 + i);
+    seal_v15(old);
+    sim_flash_put(FLASH_LAYOUT_CONFIG_OFFSET, old, sizeof *old);
+}
+
 static void test_old_configuration_is_carried_over(void) {
     sim_flash_init();
     memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
 
     config_v15_t old;
-    memset(&old, 0, sizeof old);
-    old.magic_header = CONFIG_MAGIC_HEADER;
-    old.version = CONFIG_VERSION_V15;
-    old.jump_threshold = 1234;
-    old.channel_paired = 1;
-    old.clip_cap_mb = 25;
-    old.led_off_sec = 900;
-    old.output[0].monitor_width = 2560;
-    old.output[0].monitor_height = 1440;
-    old.output[0].screen_count = 4;
-    valid_hotkeys(old.hotkeys);
-    for (size_t i = 0; i < sizeof old.channel_shared_secret; i++)
-        old.channel_shared_secret[i] = (uint8_t)(0x5a + i);
-    for (size_t i = 0; i < sizeof old.channel_helper_key_id; i++)
-        old.channel_helper_key_id[i] = (uint8_t)(0x21 + i);
-    seal_v15(&old);
-
-    /* The bytes an older firmware would have left behind, in the same sector. */
-    sim_flash_put(FLASH_LAYOUT_CONFIG_OFFSET, &old, sizeof old);
+    old_configuration(&old);
     check(!config_is_valid((const config_t *)(sim_flash() + FLASH_LAYOUT_CONFIG_OFFSET)),
           "an old configuration is not one this firmware can read as its own");
 
-    boot();
+    sim_boot();
     check(state->config.version == CURRENT_CONFIG_VERSION,
           "the board runs with this firmware's configuration version");
     check(state->config.jump_threshold == 1234 && state->config.clip_cap_mb == 25 &&
@@ -223,7 +230,7 @@ static void test_old_configuration_is_carried_over(void) {
     check(config_is_valid((const config_t *)(sim_flash() + FLASH_LAYOUT_CONFIG_OFFSET)),
           "the first Save writes a configuration this firmware can read");
 
-    boot();
+    sim_boot();
     check(state->config.jump_threshold == 1234 && state->config.channel_paired == 1,
           "and the boot after that reads it directly");
 }
@@ -233,7 +240,7 @@ static void test_old_configuration_is_carried_over(void) {
  * ================================================== */
 
 static void test_mouse_report_reaches_the_host(void) {
-    boot();
+    sim_boot();
     state->tud_connected = true;
     sim_usb_set_mounted(true);
     sim_usb_set_ready(true);
@@ -270,12 +277,12 @@ static void test_mouse_report_reaches_the_host(void) {
 static void test_crossing_uses_the_stored_screens(void) {
     sim_flash_init();
     memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
-    boot();
+    sim_boot();
 
     hid_keyboard_report_t chord = {0};
     config_enable_hotkey_handler(state, &chord);
     check(state->reboot_requested, "the config hotkey asks for a reboot");
-    boot();
+    sim_boot();
 
     uint32_t screens = 2;
     uint8_t os = MACOS, chain = DH_DIRECTION_RIGHT;
@@ -289,7 +296,7 @@ static void test_crossing_uses_the_stored_screens(void) {
     page_write_i16(194, -200); /* screen 2 hung 200 pixels up */
 
     save_config(state);
-    boot(); /* from the flash, as the board runs after a reboot */
+    sim_boot(); /* from the flash, as the board runs after a reboot */
 
     check(state->config.output[0].screen_count == 2 && state->config.output[0].os == MACOS &&
               state->config.output[0].chain_direction == DH_DIRECTION_RIGHT &&
@@ -353,11 +360,11 @@ static void cross_to_the_other_computer(int *pointer_y_after, uint8_t *landed_ou
 static void test_seam_pixel_alignment(void) {
     sim_flash_init();
     memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
-    boot();
+    sim_boot();
 
     hid_keyboard_report_t chord = {0};
     config_enable_hotkey_handler(state, &chord);
-    boot();
+    sim_boot();
     check(state->config_mode_active, "config mode, to set the screens up");
 
     uint8_t macos = MACOS, on = 1, off = 0;
@@ -372,7 +379,7 @@ static void test_seam_pixel_alignment(void) {
     check(state->config.seam_pixel_aligned == 1, "the switch is written through the config page path");
 
     save_config(state);
-    boot();
+    sim_boot();
     check(state->config.seam_pixel_aligned == 1, "and it is still on after a reboot");
 
     int pointer_y = 0;
@@ -383,10 +390,10 @@ static void test_seam_pixel_alignment(void) {
 
     /* And off: the same fraction of the screen it always carried. */
     config_enable_hotkey_handler(state, &chord);
-    boot();
+    sim_boot();
     page_write(206, &off, sizeof off);
     save_config(state);
-    boot();
+    sim_boot();
     cross_to_the_other_computer(&pointer_y, &landed);
     check(landed == 1, "the pointer crosses to the other computer again");
     check(pointer_y == 8192, "with the switch off: the same fraction of the screen, as before");
@@ -434,11 +441,11 @@ static enum screen_pos_e slide(int move_x, int move_y) {
 static void test_two_seams_cross_by_direction_and_screen(void) {
     sim_flash_init();
     memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
-    boot();
+    sim_boot();
 
     hid_keyboard_report_t chord = {0};
     config_enable_hotkey_handler(state, &chord);
-    boot();
+    sim_boot();
     check(state->config_mode_active, "config mode, to lay out the two seams");
 
     uint8_t macos = MACOS;
@@ -472,7 +479,7 @@ static void test_two_seams_cross_by_direction_and_screen(void) {
     page_write(183, &(uint16_t){1440}, sizeof(uint16_t));
 
     save_config(state);
-    boot();
+    sim_boot();
     check(state->config.output[0].border_direction_2 == 5 &&
               state->config.output[1].border_direction_2 == 4,
           "both seams are still there after a reboot");
@@ -516,6 +523,27 @@ static void test_two_seams_cross_by_direction_and_screen(void) {
           "so that edge is the chain's, and the cursor walks onto the second screen");
 }
 
+/* ================================================== *
+ * 7. After an upgrade, the helper changes the configuration
+ * ================================================== */
+
+static void test_helper_config_after_an_upgrade(void) {
+    sim_flash_init();
+    memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
+    config_v15_t old;
+    old_configuration(&old);
+
+    /* The first boot on the new firmware: the old configuration is carried
+       over in memory, and the flash still holds the old bytes until a Save. */
+    sim_boot();
+    check(state->config.version == CURRENT_CONFIG_VERSION,
+          "the board a helper finds is the one that has just carried a configuration over");
+
+    /* Now the whole way in: the helper's ConfigService asking this board's own
+       handler, one frame per field. */
+    failures += helper_config_sim_checks();
+}
+
 int main(void) {
     sim_flash_init();
 
@@ -525,6 +553,7 @@ int main(void) {
     test_crossing_uses_the_stored_screens();
     test_seam_pixel_alignment();
     test_two_seams_cross_by_direction_and_screen();
+    test_helper_config_after_an_upgrade();
 
     if (failures) {
         fprintf(stderr, "sim: %d check(s) failed\n", failures);
@@ -532,7 +561,7 @@ int main(void) {
     }
     printf("sim: the firmware booted, kept its settings, carried an old configuration over, "
            "sent a mouse report, crossed screens at the height the page stored, and crossed "
-           "to the other computer in pixels, and crossed a second seam by direction and "
-           "screen\n");
+           "to the other computer in pixels, crossed a second seam by direction and screen, "
+           "and was changed over the helper's config frames\n");
     return 0;
 }

@@ -1,0 +1,40 @@
+/*
+ * The board's side of the helper's config frames, for the host harness.
+ *
+ * The firmware answers a config frame through channel_lifecycle_emit_config,
+ * which seals it into the session and queues it for the USB port. There is no
+ * session here (no helper, no USB host), so the harness takes the reply at that
+ * point instead: sim_helper.c owns the symbol and passes everything else
+ * straight through to the firmware's own function untouched.
+ *
+ * What that leaves is the firmware's whole decision: the field map, the value
+ * the current configuration holds, the status a write answers with, whether a
+ * Save is allowed. Only the sealing and the USB port are skipped, and those are
+ * covered by the session tests.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+
+/* Take config replies instead of emitting them. Off: everything goes to the
+   firmware's own function, which is what the other scenarios rely on. */
+void sim_helper_capture(bool on);
+
+/* The frames the helper's own ConfigService sent, kept for the harness to read.
+   sim_helper_ask returns the reply's length, or -1 when the board said nothing
+   (a malformed frame is dropped rather than answered). */
+int sim_helper_ask(uint8_t type, const uint8_t *body, size_t length);
+bool sim_helper_reply(uint8_t *type, uint8_t *body, size_t capacity, size_t *length);
+
+/* One field as the running configuration holds it now, read straight through
+   the field map — what the board's state is, independent of any frame. */
+bool sim_helper_state(uint8_t id, uint8_t *value, uint8_t *length);
+
+/* What the helper's ConfigService makes of it, in helper_config_sim.cpp. */
+int helper_config_sim_checks(void);
+
+/* sim_main.c: one boot, the way the board comes out of reset. */
+void sim_boot(void);
