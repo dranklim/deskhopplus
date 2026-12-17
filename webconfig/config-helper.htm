@@ -4289,7 +4289,11 @@ const I18N = (function () {
       for (const el of scope.querySelectorAll("[" + attr + "]")) {
         const english = remember(el, prop);
         const text = t(el.getAttribute(attr), english);
-        if (prop === "textContent") el.textContent = text;
+        if (prop === "textContent") {
+          const lead = el.firstChild;
+          if (lead && lead.nodeType === 3) lead.data = text;
+          else el.insertBefore(document.createTextNode(text), lead);
+        }
         else if (text === null || text === undefined) el.removeAttribute(prop);
         else el.setAttribute(prop, text);
       }
@@ -5228,6 +5232,7 @@ function unsavedFields() {
 function refreshUnsaved() {
   const fields = unsavedFields();
   const badge = document.getElementById('unsaved');
+  if (!badge) return;
   badge.textContent = fields.length;
   badge.hidden = !fields.length;
   const sections = new Set(fields.map(f => f.closest('section[data-section]').dataset.section));
