@@ -207,7 +207,22 @@ const I18N = (function () {
     ["data-i18n-ph", "placeholder"]
   ];
 
-  let lang = localStorage.getItem("dhp-lang") || "zh";
+  /* localStorage is missing where the page is rendered without a window
+     (the host tests) and refused on some file:// origins. The page is fully
+     usable without a remembered language, so a failure falls back to Chinese
+     instead of stopping the script here. */
+  function stored() {
+    try { return localStorage.getItem("dhp-lang"); } catch (e) { return null; }
+  }
+  function store(value) {
+    try { localStorage.setItem("dhp-lang", value); } catch (e) { /* nothing to keep */ }
+  }
+
+  /* Chinese by default on the board's page. A host without a window — the
+     test suite — has no DOM to translate and no language to remember, so it
+     keeps the English the markup is written in. */
+  const hasDom = typeof document !== "undefined" && !!document.addEventListener;
+  let lang = stored() || (hasDom ? "zh" : "en");
   const originals = new WeakMap();
 
   function t(slug, fallback) {
@@ -251,13 +266,16 @@ const I18N = (function () {
 
   function setLang(next) {
     lang = next === "en" ? "en" : "zh";
-    localStorage.setItem("dhp-lang", lang);
+    store(lang);
     apply();
   }
 
   function toggle() { setLang(lang === "zh" ? "en" : "zh"); }
 
-  document.addEventListener("DOMContentLoaded", function () { apply(); });
+  /* The host tests run this script in a context whose stub document has no
+     addEventListener: translating is a browser nicety there, skip it. */
+  if (document.addEventListener)
+    document.addEventListener("DOMContentLoaded", function () { apply(); });
 
   return { t: t, apply: apply, setLang: setLang, toggle: toggle,
            get lang() { return lang; } };
