@@ -1,0 +1,146 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
+#include "config_service.h"
+
+#include <cstring>
+
+namespace deskhop {
+
+ConfigService::ConfigService(Send send, std::function<void(const std::string &)> log, Done done)
+    : send_(std::move(send)), log_(std::move(log)), done_(std::move(done)) {}
+
+void ConfigService::finish(const Answer &answer) {
+    const uint32_t cookie = cookie_;
+    in_flight_ = false;
+    cookie_ = 0;
+    if (done_) done_(cookie, answer);
+}
+
+void ConfigService::send_failure(uint32_t cookie, const std::string &why) {
+    log_("config request refused: " + why);
+    Answer answer;
+    answer.ok = false;
+    answer.status = DH_CFG_ERR_REFUSED;
+    if (done_) done_(cookie, answer);
+}
+
+uint32_t ConfigService::read(uint8_t id, uint32_t now_ms) {
+    if (in_flight_) return 0;
+    std::vector<uint8_t> body(DH_CFG_GET_BODY_SIZE, 0);
+    if (!dh_cfg_get_encode(id, body.data(), body.size()) || !send_(DH_MSG_CFG_GET, body)) {
+        log_("config read could not be sent: field " + std::to_string(id));
+        return 0;
+    }
+    cookie_ = next_cookie_++;
+    if (next_cookie_ == 0) next_cookie_ = 1; /* 0 means "no request" */
+    in_flight_ = true;
+    verb_ = Verb::Read;
+    id_ = id;
+    deadline_ = now_ms + kAnswerWindowMs;
+    return cookie_;
+}
+
+uint32_t ConfigService::write(uint8_t id, const uint8_t *value, size_t len, uint32_t now_ms) {
+    if (in_flight_) return 0;
+    if (len > DH_CFG_VALUE_SLOT) return 0;
+    dh_cfg_item item{};
+    item.id = id;
+    if (len > 0 && value != nullptr) std::memcpy(item.value, value, len);
+    std::vector<uint8_t> body(DH_CFG_SET_BODY_SIZE, 0);
+    if (!dh_cfg_set_encode(&item, body.data(), body.size()) || !send_(DH_MSG_CFG_SET, body)) {
+        log_("config write could not be sent: field " + std::to_string(id));
+        return 0;
+    }
+    cookie_ = next_cookie_++;
+    if (next_cookie_ == 0) next_cookie_ = 1;
+    in_flight_ = true;
+    verb_ = Verb::Write;
+    id_ = id;
+    deadline_ = now_ms + kAnswerWindowMs;
+    return cookie_;
+}
+
+uint32_t ConfigService::save(uint32_t now_ms) {
+    if (in_flight_) return 0;
+    if (!send_(DH_MSG_CFG_SAVE, {})) {
+        log_("config save could not be sent");
+        return 0;
+    }
+    cookie_ = next_cookie_++;
+    if (next_cookie_ == 0) next_cookie_ = 1;
+    in_flight_ = true;
+    verb_ = Verb::Save;
+    id_ = 0;
+    deadline_ = now_ms + kAnswerWindowMs;
+    return cookie_;
+}
+
+bool ConfigService::received(uint8_t type, const uint8_t *body, size_t len, uint32_t now_ms) {
+    (void)now_ms;
+    if (type == DH_MSG_CFG_VALUE) {
+        uint8_t id = 0;
+        dh_cfg_status status = DH_CFG_ERR_REFUSED;
+        std::array<uint8_t, DH_CFG_VALUE_SLOT> value{};
+        if (!dh_cfg_value_decode(body, len, &id, &status, value.data())) return true;
+        if (!in_flight_ || verb_ != Verb::Read || id != id_) {
+            log_("stale config value for field " + std::to_string(id) + " ignored");
+            return true;
+        }
+        Answer answer;
+        answer.ok = status == DH_CFG_OK;
+        answer.status = status;
+        answer.value = value;
+        finish(answer);
+        return true;
+    }
+    if (type == DH_MSG_CFG_SET_ACK) {
+        uint8_t id = 0;
+        dh_cfg_status status = DH_CFG_ERR_REFUSED;
+        if (!dh_cfg_ack_decode(body, len, &id, &status)) return true;
+        if (!in_flight_ || verb_ != Verb::Write || id != id_) {
+            log_("stale config write ack for field " + std::to_string(id) + " ignored");
+            return true;
+        }
+        Answer answer;
+        answer.ok = status == DH_CFG_OK;
+        answer.status = status;
+        finish(answer);
+        return true;
+    }
+    if (type == DH_MSG_CFG_SAVE_ACK) {
+        dh_cfg_status status = DH_CFG_ERR_REFUSED;
+        if (!dh_cfg_save_ack_decode(body, len, &status)) return true;
+        if (!in_flight_ || verb_ != Verb::Save) {
+            log_("stale config save ack ignored");
+            return true;
+        }
+        Answer answer;
+        answer.ok = status == DH_CFG_OK;
+        answer.status = status;
+        finish(answer);
+        return true;
+    }
+    return false;
+}
+
+void ConfigService::tick(uint32_t now_ms) {
+    if (!in_flight_) return;
+    if (static_cast<int32_t>(now_ms - deadline_) < 0) return;
+    log_("config request timed out: field " + std::to_string(id_));
+    Answer answer;
+    answer.ok = false;
+    answer.status = DH_CFG_ERR_REFUSED;
+    finish(answer);
+}
+
+void ConfigService::session_ended() {
+    if (!in_flight_) return;
+    log_("config request dropped: the session ended");
+    Answer answer;
+    answer.ok = false;
+    answer.status = DH_CFG_ERR_REFUSED;
+    finish(answer);
+}
+
+} // namespace deskhop
