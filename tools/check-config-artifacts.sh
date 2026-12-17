@@ -9,7 +9,9 @@
 #
 # Three questions, and deliberately not a fourth:
 #
-#   1. Does webconfig/config.htm match what the templates render?
+#   1. Do the committed pages match what the templates render? (config.htm and
+#      config-unpacked.htm for the drive, config-helper.htm for the helper's
+#      own copy, which differs only in the transport script it carries.)
 #   2. Does disk/disk.img carry that page?
 #   3. Does the page's helper glyph still match the geometry it copies?
 #
@@ -35,7 +37,8 @@ ok()   { printf '%s%s%s\n' "$green" "$*" "$off"; }
 # 1. The page against its sources. Nothing is rendered here — that is the
 #    caller's job (`make` in webconfig/, or the firmware build) — because a
 #    check that regenerates what it is checking cannot fail.
-if ! git diff --exit-code --stat -- webconfig/config.htm webconfig/config-unpacked.htm; then
+if ! git diff --exit-code --stat -- webconfig/config.htm webconfig/config-unpacked.htm \
+     webconfig/config-helper.htm; then
     fail "The committed config page is not what the templates render.
 Run 'make' in webconfig/ and commit the result."
 fi

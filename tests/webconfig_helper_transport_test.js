@@ -1,0 +1,111 @@
+/*
+ * The page the helper serves: the same page as the drive carries, with the
+ * helper transport in place of WebHID. What is checked here is the transport
+ * only — that a read asks for every field the page shows, that the answer is
+ * handed back as the report shape the page already reads, that a write and a
+ * Save go out as themselves, and that a report the helper cannot carry is not
+ * sent at all.
+ */
+const fs = require('fs');
+const vm = require('vm');
+
+const html = fs.readFileSync(process.argv[2], 'utf8');
+const scripts = [...html.matchAll(/<script>\s*([\s\S]*?)\s*<\/script>/g)].map(m => m[1]);
+if (scripts.length < 2) throw new Error('the helper page has no transport script');
+
+const fields = [{key: 17, value: [5, 0, 0, 0, 0, 0, 0, 0]}, {key: 207, value: [2, 5, 1, 1, 0, 0, 0, 0]}];
+const inert = {addEventListener() {}, style: {}, dataset: {}, hidden: false, disabled: false};
+
+const requests = [];
+const delivered = [];
+const context = {
+  console: {log() {}, warn() {}, error() {}},
+  Uint8Array,
+  ArrayBuffer,
+  DataView,
+  Set,
+  Event: function Event() {},
+  navigator: {},
+  window: {addEventListener() {}},
+  MutationObserver: class {observe() {}},
+  document: {
+    getElementById() { return inert; },
+    querySelector() { return null; },
+    querySelectorAll(selector) {
+      if (selector === '[data-key]')
+        return fields.map(f => ({getAttribute: name => (name === 'data-key' ? String(f.key) : null)}));
+      return [];
+    },
+  },
+  fetch: async (path, options) => {
+    const body = options && options.body ? JSON.parse(options.body) : {};
+    requests.push({path, body});
+    if (path === '/api/field' && body.value === undefined) {
+      const field = fields.find(f => f.key === body.id);
+      if (!field) return {ok: true, json: async () => ({ok: false, status: 1})};
+      return {ok: true, json: async () => ({ok: true, status: 0, value: field.value})};
+    }
+    return {ok: true, json: async () => ({ok: true, status: 0})};
+  },
+};
+vm.createContext(context);
+vm.runInContext(scripts.join('\n'), context);
+// The page's own field application is swapped for a recorder: what the
+// transport delivers is the transport's business, not updateElement's.
+vm.runInContext(`
+  globalThis.delivered = [];
+  handleInputReport = async (event) => {
+    globalThis.delivered.push({
+      type: event.data.getUint8(2),
+      key: event.data.getUint8(3),
+      value: Array.from(new Uint8Array(event.data.buffer).slice(4, 12)),
+    });
+  };
+  globalThis.api = {connectHandler, sendReport, packetType, delivered: globalThis.delivered};
+`, context);
+
+let failures = 0;
+function check(condition, message) {
+  if (!condition) { ++failures; console.error(`FAIL: ${message}`); }
+}
+
+(async () => {
+  await context.api.connectHandler();
+
+  check(requests.length === fields.length, `connect asked for ${requests.length} fields, not ${fields.length}`);
+  check(requests.every(r => r.path === '/api/field'), 'a read did not go out as /api/field');
+  check(fields.every(f => requests.some(r => r.body.id === f.key)),
+    'a field the page shows was not read');
+  check(context.api.delivered.length === fields.length,
+    `the page was handed ${context.api.delivered.length} reports, not ${fields.length}`);
+  const report = context.api.delivered.find(d => d.key === 207);
+  check(report && report.type === context.api.packetType.getValMsg,
+    'a delivered report is not the shape the page reads');
+  check(report && report.value.join(',') === '2,5,1,1,0,0,0,0',
+    'a delivered report does not carry its value');
+
+  // A write: the field id is the report's key, the value is what follows it.
+  requests.length = 0;
+  await context.api.sendReport(context.api.packetType.setValMsg, [207, 4, 0, 0, 0, 0, 0, 0]);
+  check(requests.length === 1 && requests[0].path === '/api/field', 'a write did not go out');
+  check(requests[0].body.id === 207, 'a write did not name its field');
+  check(requests[0].body.value.slice(0, 2).join(',') === '4,0', 'a write did not carry its value');
+
+  // Save is its own request, and nothing else is sent with it.
+  requests.length = 0;
+  await context.api.sendReport(context.api.packetType.saveConfigMsg, []);
+  check(requests.length === 1 && requests[0].path === '/api/save', 'a save did not go out as /api/save');
+
+  // A report the helper cannot carry: no request, no throw.
+  requests.length = 0;
+  await context.api.sendReport(context.api.packetType.rebootMsg, []);
+  await context.api.sendReport(context.api.packetType.wipeConfigMsg, []);
+  await context.api.sendReport(context.api.packetType.flashLedMsg, []);
+  check(requests.length === 0, 'an unsupported report was sent anyway');
+
+  if (failures) {
+    console.error(`webconfig_helper_transport_test: ${failures} failure(s)`);
+    process.exit(1);
+  }
+  console.log('webconfig_helper_transport_test: ok');
+})();
