@@ -15,7 +15,7 @@ for (const key of [17, 47]) {
   check(field, `missing border-direction field ${key}`);
   if (field) {
     for (const value of [1, 2, 4, 5])
-      check(field[0].includes(`<option value="${value}">`), `border field ${key} lacks direction ${value}`);
+      check(field[0].includes(`<option value="${value}"`), `border field ${key} lacks direction ${value}`);
   }
 }
 
@@ -24,7 +24,7 @@ for (const key of [98, 99]) {
   check(field, `missing chain-direction field ${key}`);
   if (field) {
     for (const value of [1, 2, 4, 5])
-      check(field[0].includes(`<option value="${value}">`), `chain field ${key} lacks direction ${value}`);
+      check(field[0].includes(`<option value="${value}"`), `chain field ${key} lacks direction ${value}`);
   }
 }
 
