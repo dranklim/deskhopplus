@@ -31,7 +31,11 @@ const context = {
   navigator: {},
   window: {addEventListener() {}},
   MutationObserver: class {observe() {}},
+  /* The page's i18n reads its language out of localStorage and applies itself
+     on DOMContentLoaded: neither exists here, so both are stubbed. */
+  localStorage: {getItem() { return null; }, setItem() {}},
   document: {
+    addEventListener() {},
     getElementById() { return inert; },
     querySelector() { return null; },
     querySelectorAll(selector) {
