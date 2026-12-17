@@ -127,6 +127,14 @@ add_test(NAME host_sleep COMMAND host_sleep_test)
 # Config over the helper session: the frames are the core's, so the rules are
 # tested where they run — one request in flight, an answer only to the request
 # it belongs to, and the window that ends one that was never answered.
+add_executable(config_api_test tests/config_api_test.cpp src/config_api.cpp)
+target_link_libraries(config_api_test PRIVATE dhcore)
+target_include_directories(config_api_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+  target_compile_options(config_api_test PRIVATE /WX)
+endif()
+add_test(NAME config_api COMMAND config_api_test)
+
 add_executable(config_service_test tests/config_service_test.cpp src/config_service.cpp)
 target_link_libraries(config_service_test PRIVATE dhcore)
 target_include_directories(config_service_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -262,6 +270,10 @@ if(WIN32)
     # Where files that arrive are written, emptied at start (#56).
     src/file_store.cpp
     src/cursor_placement.cpp
+    # Config over the session, and the page that asks for it on 127.0.0.1.
+    src/config_service.cpp
+    src/config_api.cpp
+    src/config_http.cpp
     src/words.cpp
     src/secret_store.cpp
     src/seal_aead.cpp
@@ -278,7 +290,8 @@ if(WIN32)
     # not a candidate (ADR-0006). bcrypt joins the ADR's list for
     # BCryptGenRandom, the documented system RNG; it ships with Windows like
     # the rest and so is governed by the same rule.
-    user32 shell32 ole32 setupapi hid cfgmgr32 crypt32 bcrypt gdiplus)
+    # ws2_32 for the config page's loopback listener.
+    user32 shell32 ole32 setupapi hid cfgmgr32 crypt32 bcrypt gdiplus ws2_32)
 
   if(MSVC)
     target_compile_options(deskhop-helper PRIVATE /WX)

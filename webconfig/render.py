@@ -23,6 +23,7 @@ OUTPUT_UNPACKED = "config-unpacked.htm"
 # Windows helper on 127.0.0.1 and never carried on the config drive, so the
 # disk's byte budget does not apply to it.
 OUTPUT_HELPER = "config-helper.htm"
+OUTPUT_HELPER_PACKED = "config-helper-packed.htm"
 
 # The buffer the packer inflates into, in the browser. A page larger than it
 # would be cut short in silence: writes past a typed array's end are dropped,
@@ -130,6 +131,12 @@ if __name__ == "__main__":
     # Write unpacked webpage
     write_file(webpage, OUTPUT_UNPACKED)
 
-    # The helper's copy of the page. Not packed and not on the disk: it is
-    # served on 127.0.0.1 by the helper and arrives over HTTP as plain text.
+    # The helper's copy of the page: the same page with the helper transport,
+    # served on 127.0.0.1 by the helper. Unpacked for the tests, packed for
+    # what the helper embeds (helpers/windows/src/config_page.inc) — packed
+    # because it is 1/3 the size in the repository, and the page unpacks itself
+    # in the browser exactly as the drive's copy does.
     write_file(helper_webpage, OUTPUT_HELPER)
+    write_file(render(PACKER_FILENAME,
+                      {'payload': encode_file(helper_webpage), 'buffer': INFLATE_BUFFER}),
+               OUTPUT_HELPER_PACKED)

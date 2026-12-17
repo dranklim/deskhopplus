@@ -82,6 +82,10 @@ class Tray {
         /* The Debug logging tick (#271), beside Start at logon. */
         std::function<bool()> debug_logging_enabled;
         std::function<void()> toggle_debug_logging;
+        /* Opens the config page the helper serves on 127.0.0.1. In the menu
+           because that is where the user already is: the URL is otherwise only
+           in the log. */
+        std::function<void()> open_config_page;
     };
 
     ~Tray();

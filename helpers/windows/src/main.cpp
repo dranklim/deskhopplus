@@ -30,13 +30,18 @@
 #include <windows.h>
 
 #include <dbt.h>
+#include <shellapi.h>
 #include <shlobj.h>
 
 #include <share.h>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,6 +50,9 @@
 #include "channel_identity.h"
 #include "clip_service.h"
 #include "clipboard.h"
+#include "config_api.h"
+#include "config_http.h"
+#include "config_service.h"
 #include "cursor_placement.h"
 #include "debug_logging.h"
 #include "dh_p256.h"
@@ -56,6 +64,10 @@
 #include "seal_aead.h"
 #include "secret_store.h"
 #include "tray.h"
+
+/* The config page the helper serves on 127.0.0.1 (tools/gen-helper-page-inc.py,
+   from webconfig/render.py's helper output). */
+#include "config_page.inc"
 
 namespace deskhop {
 
@@ -80,6 +92,12 @@ constexpr uint32_t kTickSlackMs = 16;
 /* The timer that keeps the beat alive inside a modal message loop; see
    WM_TIMER in Helper::handle (#161). */
 constexpr UINT_PTR kBeatTimerId = 1;
+/* The config page's own message: the HTTP thread hands a request over and
+   waits for the main loop, which is where the session lives. */
+constexpr UINT kConfigJobsMessage = WM_APP + 3;
+/* Tried first; a taken port falls back to whatever the system gives, and the
+   URL is logged either way. */
+constexpr uint16_t kConfigPort = 47821;
 
 /* How often to re-sweep while no channel has been found (#157). Long enough
    that an absent device costs one SetupAPI enumeration a second and nothing
@@ -214,6 +232,11 @@ class Helper : public HelperEffects {
     void feed(const std::vector<Output> &outputs);
     /* Tell the board this PC sleeps (1) or is awake (0) (#293). */
     void send_host_sleep(uint8_t asleep);
+    /* The config page on 127.0.0.1: start it, and answer what it asks. */
+    void start_config_page();
+    void open_config_page();
+    void drain_config_jobs();
+    void begin_config_request(const ApiRequest &request, ConfigHttp::Reply reply);
     void tick(uint32_t now, bool nested);
     void abandon_prefetched_image();
 
@@ -245,6 +268,13 @@ class Helper : public HelperEffects {
     std::unique_ptr<Autostart> autostart_;
     std::unique_ptr<ClipService> clipboard_service_;
     std::unique_ptr<CursorPlacement> cursor_placement_;
+    /* One config field per frame on the session the helper already has, and
+       the page that asks over 127.0.0.1 (docs/protocol.md 0x12-0x17). */
+    std::unique_ptr<ConfigService> config_service_;
+    std::unique_ptr<ConfigHttp> config_http_;
+    std::mutex config_mutex_;
+    std::deque<std::function<void()>> config_jobs_;
+    std::map<uint32_t, ConfigHttp::Reply> config_replies_;
     HidTransport transport_;
     Tray tray_;
     Clipboard clipboard_;
@@ -470,6 +500,20 @@ bool Helper::start(HINSTANCE instance) {
                 log("cursor response id=" + std::to_string(body[0]) + " sent");
         });
 
+    config_service_ = std::make_unique<ConfigService>(
+        [this](uint8_t type, const std::vector<uint8_t> &body) {
+            return dispatch_.send_payload(type, body, "a config request");
+        },
+        [this](const std::string &message) { log(message); },
+        [this](uint32_t cookie, const ConfigService::Answer &answer) {
+            const auto pending = config_replies_.find(cookie);
+            if (pending == config_replies_.end()) return;
+            ConfigHttp::Reply reply = std::move(pending->second);
+            config_replies_.erase(pending);
+            reply(config_api_answer(
+                answer.status, std::vector<uint8_t>(answer.value.begin(), answer.value.end())));
+        });
+
     /* Verified bulk frames, straight from the core. Nothing here re-reads the
        stream: decode, tag and replay counter are all upstream of this. */
     session_->set_payload_sink([this](uint8_t type, const uint8_t *body, size_t len) {
@@ -480,6 +524,8 @@ bool Helper::start(HINSTANCE instance) {
             return;
         }
         if (dispatch_.peer_status(type, body, len)) return;
+        /* A config field asked, written or stored over the session (0x12-0x17). */
+        if (config_service_ && config_service_->received(type, body, len, now_ms())) return;
         if (cursor_placement_->received(type, body, len, now_ms())) {
             /* The cursor has come here, so the user is here and a paste is
                possible. Anything the clipboard was holding quietly is put to
@@ -558,6 +604,7 @@ bool Helper::start(HINSTANCE instance) {
     /* Runs for the life of the window, so that every modal loop is covered and
        not just the tray menu (#161). */
     SetTimer(window_, kBeatTimerId, kTickMs, nullptr);
+    start_config_page();
     log("deskhop helper started; waiting for the channel");
     transport_.start(window_, std::move(events));
     return true;
@@ -580,6 +627,7 @@ int Helper::run() {
                         window_ = nullptr;
                     }
                     transport_.stop();
+                    if (config_http_) config_http_->stop();
                     clipboard_.detach();
                     tray_.detach();
                     return static_cast<int>(message.wParam);
@@ -636,6 +684,7 @@ void Helper::tick(uint32_t now, bool nested) {
     in_tick_ = true;
     last_tick_ = now;
     feed(session_->tick(now));
+    if (config_service_) config_service_->tick(now);
     /* A chance to push the next credit-gated batch. On the tick as well
        as on arriving frames, so a transfer whose last credit grant was
        lost still finishes rather than sitting still. */
@@ -714,7 +763,11 @@ void Helper::feed(const std::vector<Output> &outputs) {
      * matters is the one this misses.
      */
     const bool live = session_->can_send_bulk();
-    if (bulk_was_allowed_ && !live) dispatch_.emit(clipboard_service_->session_ended());
+    if (bulk_was_allowed_ && !live) {
+        dispatch_.emit(clipboard_service_->session_ended());
+        /* Whatever the config page was waiting for can never be answered now. */
+        if (config_service_) config_service_->session_ended();
+    }
     if (!bulk_was_allowed_ && live)
         if (const auto awake = host_sleep_.session_started()) send_host_sleep(*awake);
     if (const auto presence = words::session_edge_presence(session_->state(),
@@ -728,6 +781,70 @@ void Helper::abandon_prefetched_image() {
     if (prefetched_image_id_ == 0) return;
     const uint32_t id = std::exchange(prefetched_image_id_, 0);
     dispatch_.emit(clipboard_service_->lazy_image_was_replaced(id));
+}
+
+/*
+ * The config page, on 127.0.0.1.
+ *
+ * The page is the config page the drive carries (webconfig: the same page with
+ * helper_transport.js in place of WebHID), and what it asks becomes CFG_* frames
+ * on the session this helper already has — so a setting no longer costs the
+ * chord, a reboot, a mounted volume and a Chromium browser.
+ */
+void Helper::start_config_page() {
+    config_http_ = std::make_unique<ConfigHttp>(
+        std::string(kConfigPage), kConfigPort, [this](const std::string &message) { log(message); },
+        [this](const ApiRequest &request, ConfigHttp::Reply reply) {
+            /* The HTTP thread never touches the session: the request is queued
+               for the main loop and the reply is called from there. */
+            std::lock_guard<std::mutex> lock(config_mutex_);
+            config_jobs_.push_back([this, request, reply] { begin_config_request(request, reply); });
+            PostMessageW(window_, kConfigJobsMessage, 0, 0);
+        });
+    if (!config_http_->start()) log("config page: not started; the drive's page is unaffected");
+}
+
+void Helper::open_config_page() {
+    if (!config_http_ || config_http_->port() == 0) return;
+    const std::wstring url = L"http://127.0.0.1:" + std::to_wstring(config_http_->port()) + L"/";
+    if (reinterpret_cast<intptr_t>(ShellExecuteW(window_, L"open", url.c_str(), nullptr, nullptr,
+                                                 SW_SHOWNORMAL)) <= 32)
+        log("could not open the config page in a browser; it is at 127.0.0.1:" +
+            std::to_string(config_http_->port()));
+}
+
+void Helper::drain_config_jobs() {
+    for (;;) {
+        std::function<void()> job;
+        {
+            std::lock_guard<std::mutex> lock(config_mutex_);
+            if (config_jobs_.empty()) return;
+            job = std::move(config_jobs_.front());
+            config_jobs_.pop_front();
+        }
+        job();
+    }
+}
+
+void Helper::begin_config_request(const ApiRequest &request, ConfigHttp::Reply reply) {
+    const ApiAction action = config_api_parse(request);
+    const uint32_t now = now_ms();
+    uint32_t cookie = 0;
+    if (action.kind == ApiAction::Kind::Read)
+        cookie = config_service_->read(action.id, now);
+    else if (action.kind == ApiAction::Kind::Write)
+        cookie = config_service_->write(action.id, action.value.data(), action.value.size(), now);
+    else if (action.kind == ApiAction::Kind::Save)
+        cookie = config_service_->save(now);
+
+    if (cookie == 0) {
+        /* Nothing went out: no session, a request already in flight, or a value
+           the frames cannot carry. The page is told, and told which. */
+        reply(config_api_refusal(config_service_->busy() ? "a config request is already in flight"
+                                                         : "no session with the board"));
+        return;
+    }
+    config_replies_[cookie] = std::move(reply);
 }
 
 Tray::Callbacks Helper::tray_callbacks() {
@@ -749,6 +866,7 @@ Tray::Callbacks Helper::tray_callbacks() {
         [this](const std::string &m) { log(m); },
         [this] { return debug_logging_; },
         [this] { set_debug_logging(!debug_logging_); },
+        [this] { open_config_page(); },
     };
 }
 
@@ -763,6 +881,11 @@ LRESULT Helper::handle(UINT message, WPARAM w, LPARAM l) {
     }
 
     switch (message) {
+    case kConfigJobsMessage:
+        /* A request the config page made, queued by the HTTP thread. */
+        drain_config_jobs();
+        return 0;
+
     case WM_TIMER:
         /*
          * The heartbeat, kept going while something else owns this thread.
