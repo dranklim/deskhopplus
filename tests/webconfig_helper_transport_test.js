@@ -15,6 +15,7 @@ if (scripts.length < 2) throw new Error('the helper page has no transport script
 
 const fields = [{key: 17, value: [5, 0, 0, 0, 0, 0, 0, 0]}, {key: 207, value: [2, 5, 1, 1, 0, 0, 0, 0]}];
 let connected = 1;
+let silent = false;
 const inert = {addEventListener() {}, style: {}, dataset: {}, hidden: false, disabled: false};
 
 const requests = [];
@@ -51,6 +52,7 @@ const context = {
     const request = {path, params};
     requests.push(request);
     if (path === '/api/field' && params.value === undefined) {
+      if (silent) return {ok: true, json: async () => ({status: 4, value: []})};
       const field = fields.find(f => f.key === Number(params.id));
       if (!field) return {ok: true, json: async () => ({status: 1, value: []})};
       return {ok: true, json: async () => ({status: 0, value: field.value})};
@@ -130,6 +132,19 @@ function check(condition, message) {
   connected = 1;
   await context.api.connectHandler();
   check(context.api.connectedOn === 1, 'a page with a session did not connect');
+
+  // A board that does not answer (firmware before v1.4 has no config frames on
+  // the session) must end the read at the first field and say so, rather than
+  // time out once per field and leave the page looking connected and empty.
+  silent = true;
+  connected = 1;
+  vm.runInContext('device = null;', context);
+  requests.length = 0;
+  await context.api.connectHandler();
+  check(requests.length === 1, `a silent board was read ${requests.length} times`);
+  check(inert.textContent.includes('v1.4'), 'a silent board was not explained');
+  check(context.api.connectedOn === 0, 'a silent board left the page looking connected');
+  silent = false;
 
   if (failures) {
     console.error(`webconfig_helper_transport_test: ${failures} failure(s)`);
