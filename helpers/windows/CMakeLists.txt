@@ -28,8 +28,10 @@ if(MSVC)
   # Static CRT: no VC++ redistributable to install on the managed laptop.
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   add_compile_options(/W4 /utf-8)
-  add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
+# Both toolchains: the helper is a Unicode Win32 app, and without these the
+# API calls here resolve to their ANSI forms and tray.cpp does not compile.
+add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
 set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../../src/core)
 
@@ -44,6 +46,8 @@ add_library(dhcore STATIC
   ${CORE}/dh_pair.c
   ${CORE}/dh_frame.c
   ${CORE}/dh_place.c
+  # Config over the session: the field frames the helper asks with (0x12-0x17).
+  ${CORE}/dh_config_frame.c
   ${CORE}/dh_auth.c
   ${CORE}/dh_sha256.c
   ${CORE}/dh_p256.c
@@ -119,6 +123,17 @@ if(MSVC)
   target_compile_options(host_sleep_test PRIVATE /WX)
 endif()
 add_test(NAME host_sleep COMMAND host_sleep_test)
+
+# Config over the helper session: the frames are the core's, so the rules are
+# tested where they run — one request in flight, an answer only to the request
+# it belongs to, and the window that ends one that was never answered.
+add_executable(config_service_test tests/config_service_test.cpp src/config_service.cpp)
+target_link_libraries(config_service_test PRIVATE dhcore)
+target_include_directories(config_service_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+  target_compile_options(config_service_test PRIVATE /WX)
+endif()
+add_test(NAME config_service COMMAND config_service_test)
 
 add_executable(clipboard_update_test tests/clipboard_update_test.cpp)
 target_include_directories(clipboard_update_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -267,6 +282,13 @@ if(WIN32)
 
   if(MSVC)
     target_compile_options(deskhop-helper PRIVATE /WX)
+  endif()
+  if(MINGW)
+    # A compile-and-link check from a Linux box (mingw-w64) is worth having and
+    # is not the shipping toolchain: the entry point is wWinMain, so mingw's
+    # CRT needs telling, and the RC language needs windres named in the
+    # toolchain file.
+    target_link_options(deskhop-helper PRIVATE -municode)
   endif()
 
   # The exe's own properties (#237), read back from the built exe.
