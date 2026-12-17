@@ -11,8 +11,10 @@ vm.createContext(context);
 vm.runInContext(html.match(/<script>\s*([\s\S]*?)\s*<\/script>/)[1], context);
 function desk() {
   return {11:2, 41:2, 16:2, 46:3, 17:5, 47:4, 98:1, 99:2,
+    207:0, 208:0, 209:0, 210:0, 211:0, 212:0, 213:0, 214:0, 215:0, 216:0,
     140:2,141:0,142:65535,143:1,144:0,145:65535,
-    152:1,153:0,154:65535,155:2,156:0,157:65535};
+    152:1,153:0,154:65535,155:2,156:0,157:65535,
+    217:5,218:5,221:4,222:4};
 }
 const layout = context.layoutFromFields(desk());
 assert.equal(layout.note, '');
@@ -54,7 +56,10 @@ fields = {...fields, 11:3};
 for (const [index, pair] of [
   [[1,32768,65535],[1,0,32768]], [[2,0,32768],[1,32768,65535]],
   [[2,32768,65535],[2,0,32768]], [[3,0,32768],[2,32768,65535]],
-].entries()) pair.forEach((side,i) => side.forEach((v,j) => fields[(i ? 152 : 140)+index*3+j] = v));
+].entries()) {
+  pair.forEach((side,i) => side.forEach((v,j) => fields[(i ? 152 : 140)+index*3+j] = v));
+  fields[217+index] = 5; fields[221+index] = 4;
+}
 let result = context.layoutFromFields(fields);
 assert.equal(result.note, '', 'centred half edges');
 assert.equal(result.outputs[1].monitors[0].x, 0.5);
@@ -88,17 +93,22 @@ for (const letter of ['A','B']) {
 }
 // The same geometry must survive rotating the seam to every side.
 for (const [border, opposite, chain] of [[1,2,5],[2,1,5],[4,5,2],[5,4,2]]) {
-  const rotated = {...desk(),17:border,47:opposite,98:chain,99:chain,140:1,143:2};
+  const rotated = {...desk(),17:border,47:opposite,98:chain,99:chain,140:1,143:2,
+    207:0,208:0,212:0,213:0,217:border,218:border,221:opposite,222:opposite};
   const drawn = context.layoutFromFields(rotated);
   assert.equal(drawn.note, '', `border ${border}`);
   assert.equal(drawn.bands.length, 2);
   assert.ok(!/NaN|Infinity|undefined/.test(context.renderLayout(drawn)));
 }
+// Seven a side, all of them facing: the picture draws all fourteen boxes, and
+// says so — seven pairs is more than the four segments the board holds, so this
+// is a desk only Advanced can describe.
 fields = {...desk(),11:7,41:7,140:7,152:1,143:6,155:2};
 assert.equal(context.layoutFromFields(fields).outputs[0].monitors.length, 7);
-assert.equal(context.layoutFromFields(fields).note, '');
+assert.equal(context.layoutFromFields(fields).note, customNote);
 // A chain pointing away from the other computer can join at Main.
-fields = {...desk(),11:2,41:2,17:2,47:1,98:1,99:2,140:1,152:1};
+fields = {...desk(),11:2,41:2,17:2,47:1,98:1,99:2,140:1,152:1,
+  207:1,208:1,212:1,213:1,217:2,218:0,221:1,222:0};
 for (let key=143; key<152; key++) fields[key]=0;
 for (let key=155; key<164; key++) fields[key]=0;
 assert.equal(context.layoutFromFields(fields).note, '');

@@ -19,8 +19,10 @@ html = html.replace('</body>', `<script>
 (async () => {
   const fields = {11:2,41:2,42:16,43:28,14:0,15:32767,44:0,45:32767,16:2,46:3,17:5,47:4,98:1,99:2,
     140:2,141:0,142:65535,143:1,144:0,145:65535,
-    152:1,153:0,154:65535,155:2,156:0,157:65535};
+    152:1,153:0,154:65535,155:2,156:0,157:65535,
+    217:5,218:5,221:4,222:4};
   for (let key=140; key<170; key++) fields[key] ??= 0;
+  for (const key of [207,208,209,210,211,212,213,214,215,216,219,220,223,224]) fields[key] ??= 0;
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   let sets = 0, saves = 0, wipes = 0;
   const sentKeys = [];
@@ -227,7 +229,8 @@ html = html.replace('</body>', `<script>
   if (press('B', 2.1, -0.9) !== 'translate(200 -100)') throw Error('Preview did not snap to the half-box grid');
   if (written() !== '2,1,1,0,1,0' || layout.querySelectorAll('[data-segment]').length !== 1)
     throw Error('Drop to the right did not fill in borders and segments: '+written());
-  if (sets !== 0 || pending().sort().join() !== '140,143,145,155,157,17,47')
+  if (sets !== 0 || pending().sort().join() !==
+      '140,143,145,155,157,17,207,208,212,213,217,218,221,222,47')
     throw Error('Drop must wait for Save: sent '+sets+', pending '+pending());
   // #227: a drop counts as unsaved on the Save button, like a typed edit.
   await tick();
@@ -292,8 +295,10 @@ html = html.replace('</body>', `<script>
   if (chainA() !== '1' || written() !== '5,4,2,1,1,2' || document.activeElement !== boxOf('A', 1))
     throw Error('ArrowRight on Main did not flip A back and keep focus: chain '+chainA()+' fields '+written());
   boxOf('A', 2).dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowUp', bubbles:true, cancelable:true}));
-  if (chainA() !== '4' || countA() !== '2' || layout.querySelectorAll('[data-segment]').length !== 1)
-    throw Error('ArrowUp on box 2 did not turn A into a column: chain '+chainA());
+  if (chainA() !== '1' || countA() !== '2' ||
+      document.getElementById('layout-status').textContent !==
+        "Not moved: Output A's monitors stay in a line. Move Output A as a block.")
+    throw Error('ArrowUp on box 2 did not refuse to take A off its line: chain '+chainA());
   layout.querySelector('button[aria-label="Add a monitor to Output A"]').click();
   if (countA() !== '3' || layout.querySelectorAll('[data-output="A"] .layout-box').length !== 3)
     throw Error('+ did not add a third box to A: count '+countA());

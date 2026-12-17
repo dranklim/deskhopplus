@@ -92,6 +92,10 @@ if __name__ == "__main__":
         speed_sizes=SPEED_SIZES,
         pointer_mult32=POINTER_MULT32,
         seam_field_bases=[seam_value("DH_SEAM_CONFIG_FIELD_A_BASE"), seam_value("DH_SEAM_CONFIG_FIELD_B_BASE")],
+        seam_dir_field_bases=[seam_value("DH_SEAM_RANGE_DIR_FIELD_A_BASE"),
+                              seam_value("DH_SEAM_RANGE_DIR_FIELD_B_BASE")],
+        seam_edge_field_bases=[seam_value("DH_SEAM_EDGE_FIELD_A_BASE"),
+                               seam_value("DH_SEAM_EDGE_FIELD_B_BASE")],
     )
     # Jinja preserves indentation on control-only lines. Keep the generated
     # artifact compliant with the repository's no-trailing-whitespace rule.

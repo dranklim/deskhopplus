@@ -3,163 +3,300 @@
 const vectors = {1:[-1,0], 2:[1,0], 4:[0,-1], 5:[0,1]};
 const opposite = {1:2, 2:1, 4:5, 5:4};
 const at = (m, axis) => axis ? m.y : m.x;
+// The axis a seam's normal runs along: x for the seams on a screen's left and
+// right, y for those above and below it. The band it is measured on runs along
+// the other one.
+const normalAxis = direction => direction === 1 || direction === 2 ? 0 : 1;
 
+// Where the seam segments live in the fields, and where their directions do.
+const seamA = {{ seam_field_bases[0] }}, seamB = {{ seam_field_bases[1] }};
+const seamDirA = {{ seam_dir_field_bases[0] }}, seamDirB = {{ seam_dir_field_bases[1] }};
+// The board's two seams (v1.4), one block an output: which screen of this chain
+// each seam is on and which screen of the other computer it lands on (base,
+// base+1), then the second seam's direction, screen and landing screen
+// (base+2, base+3, base+4). Zero in the screen fields keeps the rule one seam
+// always had, which is what every configuration written before holds.
+const seamEdgeA = {{ seam_edge_field_bases[0] }}, seamEdgeB = {{ seam_edge_field_bases[1] }};
+const SEAM_SLOTS = 4;
+
+function seamEdges(fields, base) {
+  return {screen:Number(fields[base]) || 0, target:Number(fields[base+1]) || 0,
+    second:Number(fields[base+2]) || 0, screen2:Number(fields[base+3]) || 0,
+    target2:Number(fields[base+4]) || 0};
+}
+
+function seamSegments(fields) {
+  const side = (base, directions, n) => ({
+    screen:Number(fields[base+3*n]) || 0, start:Number(fields[base+3*n+1]) || 0,
+    end:Number(fields[base+3*n+2]) || 0, direction:Number(fields[directions+n]) || 0,
+  });
+  return Array.from({length:SEAM_SLOTS}, (_, n) => ({a:side(seamA, seamDirA, n), b:side(seamB, seamDirB, n)}));
+}
+
+function chainMonitors(chain, count) {
+  const [dx, dy] = vectors[chain] || [1, 0];
+  return Array.from({length:count}, (_, n) => ({number:n+1, x:n*dx, y:n*dy}));
+}
+
+function span(monitors, axis) {
+  return [Math.min(...monitors.map(m => at(m, axis))), Math.max(...monitors.map(m => at(m, axis)))+1];
+}
+
+// Output A's screens are the reference and its chain places them. Output B's
+// sit where its seams put them, which is what lets them stand at a corner of A
+// instead of in a line beside it; its chain places any screen no seam names.
 function layoutFromFields(fields) {
-  const border = Number(fields[17]) || 2;
-  const normal = vectors[border] || vectors[2];
-  const tangent = normal[0] ? 1 : 0;
-  const outputs = [0,1].map(i => {
-    const base = i ? 40 : 10;
-    const chain = Number(fields[98+i]) || 2;
-    const direction = vectors[chain] || vectors[2];
-    const count = Math.max(1, Math.min(7, Number(fields[base+1]) || 1));
-    const monitors = Array.from({length:count}, (_, n) => ({
-      number:n+1, x:n*direction[0], y:n*direction[1],
-    }));
-    const minX = Math.min(...monitors.map(m => m.x));
-    const minY = Math.min(...monitors.map(m => m.y));
-    monitors.forEach(m => {m.x -= minX; m.y -= minY;});
-    return {letter:i ? 'B' : 'A', os:({1:'Linux',2:'MacOS',3:'Windows',4:'Android',255:'Other'})[fields[base+6]] || 'Other',
-      chain, border:Number(fields[base+7]) || opposite[border], monitors};
+  const chainA = Number(fields[98]) || 2, chainB = Number(fields[99]) || 2;
+  const countA = Math.max(1, Math.min(7, Number(fields[11]) || 1));
+  const countB = Math.max(1, Math.min(7, Number(fields[41]) || 1));
+  const borderA = Number(fields[17]) || 2;
+  const borderB = Number(fields[47]) || opposite[borderA] || 1;
+  const edges = seamEdges(fields, seamEdgeA);
+  const segments = seamSegments(fields);
+  const a = chainMonitors(chainA, countA);
+  let custom = false;
+
+  const placed = new Map();
+  for (const s of segments) {
+    if (!s.a.screen || !s.b.screen) continue;
+    const owner = a[s.a.screen-1], step = vectors[s.a.direction];
+    if (!owner || !step || s.b.screen > countB || s.a.start >= s.a.end || s.b.start >= s.b.end ||
+        s.b.direction !== opposite[s.a.direction]) {custom = true; continue;}
+    const band = 1-normalAxis(s.a.direction);
+    const cell = {x:owner.x+step[0], y:owner.y+step[1]};
+    const along = at(owner, band)+(s.a.start-s.b.start)/65535;
+    // The band's ends are stored as 0..65535, so a box on the half grid comes
+    // back a fraction of a pixel off it. Half a box is the grid the boxes move
+    // on; anything else is a value only Advanced can hold.
+    const onGrid = Math.round(along*2)/2;
+    if (Math.abs(onGrid-along) > 1.5/65535) custom = true;
+    if (band) cell.y = onGrid; else cell.x = onGrid;
+    const seen = placed.get(s.b.screen);
+    if (seen && (Math.abs(seen.x-cell.x) > 1.5/65535 || Math.abs(seen.y-cell.y) > 1.5/65535)) custom = true;
+    else placed.set(s.b.screen, cell);
+  }
+
+  const b = chainMonitors(chainB, countB);
+  const anchor = [...placed.keys()].sort((u, v) => u-v)[0];
+  // With no seam drawn yet a computer waits against the side its Border
+  // Direction names, so there is always a box to grab.
+  const [nx, ny] = vectors[borderA] || [1, 0];
+  const waiting = {x:nx > 0 ? span(a, 0)[1] : nx < 0 ? -span(b, 0)[1] : span(a, 0)[0],
+    y:ny > 0 ? span(a, 1)[1] : ny < 0 ? -span(b, 1)[1] : span(a, 1)[0]};
+  const home = anchor ? placed.get(anchor) : waiting;
+  const step = vectors[chainB] || [1, 0];
+  b.forEach((m, i) => {
+    const own = placed.get(m.number);
+    if (own) {m.x = own.x; m.y = own.y; return;}
+    if (anchor) {m.x = home.x+(i-(anchor-1))*step[0]; m.y = home.y+(i-(anchor-1))*step[1];}
+    else {m.x += home.x; m.y += home.y;}
   });
-  const segments = Array.from({length:4}, (_, n) => [{{ seam_field_bases|join(',') }}].map(base => ({
-    monitor:Number(fields[base+3*n]) || 0,
-    start:Number(fields[base+3*n+1]) || 0, end:Number(fields[base+3*n+2]) || 0,
-  })));
-  const empty = segments.every(pair => pair.every(s => !s.monitor));
-  let custom = !vectors[border] || outputs[1].border !== opposite[border] ||
-    outputs.some(o => o.monitors.length > 1 && o.chain === o.border);
-  const a = outputs[0].monitors, b = outputs[1].monitors;
-  // Start with left/top-aligned lines on the side selected by Output A.
-  let shift = normal.map((v, axis) => v > 0 ? Math.max(...a.map(m => at(m, axis)))+1 :
-    v < 0 ? -Math.max(...b.map(m => at(m, axis)))-1 : 0);
-  const edge = (m, side, fraction) => [m.x, m.y].map((v, axis) =>
-    v + (axis === tangent ? fraction : (side[axis] > 0 ? 1 : 0)));
-  const close = (x,y) => Math.abs(x-y) <= 1/65535;
-  let recovered = false;
+
+  const all = a.concat(b);
+  const minX = Math.min(...all.map(m => m.x)), minY = Math.min(...all.map(m => m.y));
+  all.forEach(m => {m.x -= minX; m.y -= minY;});
+
+  // Two screens in one cell is not a desk at all.
+  if (all.some((m, i) => all.slice(i+1).some(n => Math.abs(m.x-n.x) < 1e-9 && Math.abs(m.y-n.y) < 1e-9)))
+    custom = true;
+
   const bands = [];
-  segments.forEach((pair, index) => {
-    if (pair.every(s => !s.monitor)) return;
-    if (pair.some((s,i) => !Number.isInteger(s.monitor) || s.monitor < 1 ||
-        s.monitor > outputs[i].monitors.length || s.start < 0 || s.end > 65535 || s.start >= s.end)) {
-      custom = true; return;
-    }
-    const points = pair.map((s,i) => [s.start,s.end].map(value =>
-      edge(outputs[i].monitors[s.monitor-1], normal.map(v => i ? -v : v), value/65535)));
-    const delta = points[0][0].map((v,axis) => v-points[1][0][axis]);
-    const snapped = delta.map(v => Math.round(v*2)/2);
-    const valid = delta.every((v,axis) => close(v,snapped[axis]) &&
-      close(points[0][1][axis]-points[1][1][axis],snapped[axis])) &&
-      pair.every(s => [s.start,s.end].every(v => close(v/65535, Math.round(v/65535*2)/2)));
-    const origins = pair.map((s,i) => {
-      const m = outputs[i].monitors[s.monitor-1];
-      return at(m, tangent) + (i ? snapped[tangent] : 0);
-    });
-    const overlapStart = Math.max(...origins), overlapEnd = Math.min(...origins)+1;
-    const collides = a.some(m => b.some(n =>
-      Math.abs(m.x-n.x-snapped[0])<1 && Math.abs(m.y-n.y-snapped[1])<1));
-    if (!valid || collides || !close(points[0][0][tangent], overlapStart) ||
-        !close(points[0][1][tangent], overlapEnd)) {custom = true; return;}
-    if (!recovered) {shift = snapped; recovered = true;}
-    if (!snapped.every((v,axis) => close(v,shift[axis]))) {custom = true; return;}
-    bands.push({number:index+1, start:points[0][0], end:points[0][1]});
+  segments.forEach((s, n) => {
+    const owner = a[s.a.screen-1], other = b[s.b.screen-1];
+    if (!owner || !other || !s.a.screen || !s.b.screen) return;
+    const band = 1-normalAxis(s.a.direction);
+    const edge = normalAxis(s.a.direction) ? owner.y+(s.a.direction === 5 ? 1 : 0)
+      : owner.x+(s.a.direction === 2 ? 1 : 0);
+    const lo = at(owner, band)+s.a.start/65535, hi = at(owner, band)+s.a.end/65535;
+    bands.push({number:n+1, direction:s.a.direction,
+      start:band ? [edge, lo] : [lo, edge], end:band ? [edge, hi] : [hi, edge]});
   });
-  b.forEach(m => {m.x += shift[0]; m.y += shift[1];});
-  if (a.some(m => b.some(n => Math.abs(m.x-n.x)<1 && Math.abs(m.y-n.y)<1))) custom = true;
-  const minX = Math.min(...a.concat(b).map(m => m.x));
-  const minY = Math.min(...a.concat(b).map(m => m.y));
-  a.concat(b).forEach(m => {m.x -= minX; m.y -= minY;});
-  bands.forEach(s => [s.start,s.end].forEach(p => {p[0] -= minX; p[1] -= minY;}));
-  return {outputs, bands, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
+
+  const os = fields[16] === undefined ? 0 : Number(fields[16]);
+  const names = {1:'Linux', 2:'MacOS', 3:'Windows', 4:'Android', 255:'Other'};
+  const empty = segments.every(s => !s.a.screen && !s.b.screen);
+
+  // What this picture says has to be what the fields say: drag the boxes and the
+  // same fields come back. Anything else — half a band, a seam no screen sits
+  // on, a screen named that does not face — is a value only Advanced can hold.
+  if (!empty) {
+    const back = fieldsFromLayout({outputs:[
+      {letter:'A', chain:chainA, monitors:a}, {letter:'B', chain:chainB, monitors:b}]});
+    const same = (key, given) => !back.fields || Math.round(Number(fields[key]) || 0) ===
+      Math.round(back.fields[key] || 0);
+    const here = [11, 41, 17, 47, 98, 99,
+      ...[0, 1, 2, 3, 4].flatMap(n => [seamEdgeA+n, seamEdgeB+n])];
+    segments.forEach((s, n) => {
+      // A slot with no screen on it is unused, whatever else it still holds.
+      if (!s.a.screen && !s.b.screen) return;
+      here.push(seamA+3*n, seamA+3*n+1, seamA+3*n+2, seamB+3*n, seamB+3*n+1, seamB+3*n+2,
+        seamDirA+n, seamDirB+n);
+    });
+    if (!back.fields || here.some(key => !same(key))) custom = true;
+  }
+  return {outputs:[
+    {letter:'A', os:names[os] || 'Other', chain:chainA, border:borderA, monitors:a},
+    {letter:'B', os:names[Number(fields[46])] || 'Other', chain:chainB, border:borderB, monitors:b}],
+  bands, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
     custom ? I18N.t('layout:customInAdvanced', 'Custom values are set in Advanced. Moving a monitor here replaces them.') : ''};
 }
 
 // Derives every field the layout owns from where the boxes sit: counts, chain
-// and border directions, and the segments in seam order. Returns {fields}, or
-// {refused} with the one-line reason the board cannot run this layout.
+// and border directions, which screen each seam is on and lands on, and the
+// segments in seam order. Returns {fields}, or {refused} with the one-line
+// reason the board cannot run this layout.
 function fieldsFromLayout(layout) {
   const [a, b] = layout.outputs.map(o => o.monitors);
-  // A straight line of equal boxes fills its bounding box, so the boxes are the box.
-  const bounds = ms => [0,1].map(axis => [Math.min(...ms.map(m => at(m, axis))), Math.max(...ms.map(m => at(m, axis)))+1]);
-  const [boxA, boxB] = [bounds(a), bounds(b)];
-  const overlap = [0,1].map(axis => Math.min(boxA[axis][1], boxB[axis][1]) - Math.max(boxA[axis][0], boxB[axis][0]));
-  if (overlap.some(v => v < 0)) return {refused:I18N.t('layout:gap', 'Not moved: that leaves a gap between the computers. Put them edge to edge.')};
-  if (overlap.every(v => v > 0)) return {refused:I18N.t('layout:notMovedOverlap', 'Not moved: the computers would overlap. Put them edge to edge.')};
-  if (overlap.every(v => v === 0)) return {refused:I18N.t('layout:corner', 'Not moved: the computers would touch only at a corner. Put an edge against an edge.')};
-  const normal = overlap[0] === 0 ? 0 : 1, tangent = 1-normal;
-  const forward = boxA[normal][1] === boxB[normal][0];
-  const seam = boxA[normal][forward ? 1 : 0];
-  const borders = [normal ? (forward ? 5 : 4) : (forward ? 2 : 1)];
-  borders.push(opposite[borders[0]]);
+  const all = a.concat(b);
+  if (all.some((m, i) => all.slice(i+1).some(n => m.x === n.x && m.y === n.y)))
+    return {refused:I18N.t('layout:notMovedOverlap', 'Not moved: the computers would overlap. Put them edge to edge.')};
+
+  // Every pair of screens that share a piece of an edge is one seam segment,
+  // in the direction the cursor crosses to get from A to B. The board runs two
+  // directions an output; a third has nowhere to go.
+  const pairs = [];
+  for (const p of a) for (const q of b) {
+    const direction = p.x+1 === q.x ? 2 : q.x+1 === p.x ? 1 : p.y+1 === q.y ? 5 : q.y+1 === p.y ? 4 : 0;
+    if (!direction) continue;
+    const band = 1-normalAxis(direction);
+    const lo = Math.max(at(p, band), at(q, band)), hi = Math.min(at(p, band)+1, at(q, band)+1);
+    if (hi <= lo) continue;
+    pairs.push({direction, p, q, band, lo, hi});
+  }
+  if (!pairs.length) {
+    const box = ms => [0, 1].map(axis => span(ms, axis));
+    const [boxA, boxB] = [box(a), box(b)];
+    const overlap = [0, 1].map(axis => Math.min(boxA[axis][1], boxB[axis][1])-Math.max(boxA[axis][0], boxB[axis][0]));
+    if (overlap.some(v => v < 0))
+      return {refused:I18N.t('layout:gap', 'Not moved: that leaves a gap between the computers. Put them edge to edge.')};
+    if (overlap.every(v => v > 0))
+      return {refused:I18N.t('layout:notMovedOverlap', 'Not moved: the computers would overlap. Put them edge to edge.')};
+    if (overlap.every(v => v === 0))
+      return {refused:I18N.t('layout:corner', 'Not moved: the computers would touch only at a corner. Put an edge against an edge.')};
+    return {refused:I18N.t('layout:gap', 'Not moved: that leaves a gap between the computers. Put them edge to edge.')};
+  }
+  const directions = [...new Set(pairs.map(p => p.direction))].sort((u, v) => u-v);
+  if (directions.length > 2)
+    return {refused:I18N.t('layout:notMovedSides', `Not moved: the computers would meet on ${directions.length} sides; the board holds 2.`)};
+  if (pairs.length > SEAM_SLOTS)
+    return {refused:`Not moved: that layout needs ${pairs.length} segments; the board holds ${SEAM_SLOTS}.`};
+  pairs.sort((u, v) => u.direction-v.direction || u.lo-v.lo || u.p.number-v.p.number || u.q.number-v.q.number);
+
   const fields = {};
   for (const [i, o] of layout.outputs.entries()) {
-    const ms = o.monitors, base = i ? 40 : 10;
+    const ms = o.monitors.slice().sort((u, v) => u.number-v.number), base = i ? 40 : 10;
     let chain = o.chain;
     if (ms.length > 1) {
       const dx = ms[1].x-ms[0].x, dy = ms[1].y-ms[0].y;
-      chain = dx < 0 ? 1 : dx > 0 ? 2 : dy < 0 ? 4 : 5;
-      // The board lets only Main cross when the line points at the other computer.
-      if (chain === borders[i]) return {refused:I18N.t('layout:notMovedSeam', 'Not moved: put the main monitor next to the other computer.')};
+      // A monitor beside Main names the axis. One at a corner says nothing:
+      // Chain Direction is the order the OS lays its screens in, and a desk
+      // cannot answer that, so it keeps the answer the board already holds.
+      if (dx && !dy) chain = dx < 0 ? 1 : 2;
+      else if (dy && !dx) chain = dy < 0 ? 4 : 5;
     }
-    fields[base+1] = ms.length; fields[98+i] = chain; fields[base+7] = borders[i];
+    fields[base+1] = ms.length; fields[98+i] = chain;
   }
-  const facing = (ms, positive) => ms.filter(m => at(m, normal) + (positive ? 1 : 0) === seam);
-  const pairs = [];
-  for (const p of facing(a, forward)) for (const q of facing(b, !forward)) {
-    const start = Math.max(at(p, tangent), at(q, tangent)), end = Math.min(at(p, tangent), at(q, tangent))+1;
-    if (end > start) pairs.push({start, end, sides:[p, q]});
-  }
-  pairs.sort((u, v) => u.start-v.start);
-  if (pairs.length > 4) return {refused:`Not moved: that layout needs ${pairs.length} segments; the board holds 4.`};
-  [{{ seam_field_bases|join(', ') }}].forEach((base, i) => {
-    for (let n = 0; n < 4; n++) {
-      const pair = pairs[n], m = pair && pair.sides[i];
-      fields[base+3*n] = pair ? m.number : 0;
-      fields[base+3*n+1] = pair ? Math.round((pair.start-at(m, tangent))*65535) : 0;
-      fields[base+3*n+2] = pair ? Math.round((pair.end-at(m, tangent))*65535) : 0;
-    }
+
+  // Each seam names the screen it is on and the screen it lands on. Two screens
+  // meeting the other computer along the same edge are one seam the chain
+  // walks, so the screen stays unset there — the board reads it from the chain.
+  const sides = directions.map(direction => {
+    const group = pairs.filter(p => p.direction === direction);
+    const screens = [...new Set(group.map(p => p.p))], targets = [...new Set(group.map(p => p.q))];
+    if (screens.length > 1 && normalAxis(fields[98]) === normalAxis(direction))
+      return {refused:I18N.t('layout:notMovedStack',
+        'Not moved: the monitors facing the other computer have to share that edge, one behind another.')};
+    return {direction, screen:screens[0].number, target:targets[0].number,
+      oneScreen:screens.length === 1, oneTarget:targets.length === 1};
   });
+  const refused = sides.find(s => s.refused);
+  if (refused) return {refused:refused.refused};
+
+  const [first, second] = sides;
+  fields[17] = first.direction; fields[47] = opposite[first.direction];
+  fields[seamEdgeA] = first.oneScreen ? first.screen : 0;
+  fields[seamEdgeA+1] = first.oneTarget ? first.target : 0;
+  fields[seamEdgeB] = first.oneTarget ? first.target : 0;
+  fields[seamEdgeB+1] = first.oneScreen ? first.screen : 0;
+  fields[seamEdgeA+2] = second ? second.direction : 0;
+  fields[seamEdgeB+2] = second ? opposite[second.direction] : 0;
+  fields[seamEdgeA+3] = second && second.oneScreen ? second.screen : 0;
+  fields[seamEdgeA+4] = second && second.oneTarget ? second.target : 0;
+  fields[seamEdgeB+3] = second && second.oneTarget ? second.target : 0;
+  fields[seamEdgeB+4] = second && second.oneScreen ? second.screen : 0;
+
+  for (let n = 0; n < SEAM_SLOTS; n++) {
+    const pair = pairs[n];
+    for (const [side, base, directions] of [[pair && pair.p, seamA, seamDirA],
+      [pair && pair.q, seamB, seamDirB]]) {
+      const mine = base === seamA ? pair && pair.direction : pair && opposite[pair.direction];
+      fields[base+3*n] = pair ? side.number : 0;
+      fields[base+3*n+1] = pair ? Math.round((pair.lo-at(side, pair.band))*65535) : 0;
+      fields[base+3*n+2] = pair ? Math.round((pair.hi-at(side, pair.band))*65535) : 0;
+      fields[directions+n] = pair ? mine : 0;
+    }
+  }
   return {fields};
 }
 
 // Applies one gesture to one output and returns {layout, fields}, or
 // {layout, refused} with the layout unchanged. Gestures:
 //   {dx, dy}           move the computer as a block by dx, dy boxes;
-//   {monitor, dx, dy}  drop one box: Main onto its line's far end flips the line
-//                      (the boxes stay put, renumbered from Main); another
-//                      box turns the line to point from Main toward its cell;
-//                      the only box of a one-monitor computer moves the block;
-//   {add: 1 | -1}      append a box at the end of the line, or remove the last.
+//   {monitor, dx, dy}  move that box on its own. Main dropped on the last box
+//                      flips the numbering (the boxes stay put, renumbered from
+//                      Main); the only box of a one-monitor computer moves the
+//                      block;
+//   {add: 1 | -1}      append a box past the end of the chain, or remove the last.
 function moveMonitor(layout, gesture) {
-  const o = layout.outputs.find(o => o.letter === gesture.output), ms = o.monitors;
+  const o = layout.outputs.find(o => o.letter === gesture.output);
+  const ms = o.monitors.slice().sort((u, v) => u.number-v.number);
   const main = ms[0], last = ms[ms.length-1];
-  const dir = ms.length > 1 ? [Math.sign(ms[1].x-main.x), Math.sign(ms[1].y-main.y)] : vectors[o.chain] || [1,0];
-  const line = (from, [dx, dy], count) => Array.from({length:count}, (_, n) => ({number:n+1, x:from.x+n*dx, y:from.y+n*dy}));
+  const chain = vectors[o.chain] || [1, 0];
+  // The direction the boxes run in: Main to monitor 2 when there is one, along
+  // the longer axis so a box at a corner still names an axis.
+  const step = ms.length > 1 ? (Math.abs(ms[1].x-main.x) >= Math.abs(ms[1].y-main.y)
+    ? [Math.sign(ms[1].x-main.x), 0] : [0, Math.sign(ms[1].y-main.y)]) : chain;
   let monitors;
   if (gesture.add > 0) {
     if (ms.length >= 7) return {layout, refused:I18N.t('layout:notAddedMax', 'Not added: a computer holds at most 7 monitors.')};
-    monitors = line(main, dir, ms.length+1);
+    monitors = ms.concat([{number:ms.length+1, x:last.x+step[0], y:last.y+step[1]}]);
   } else if (gesture.add < 0) {
     if (ms.length < 2) return {layout, refused:I18N.t('layout:notRemovedMain', 'Not removed: a computer keeps its main monitor.')};
     monitors = ms.slice(0, -1);
-  } else if (!gesture.monitor || ms.length < 2) {
+  } else if (!gesture.monitor || (ms.length < 2 && gesture.monitor === 1)) {
     monitors = ms.map(m => ({...m, x:m.x+gesture.dx, y:m.y+gesture.dy}));
   } else if (gesture.monitor === 1) {
     if (last.x !== main.x+gesture.dx || last.y !== main.y+gesture.dy)
       return {layout, refused:I18N.t('layout:notMovedFlip', `Not moved: drop Main on monitor ${last.number} to flip it, or drag the label to move the whole computer.`).replace('{n}', last.number)};
-    monitors = line(last, dir.map(v => -v), ms.length);
+    monitors = ms.map(m => ({...m, number:ms.length+1-m.number})).sort((u, v) => u.number-v.number);
   } else {
-    const m = ms[gesture.monitor-1];
-    const d = [m.x+gesture.dx-main.x, m.y+gesture.dy-main.y];
-    // A cell off the line turns the line across its axis; a cell on it turns it along.
-    const along = dir[0] ? 0 : 1, axis = d[1-along] ? 1-along : along;
-    if (!d[axis]) return {layout, refused:I18N.t('layout:notMovedAxis', 'Not moved: drop a monitor beside, above or below the main monitor.')};
-    monitors = line(main, axis ? [0, Math.sign(d[1])] : [Math.sign(d[0]), 0], ms.length);
+    monitors = ms.map(m => m.number === gesture.monitor ? {...m, x:m.x+gesture.dx, y:m.y+gesture.dy} : m);
   }
   const outputs = layout.outputs.map(p => p === o ? {...o, monitors} : p);
   const result = fieldsFromLayout({outputs});
   if (result.refused) return {layout, refused:result.refused};
   const moved = layoutFromFields(result.fields);
+  // Output A's screens are the ones the board places from the chain, so a box
+  // of it dragged off the line cannot be written down; a box of B has to touch
+  // the other computer, or line up with one that does. Anything that comes
+  // back somewhere else was not a move the board can hold.
+  const here = monitors.find(m => m.number === 1);
+  const line = list => list.every(m => m.y === here.y) || list.every(m => m.x === here.x);
+  if (gesture.output === 'A' && !line(monitors))
+    return {layout, refused:I18N.t('layout:notMovedLine',
+      'Not moved: Output A\'s monitors stay in a line. Move Output A as a block.')};
+  if (gesture.monitor !== 1 || ms.length < 2) {
+    const place = list => {
+      const every = list.outputs.flatMap(out => out.monitors);
+      const x = Math.min(...every.map(m => m.x)), y = Math.min(...every.map(m => m.y));
+      return list.outputs.map(out => out.monitors.slice().sort((u, v) => u.number-v.number)
+        .map(m => [Math.round((m.x-x)*2)/2, Math.round((m.y-y)*2)/2]));
+    };
+    const [wanted, got] = [place({outputs}), place(moved)];
+    if (JSON.stringify(wanted) !== JSON.stringify(got))
+      return {layout, refused:I18N.t('layout:notMovedShape',
+        'Not moved: that box has to touch the other computer, or line up with one that does.')};
+  }
   moved.outputs.forEach((o, i) => {o.os = layout.outputs[i].os;});
   return {layout:moved, fields:result.fields};
 }
