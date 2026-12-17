@@ -38,11 +38,22 @@ ok()   { printf '%s%s%s\n' "$green" "$*" "$off"; }
 #    caller's job (`make` in webconfig/, or the firmware build) — because a
 #    check that regenerates what it is checking cannot fail.
 if ! git diff --exit-code --stat -- webconfig/config.htm webconfig/config-unpacked.htm \
-     webconfig/config-helper.htm; then
+     webconfig/config-helper.htm webconfig/config-helper-packed.htm; then
     fail "The committed config page is not what the templates render.
 Run 'make' in webconfig/ and commit the result."
 fi
 ok "config page matches its templates"
+
+# 1b. The page the Windows helper carries inside its exe. Generated, so it can
+#     go stale the way any committed artifact does: the page moves, the include
+#     does not.
+if cmp -s <(sed -n 's/.*R"DHCPAGE(\(.*\))DHCPAGE";.*/\1/p' helpers/windows/src/config_page.inc) \
+          webconfig/config-helper-packed.htm; then
+    ok "helper's embedded page matches the templates"
+else
+    fail "helpers/windows/src/config_page.inc is stale.
+Run 'make' in webconfig/, then 'python3 tools/gen-helper-page-inc.py', and commit both."
+fi
 
 # 2. The committed image against the committed page. Read out of HEAD rather
 #    than the working tree so this answers for what is actually committed,

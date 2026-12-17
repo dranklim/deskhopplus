@@ -14,9 +14,11 @@ const scripts = [...html.matchAll(/<script>\s*([\s\S]*?)\s*<\/script>/g)].map(m 
 if (scripts.length < 2) throw new Error('the helper page has no transport script');
 
 const fields = [{key: 17, value: [5, 0, 0, 0, 0, 0, 0, 0]}, {key: 207, value: [2, 5, 1, 1, 0, 0, 0, 0]}];
+let connected = 1;
 const inert = {addEventListener() {}, style: {}, dataset: {}, hidden: false, disabled: false};
 
 const requests = [];
+const states = [];
 const delivered = [];
 const context = {
   console: {log() {}, warn() {}, error() {}},
@@ -37,15 +39,23 @@ const context = {
       return [];
     },
   },
-  fetch: async (path, options) => {
-    const body = options && options.body ? JSON.parse(options.body) : {};
-    requests.push({path, body});
-    if (path === '/api/field' && body.value === undefined) {
-      const field = fields.find(f => f.key === body.id);
-      if (!field) return {ok: true, json: async () => ({ok: false, status: 1})};
-      return {ok: true, json: async () => ({ok: true, status: 0, value: field.value})};
+  /* The helper's API: a query string in, {"status":..,"value":[..]} out. */
+  fetch: async (target, options) => {
+    const [path, query = ''] = target.split('?');
+    if (path === '/api/state') {
+      states.push(1);
+      return {ok: true, json: async () => ({connected: connected})};
     }
-    return {ok: true, json: async () => ({ok: true, status: 0})};
+    const params = Object.fromEntries(query.split('&').filter(Boolean)
+      .map(pair => pair.split('=')));
+    const request = {path, params};
+    requests.push(request);
+    if (path === '/api/field' && params.value === undefined) {
+      const field = fields.find(f => f.key === Number(params.id));
+      if (!field) return {ok: true, json: async () => ({status: 1, value: []})};
+      return {ok: true, json: async () => ({status: 0, value: field.value})};
+    }
+    return {ok: true, json: async () => ({status: 0, value: []})};
   },
 };
 vm.createContext(context);
@@ -54,6 +64,8 @@ vm.runInContext(scripts.join('\n'), context);
 // transport delivers is the transport's business, not updateElement's.
 vm.runInContext(`
   globalThis.delivered = [];
+  /* The layout picture is DOM work the transport has nothing to say about. */
+  redrawLayout = () => {};
   handleInputReport = async (event) => {
     globalThis.delivered.push({
       type: event.data.getUint8(2),
@@ -61,7 +73,9 @@ vm.runInContext(`
       value: Array.from(new Uint8Array(event.data.buffer).slice(4, 12)),
     });
   };
+  const setConnectedPage = setConnected;
   globalThis.api = {connectHandler, sendReport, packetType, delivered: globalThis.delivered};
+  setConnected = on => { globalThis.api.connectedOn = on ? 1 : 0; setConnectedPage(on); };
 `, context);
 
 let failures = 0;
@@ -74,7 +88,7 @@ function check(condition, message) {
 
   check(requests.length === fields.length, `connect asked for ${requests.length} fields, not ${fields.length}`);
   check(requests.every(r => r.path === '/api/field'), 'a read did not go out as /api/field');
-  check(fields.every(f => requests.some(r => r.body.id === f.key)),
+  check(fields.every(f => requests.some(r => Number(r.params.id) === f.key)),
     'a field the page shows was not read');
   check(context.api.delivered.length === fields.length,
     `the page was handed ${context.api.delivered.length} reports, not ${fields.length}`);
@@ -88,8 +102,8 @@ function check(condition, message) {
   requests.length = 0;
   await context.api.sendReport(context.api.packetType.setValMsg, [207, 4, 0, 0, 0, 0, 0, 0]);
   check(requests.length === 1 && requests[0].path === '/api/field', 'a write did not go out');
-  check(requests[0].body.id === 207, 'a write did not name its field');
-  check(requests[0].body.value.slice(0, 2).join(',') === '4,0', 'a write did not carry its value');
+  check(requests[0].params.id === '207', 'a write did not name its field');
+  check(requests[0].params.value.slice(0, 3) === '4,0', 'a write did not carry its value');
 
   // Save is its own request, and nothing else is sent with it.
   requests.length = 0;
@@ -102,6 +116,20 @@ function check(condition, message) {
   await context.api.sendReport(context.api.packetType.wipeConfigMsg, []);
   await context.api.sendReport(context.api.packetType.flashLedMsg, []);
   check(requests.length === 0, 'an unsupported report was sent anyway');
+
+  // With no session the page must not claim to be connected, and must not read
+  // fields it cannot be given: it asks the helper's state and stops.
+  connected = 0;
+  vm.runInContext('device = null;', context);
+  requests.length = 0;
+  states.length = 0;
+  await context.api.connectHandler();
+  check(states.length === 1, 'a page with no session did not ask the helper its state');
+  check(requests.length === 0, 'a page with no session read fields anyway');
+  check(context.api.connectedOn === 0, 'a page with no session claimed to be connected');
+  connected = 1;
+  await context.api.connectHandler();
+  check(context.api.connectedOn === 1, 'a page with a session did not connect');
 
   if (failures) {
     console.error(`webconfig_helper_transport_test: ${failures} failure(s)`);

@@ -21,12 +21,10 @@ function helperHideUnsupported() {
       .forEach(el => { el.disabled = true; el.hidden = true; });
 }
 
-async function helperPost(path, body) {
-  const response = await fetch(path, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(body || {}),
-  });
+/* Answers come back as {"status":N,"value":[...]}, the board's own status: 0
+   wrote it, 1 no such field, 2 read-only, 3 length, 4 the helper refused. */
+async function helperPost(target) {
+  const response = await fetch(target, {method: 'POST'});
   if (!response.ok)
     throw new Error((await response.text()) || `HTTP ${response.status}`);
   return await response.json();
@@ -46,22 +44,28 @@ async function helperDeliverValue(key, value) {
 async function helperSend(report) {
   const type = report[2];
   const key = report[3];
-  const payload = Array.from(report.slice(4, 11));
+  const value = Array.from(report.slice(4, 11));
 
   if (type === packetType.getValMsg) {
-    const answer = await helperPost('/api/field', {id: key});
-    if (answer.ok)
+    const answer = await helperPost(`/api/field?id=${key}`);
+    if (answer.status === 0)
       await helperDeliverValue(key, answer.value);
     return;
   }
   if (type === packetType.setValMsg) {
-    await helperPost('/api/field', {id: key, value: payload});
+    const answer = await helperPost(`/api/field?id=${key}&value=${value.join(',')}`);
+    if (answer.status !== 0)
+      console.warn('the board refused the write to field', key, answer.status);
     return;
   }
   if (type === packetType.saveConfigMsg) {
-    await helperPost('/api/save', {});
+    const answer = await helperPost('/api/save');
+    if (answer.status !== 0)
+      console.warn('the board refused the save', answer.status);
     return;
   }
+  /* Everything else is the drive's page: the helper's session has no frame for
+     it, and the buttons that would have sent it are hidden above. */
   console.warn('the helper does not carry this report', type);
 }
 
@@ -77,9 +81,23 @@ async function readHandler() {
     await sendReport(packetType.getValMsg, [key]);
 }
 
+/* Whether the helper has its board is the helper's to say: this page cannot
+   ask the board itself, and a page that claims to be connected while the
+   helper has no session would show every field as unreadable. */
+async function helperConnected() {
+  const response = await fetch('/api/state');
+  if (!response.ok)
+    return false;
+  return (await response.json()).connected === 1;
+}
+
 async function connectHandler() {
   if (device && device.opened)
     return;
+  if (!await helperConnected()) {
+    setConnected(false);
+    return;
+  }
   device = {
     opened: true,
     addEventListener() {},
