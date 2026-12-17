@@ -19,6 +19,10 @@ INPUT_FILENAME = "main.html"
 PACKER_FILENAME = "packer.j2"
 OUTPUT_FILENAME = "config.htm"
 OUTPUT_UNPACKED = "config-unpacked.htm"
+# The same page with the helper's transport in place of WebHID: served by the
+# Windows helper on 127.0.0.1 and never carried on the config drive, so the
+# disk's byte budget does not apply to it.
+OUTPUT_HELPER = "config-helper.htm"
 
 # The buffer the packer inflates into, in the browser. A page larger than it
 # would be cut short in silence: writes past a typed array's end are dropped,
@@ -69,8 +73,7 @@ if __name__ == "__main__":
     seam_header = (Path(__file__).parent.parent / "src/core/dh_seam_map.h").read_text()
     seam_value = lambda name: int(re.search(rf"{name}\s+(\d+)u", seam_header).group(1))
     # Read main template contents
-    webpage = render(
-        INPUT_FILENAME,
+    page_args = dict(
         screen_A=output_A(),
         screen_B=output_B(),
         status=output_status(),
@@ -97,12 +100,22 @@ if __name__ == "__main__":
         seam_edge_field_bases=[seam_value("DH_SEAM_EDGE_FIELD_A_BASE"),
                                seam_value("DH_SEAM_EDGE_FIELD_B_BASE")],
     )
-    # Jinja preserves indentation on control-only lines. Keep the generated
-    # artifact compliant with the repository's no-trailing-whitespace rule.
-    webpage = "\n".join(line.rstrip() for line in webpage.split("\n"))
-    # Whole-line // comments are for the template's readers, not the browser:
-    # dropping them keeps the packed page in its budget (#312).
-    webpage = re.sub(r"(?m)^[ \t]*//.*\n", "", webpage)
+
+    def tidy(page):
+        # Jinja preserves indentation on control-only lines. Keep the generated
+        # artifact compliant with the repository's no-trailing-whitespace rule.
+        page = "\n".join(line.rstrip() for line in page.split("\n"))
+        # Whole-line // comments are for the template's readers, not the
+        # browser: dropping them keeps the packed page in its budget (#312).
+        return re.sub(r"(?m)^[ \t]*//.*\n", "", page)
+
+    webpage = tidy(render(INPUT_FILENAME, **page_args))
+    # The helper's copy differs only in the script it carries: the board's
+    # management reports become HTTP requests to the helper (helper_transport.js).
+    # Appended rather than templated in, so the page the drive carries stays
+    # byte-identical to what it was.
+    helper_webpage = webpage.replace(
+        "</body>", "  <script>\n" + tidy(render("helper_transport.js")) + "\n  </script>\n</body>", 1)
 
     unpacked_size = len(webpage.encode('utf-8'))
     if unpacked_size > INFLATE_BUFFER:
@@ -120,3 +133,7 @@ if __name__ == "__main__":
 
     # Write unpacked webpage
     write_file(webpage, OUTPUT_UNPACKED)
+
+    # The helper's copy of the page. Not packed and not on the disk: it is
+    # served on 127.0.0.1 by the helper and arrives over HTTP as plain text.
+    write_file(helper_webpage, OUTPUT_HELPER)

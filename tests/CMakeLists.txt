@@ -171,6 +171,11 @@ add_test(NAME webconfig_picture_test COMMAND ${NODE_EXECUTABLE}
 add_test(NAME webconfig_move_test COMMAND ${NODE_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/webconfig_move_test.js
          ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config-unpacked.htm)
+# The page the helper serves: the drive's page with the helper transport in
+# place of WebHID (CFG_* frames on the helper session).
+add_test(NAME webconfig_helper_transport_test COMMAND ${NODE_EXECUTABLE}
+         ${CMAKE_CURRENT_SOURCE_DIR}/webconfig_helper_transport_test.js
+         ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config-helper.htm)
 add_test(NAME webconfig_chrome_test COMMAND ${NODE_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/webconfig_chrome_test.js
          ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config-unpacked.htm)
