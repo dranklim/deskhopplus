@@ -339,6 +339,8 @@ h3.sub:first-child { margin-top: 8px; }
 
 .seam-inputs input { width: 72px; }
 
+.seam-inputs select { width: 46px; }
+
 /* Advanced: a disclosure line; its content is titled boxes like the rest. */
 #advanced { margin-top: 18px; }
 
@@ -647,14 +649,8 @@ pre {
 
 <label for="f207" data-i18n="f:Border screen">Border screen</label>
 
-      <select class="api" data-type="uint8" data-key="207" id="f207" onchange="redrawLayout()" required>
-      <option disabled selected value></option>
-
-      <option value="min" data-i18n-opt="o:0">0</option>
-
-      <option value="max" data-i18n-opt="o:7">7</option>
-
-      </select>
+      <input class="api" type="number" data-type="uint8" data-key="207" id="f207"
+        min="0" max="7" onchange="valueChangedHandler(this)" />
     </div>
 
 
@@ -685,14 +681,8 @@ pre {
 
 <label for="f208" data-i18n="f:Landing screen">Landing screen</label>
 
-      <select class="api" data-type="uint8" data-key="208" id="f208" onchange="redrawLayout()" required>
-      <option disabled selected value></option>
-
-      <option value="min" data-i18n-opt="o:0">0</option>
-
-      <option value="max" data-i18n-opt="o:7">7</option>
-
-      </select>
+      <input class="api" type="number" data-type="uint8" data-key="208" id="f208"
+        min="0" max="7" onchange="valueChangedHandler(this)" />
     </div>
 
 
@@ -723,14 +713,8 @@ pre {
 
 <label for="f210" data-i18n="f:Second seam screen">Second seam screen</label>
 
-      <select class="api" data-type="uint8" data-key="210" id="f210" onchange="redrawLayout()" required>
-      <option disabled selected value></option>
-
-      <option value="min" data-i18n-opt="o:0">0</option>
-
-      <option value="max" data-i18n-opt="o:7">7</option>
-
-      </select>
+      <input class="api" type="number" data-type="uint8" data-key="210" id="f210"
+        min="0" max="7" onchange="valueChangedHandler(this)" />
     </div>
 
 
@@ -761,14 +745,8 @@ pre {
 
 <label for="f211" data-i18n="f:Second landing screen">Second landing screen</label>
 
-      <select class="api" data-type="uint8" data-key="211" id="f211" onchange="redrawLayout()" required>
-      <option disabled selected value></option>
-
-      <option value="min" data-i18n-opt="o:0">0</option>
-
-      <option value="max" data-i18n-opt="o:7">7</option>
-
-      </select>
+      <input class="api" type="number" data-type="uint8" data-key="211" id="f211"
+        min="0" max="7" onchange="valueChangedHandler(this)" />
     </div>
 
 
@@ -1253,14 +1231,8 @@ pre {
 
 <label for="f212" data-i18n="f:Border screen">Border screen</label>
 
-      <select class="api" data-type="uint8" data-key="212" id="f212" onchange="redrawLayout()" required>
-      <option disabled selected value></option>
-
-      <option value="min" data-i18n-opt="o:0">0</option>
-
-      <option value="max" data-i18n-opt="o:7">7</option>
-
-      </select>
+      <input class="api" type="number" data-type="uint8" data-key="212" id="f212"
+        min="0" max="7" onchange="valueChangedHandler(this)" />
     </div>
 
 
@@ -1291,14 +1263,8 @@ pre {
 
 <label for="f213" data-i18n="f:Landing screen">Landing screen</label>
 
-      <select class="api" data-type="uint8" data-key="213" id="f213" onchange="redrawLayout()" required>
-      <option disabled selected value></option>
-
-      <option value="min" data-i18n-opt="o:0">0</option>
-
-      <option value="max" data-i18n-opt="o:7">7</option>
-
-      </select>
+      <input class="api" type="number" data-type="uint8" data-key="213" id="f213"
+        min="0" max="7" onchange="valueChangedHandler(this)" />
     </div>
 
 
@@ -1329,14 +1295,8 @@ pre {
 
 <label for="f215" data-i18n="f:Second seam screen">Second seam screen</label>
 
-      <select class="api" data-type="uint8" data-key="215" id="f215" onchange="redrawLayout()" required>
-      <option disabled selected value></option>
-
-      <option value="min" data-i18n-opt="o:0">0</option>
-
-      <option value="max" data-i18n-opt="o:7">7</option>
-
-      </select>
+      <input class="api" type="number" data-type="uint8" data-key="215" id="f215"
+        min="0" max="7" onchange="valueChangedHandler(this)" />
     </div>
 
 
@@ -1367,14 +1327,8 @@ pre {
 
 <label for="f216" data-i18n="f:Second landing screen">Second landing screen</label>
 
-      <select class="api" data-type="uint8" data-key="216" id="f216" onchange="redrawLayout()" required>
-      <option disabled selected value></option>
-
-      <option value="min" data-i18n-opt="o:0">0</option>
-
-      <option value="max" data-i18n-opt="o:7">7</option>
-
-      </select>
+      <input class="api" type="number" data-type="uint8" data-key="216" id="f216"
+        min="0" max="7" onchange="valueChangedHandler(this)" />
     </div>
 
 
@@ -2653,12 +2607,12 @@ pre {
       <span class="seam-inputs">
         <label><span data-i18n="form:dir">Dir </span>
 <select class="api seam-input" data-type="uint8" data-key="217"
-  onchange="valueChangedHandler(this)">
-  <option value="0" data-i18n-opt="o:None">None</option>
-  <option value="1" data-i18n-opt="o:Left">Left</option>
-  <option value="2" data-i18n-opt="o:Right">Right</option>
-  <option value="4" data-i18n-opt="o:Top">Top</option>
-  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+  aria-label="Crossing direction" title="Crossing direction" onchange="valueChangedHandler(this)">
+  <option value="0">–</option>
+  <option value="1">&#8592;</option>
+  <option value="2">&#8594;</option>
+  <option value="4">&#8593;</option>
+  <option value="5">&#8595;</option>
 </select>
 </label>
         <label><span data-i18n="form:screen">Screen </span>
@@ -2705,12 +2659,12 @@ pre {
       <span class="seam-inputs">
         <label><span data-i18n="form:dir">Dir </span>
 <select class="api seam-input" data-type="uint8" data-key="218"
-  onchange="valueChangedHandler(this)">
-  <option value="0" data-i18n-opt="o:None">None</option>
-  <option value="1" data-i18n-opt="o:Left">Left</option>
-  <option value="2" data-i18n-opt="o:Right">Right</option>
-  <option value="4" data-i18n-opt="o:Top">Top</option>
-  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+  aria-label="Crossing direction" title="Crossing direction" onchange="valueChangedHandler(this)">
+  <option value="0">–</option>
+  <option value="1">&#8592;</option>
+  <option value="2">&#8594;</option>
+  <option value="4">&#8593;</option>
+  <option value="5">&#8595;</option>
 </select>
 </label>
         <label><span data-i18n="form:screen">Screen </span>
@@ -2757,12 +2711,12 @@ pre {
       <span class="seam-inputs">
         <label><span data-i18n="form:dir">Dir </span>
 <select class="api seam-input" data-type="uint8" data-key="219"
-  onchange="valueChangedHandler(this)">
-  <option value="0" data-i18n-opt="o:None">None</option>
-  <option value="1" data-i18n-opt="o:Left">Left</option>
-  <option value="2" data-i18n-opt="o:Right">Right</option>
-  <option value="4" data-i18n-opt="o:Top">Top</option>
-  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+  aria-label="Crossing direction" title="Crossing direction" onchange="valueChangedHandler(this)">
+  <option value="0">–</option>
+  <option value="1">&#8592;</option>
+  <option value="2">&#8594;</option>
+  <option value="4">&#8593;</option>
+  <option value="5">&#8595;</option>
 </select>
 </label>
         <label><span data-i18n="form:screen">Screen </span>
@@ -2809,12 +2763,12 @@ pre {
       <span class="seam-inputs">
         <label><span data-i18n="form:dir">Dir </span>
 <select class="api seam-input" data-type="uint8" data-key="220"
-  onchange="valueChangedHandler(this)">
-  <option value="0" data-i18n-opt="o:None">None</option>
-  <option value="1" data-i18n-opt="o:Left">Left</option>
-  <option value="2" data-i18n-opt="o:Right">Right</option>
-  <option value="4" data-i18n-opt="o:Top">Top</option>
-  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+  aria-label="Crossing direction" title="Crossing direction" onchange="valueChangedHandler(this)">
+  <option value="0">–</option>
+  <option value="1">&#8592;</option>
+  <option value="2">&#8594;</option>
+  <option value="4">&#8593;</option>
+  <option value="5">&#8595;</option>
 </select>
 </label>
         <label><span data-i18n="form:screen">Screen </span>
@@ -3747,12 +3701,12 @@ pre {
       <span class="seam-inputs">
         <label><span data-i18n="form:dir">Dir </span>
 <select class="api seam-input" data-type="uint8" data-key="221"
-  onchange="valueChangedHandler(this)">
-  <option value="0" data-i18n-opt="o:None">None</option>
-  <option value="1" data-i18n-opt="o:Left">Left</option>
-  <option value="2" data-i18n-opt="o:Right">Right</option>
-  <option value="4" data-i18n-opt="o:Top">Top</option>
-  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+  aria-label="Crossing direction" title="Crossing direction" onchange="valueChangedHandler(this)">
+  <option value="0">–</option>
+  <option value="1">&#8592;</option>
+  <option value="2">&#8594;</option>
+  <option value="4">&#8593;</option>
+  <option value="5">&#8595;</option>
 </select>
 </label>
         <label><span data-i18n="form:screen">Screen </span>
@@ -3799,12 +3753,12 @@ pre {
       <span class="seam-inputs">
         <label><span data-i18n="form:dir">Dir </span>
 <select class="api seam-input" data-type="uint8" data-key="222"
-  onchange="valueChangedHandler(this)">
-  <option value="0" data-i18n-opt="o:None">None</option>
-  <option value="1" data-i18n-opt="o:Left">Left</option>
-  <option value="2" data-i18n-opt="o:Right">Right</option>
-  <option value="4" data-i18n-opt="o:Top">Top</option>
-  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+  aria-label="Crossing direction" title="Crossing direction" onchange="valueChangedHandler(this)">
+  <option value="0">–</option>
+  <option value="1">&#8592;</option>
+  <option value="2">&#8594;</option>
+  <option value="4">&#8593;</option>
+  <option value="5">&#8595;</option>
 </select>
 </label>
         <label><span data-i18n="form:screen">Screen </span>
@@ -3851,12 +3805,12 @@ pre {
       <span class="seam-inputs">
         <label><span data-i18n="form:dir">Dir </span>
 <select class="api seam-input" data-type="uint8" data-key="223"
-  onchange="valueChangedHandler(this)">
-  <option value="0" data-i18n-opt="o:None">None</option>
-  <option value="1" data-i18n-opt="o:Left">Left</option>
-  <option value="2" data-i18n-opt="o:Right">Right</option>
-  <option value="4" data-i18n-opt="o:Top">Top</option>
-  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+  aria-label="Crossing direction" title="Crossing direction" onchange="valueChangedHandler(this)">
+  <option value="0">–</option>
+  <option value="1">&#8592;</option>
+  <option value="2">&#8594;</option>
+  <option value="4">&#8593;</option>
+  <option value="5">&#8595;</option>
 </select>
 </label>
         <label><span data-i18n="form:screen">Screen </span>
@@ -3903,12 +3857,12 @@ pre {
       <span class="seam-inputs">
         <label><span data-i18n="form:dir">Dir </span>
 <select class="api seam-input" data-type="uint8" data-key="224"
-  onchange="valueChangedHandler(this)">
-  <option value="0" data-i18n-opt="o:None">None</option>
-  <option value="1" data-i18n-opt="o:Left">Left</option>
-  <option value="2" data-i18n-opt="o:Right">Right</option>
-  <option value="4" data-i18n-opt="o:Top">Top</option>
-  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+  aria-label="Crossing direction" title="Crossing direction" onchange="valueChangedHandler(this)">
+  <option value="0">–</option>
+  <option value="1">&#8592;</option>
+  <option value="2">&#8594;</option>
+  <option value="4">&#8593;</option>
+  <option value="5">&#8595;</option>
 </select>
 </label>
         <label><span data-i18n="form:screen">Screen </span>
@@ -6255,7 +6209,11 @@ const I18N = (function () {
       for (const el of scope.querySelectorAll("[" + attr + "]")) {
         const english = remember(el, prop);
         const text = t(el.getAttribute(attr), english);
-        if (prop === "textContent") el.textContent = text;
+        if (prop === "textContent") {
+          const lead = el.firstChild;
+          if (lead && lead.nodeType === 3) lead.data = text;
+          else el.insertBefore(document.createTextNode(text), lead);
+        }
         else if (text === null || text === undefined) el.removeAttribute(prop);
         else el.setAttribute(prop, text);
       }
@@ -7298,6 +7256,7 @@ function unsavedFields() {
 function refreshUnsaved() {
   const fields = unsavedFields();
   const badge = document.getElementById('unsaved');
+  if (!badge) return;
   badge.textContent = fields.length;
   badge.hidden = !fields.length;
   const sections = new Set(fields.map(f => f.closest('section[data-section]').dataset.section));

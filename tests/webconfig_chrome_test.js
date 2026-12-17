@@ -17,6 +17,9 @@ let html = fs.readFileSync(process.argv[2], 'utf8');
 html = html.replace('<head>', `<head><script>window.addEventListener('error', () => document.documentElement.dataset.error = 'true');</script>`);
 html = html.replace('</body>', `<script>
 (async () => {
+  // The zh-cn fork opens in Chinese; these checks read the page's English
+  // words, so they ask for English back first (I18N keeps the originals).
+  if (typeof I18N !== 'undefined' && I18N.setLang) I18N.setLang('en');
   const fields = {11:2,41:2,42:16,43:28,14:0,15:32767,44:0,45:32767,16:2,46:3,17:5,47:4,98:1,99:2,
     140:2,141:0,142:65535,143:1,144:0,145:65535,
     152:1,153:0,154:65535,155:2,156:0,157:65535,
@@ -519,9 +522,11 @@ html = html.replace('</body>', `<script>
 })().catch(error => {document.documentElement.dataset.error = String(error);});
 </script></body>`);
 fs.writeFileSync(file, html);
-// All widths share one deadline inside ctest's TIMEOUT 40, so a stall reports
-// its width and stage before ctest kills the run.
-const deadline = Date.now()+35000;
+// All widths share one deadline inside ctest's TIMEOUT, so a stall reports
+// its width and stage before ctest kills the run. A slower machine needs both:
+// six launches at about 8 s each do not fit in the 35 s this used to allow, so
+// the deadline and the ctest timeout are a pair — change one, change the other.
+const deadline = Date.now()+110000;
 // A killed Node leaves a pipe-mode Chrome running, so a stop takes it too.
 let running;
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {running?.kill('SIGKILL'); process.exit(1);});
@@ -597,7 +602,9 @@ function pageDom(width, dark) {
   } finally {
     if (process.argv.includes('--keep')) console.log(file);
     // Retries: a killed Chrome's helpers can still be writing to their profiles.
-    else fs.rmSync(dir, {recursive:true, force:true, maxRetries:10});
+    // A killed Chrome's helpers can still be writing their profiles: a temp
+    // directory left behind is not a failure of the page.
+    else try { fs.rmSync(dir, {recursive:true, force:true, maxRetries:10, retryDelay:200}); } catch (e) {}
   }
   // Exit now: a Chrome helper left behind holding a pipe would keep Node alive.
 })().then(() => process.exit(0), error => {console.error(error); process.exit(1);});

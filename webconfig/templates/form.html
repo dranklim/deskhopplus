@@ -17,15 +17,16 @@
 {% endmacro %}
 
 {# Which crossing direction a seam range answers to — a seam is picked by the
-   direction the cursor crosses in, and a computer can have two. #}
+   direction the cursor crosses in, and a computer can have two. Arrows, not
+   names: the row has to hold four controls in a narrow column. #}
 {% macro seam_direction(key) %}
 <select class="api seam-input" data-type="uint8" data-key="{{ key }}"
-  onchange="valueChangedHandler(this)">
-  <option value="0" data-i18n-opt="o:None">None</option>
-  <option value="1" data-i18n-opt="o:Left">Left</option>
-  <option value="2" data-i18n-opt="o:Right">Right</option>
-  <option value="4" data-i18n-opt="o:Top">Top</option>
-  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+  aria-label="Crossing direction" title="Crossing direction" onchange="valueChangedHandler(this)">
+  <option value="0">–</option>
+  <option value="1">&#8592;</option>
+  <option value="2">&#8594;</option>
+  <option value="4">&#8593;</option>
+  <option value="5">&#8595;</option>
 </select>
 {% endmacro %}
 

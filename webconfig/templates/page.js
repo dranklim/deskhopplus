@@ -75,6 +75,9 @@ function unsavedFields() {
 function refreshUnsaved() {
   const fields = unsavedFields();
   const badge = document.getElementById('unsaved');
+  // The picture can change while the toolbar is still being parsed: a page that
+  // has not finished loading yet has nowhere to write the count.
+  if (!badge) return;
   badge.textContent = fields.length;
   badge.hidden = !fields.length;
   const sections = new Set(fields.map(f => f.closest('section[data-section]').dataset.section));

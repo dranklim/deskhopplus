@@ -277,7 +277,13 @@ const I18N = (function () {
       for (const el of scope.querySelectorAll("[" + attr + "]")) {
         const english = remember(el, prop);
         const text = t(el.getAttribute(attr), english);
-        if (prop === "textContent") el.textContent = text;
+        // 只改开头的文本节点，不吞掉元素子节点：Save 按钮里挂着未保存计数
+        // <span id="unsaved">，textContent 会把整个子树抹平。
+        if (prop === "textContent") {
+          const lead = el.firstChild;
+          if (lead && lead.nodeType === 3) lead.data = text;
+          else el.insertBefore(document.createTextNode(text), lead);
+        }
         else if (text === null || text === undefined) el.removeAttribute(prop);
         else el.setAttribute(prop, text);
       }
