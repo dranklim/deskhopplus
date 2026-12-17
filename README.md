@@ -14,7 +14,8 @@
 >   没做的一半：跨**两台电脑**的接缝仍是归一化 0–65535 + 接缝分段（seam ranges），落点高度由分段区间决定，不按两侧物理像素对齐 —— 混高度时用「高级 → 接缝分段」收窄区间即可。
 > - 改了什么：`webconfig/templates/i18n.js`（191 条 slug→中文）、`i18n.js` 被 `script.js` 顶部 include、`main.html` / `form.html` 挂 `data-i18n`、`page.js` / `layout.js` / `script.js` 的动态文案走 `I18N.t()`
 > - 改了配置页之后：`cd webconfig && python3 render.py && python3 check-i18n.py`（漏翻退出码非 0，0 才算过）→ 回仓库根 `./tools/build.sh fw`
-> - 主机测试：`cmake -S tests -B tests/build -G Ninja && cmake --build tests/build && ctest --test-dir tests/build` —— 51 项全过（`webconfig_chrome_test` 需要 Chrome，本地跳过）
+> - 主机测试：`cmake -S tests -B tests/build -G Ninja && cmake --build tests/build && ctest --test-dir tests/build` —— 53 项全过（`webconfig_chrome_test` 需要 Chrome，本地跳过）；`crossing_model_test` 里跑的是真跨屏代码 + 一个假世界，已扩成**每屏各有尺寸与偏移**
+> - **没有板子也能跑固件**：`cmake -S sim -B sim/build -G Ninja && cmake --build sim/build && ctest --test-dir sim/build --output-on-failure` —— `sim/` 把 `src/` 全部编成主机可执行文件（假 pico-sdk 头 + 文件级 flash 语义 + 抓取 HID 报告），端到端验证四件事：① 配置页写字段 → `handle_api_msgs` → `save_config` 落 flash → 重启读回；② 老固件（v15）的字节被迁移、设置与配对保留、开机不写 flash；③ 队列里的鼠标报告经 `process_mouse_queue_task` 出 USB；④ 存进 flash 的每屏几何在真实跨屏里生效（1080 → 1440 带 200px 偏移，8192 落成 10696）。`sim_hw.c` 是 RP2040 的替身，不是模拟器：没有 PIO / USB 栈 / 第二核，所以它证明的是**固件自己的路径通了**，不是真机行为。
 > - 与上游同步：`git fetch origin main && git merge origin/main`（`origin` = `myn/deskhopplus`），冲突只可能落在配置页那几个文件
 >
 > 下面正文是上游 DeskHopPlus 的原文，未改动。
