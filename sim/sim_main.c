@@ -97,6 +97,13 @@ static bool page_read(uint8_t field, void *value, uint8_t length) {
  * An older firmware's configuration, sealed with its own layout
  * ================================================== */
 
+/* A stored configuration's own checksum, the way whichever firmware wrote it
+   would have left it: over everything before the checksum word. */
+static void seal_stored(void *cfg, size_t checksum_offset) {
+    const uint32_t checksum = dh_crc32((const uint8_t *)cfg, checksum_offset);
+    memcpy((uint8_t *)cfg + checksum_offset, &checksum, sizeof checksum);
+}
+
 static void seal_v15(config_v15_t *cfg) {
     const uint32_t checksum = dh_crc32((const uint8_t *)cfg, offsetof(config_v15_t, checksum));
     memcpy((uint8_t *)cfg + offsetof(config_v15_t, checksum), &checksum, sizeof checksum);
@@ -189,6 +196,98 @@ static void old_configuration(config_v15_t *old) {
         old->channel_helper_key_id[i] = (uint8_t)(0x21 + i);
     seal_v15(old);
     sim_flash_put(FLASH_LAYOUT_CONFIG_OFFSET, old, sizeof *old);
+}
+
+/* Version 16's layout: a monitor size per screen, no offsets, one seam. */
+static void old_configuration_v16(config_v16_t *old) {
+    memset(old, 0, sizeof *old);
+    old->magic_header = CONFIG_MAGIC_HEADER;
+    old->version = CONFIG_VERSION_V16;
+    old->jump_threshold = 2222;
+    old->clip_cap_mb = 42;
+    old->led_off_sec = 600;
+    old->channel_paired = 1;
+    old->output[0].screen_count = 3;
+    old->output[0].monitor_size[0].width = 3840; /* the main screen */
+    old->output[0].monitor_size[0].height = 2160;
+    old->output[0].monitor_size[1].width = 1920; /* a screen it did know about */
+    old->output[0].monitor_size[1].height = 1080;
+    old->output[1].screen_count = 2;
+    old->output[1].monitor_size[0].width = 2560;
+    old->output[1].monitor_size[0].height = 1440;
+    valid_hotkeys(old->hotkeys);
+    seal_stored(old, offsetof(config_v16_t, checksum));
+    sim_flash_put(FLASH_LAYOUT_CONFIG_OFFSET, old, sizeof *old);
+}
+
+/* Version 17's layout: sizes and offsets, and the seam-alignment switch. */
+static void old_configuration_v17(config_v17_t *old) {
+    memset(old, 0, sizeof *old);
+    old->magic_header = CONFIG_MAGIC_HEADER;
+    old->version = CONFIG_VERSION_V17;
+    old->jump_threshold = 3333;
+    old->clip_cap_mb = 7;
+    old->led_off_sec = 300;
+    old->channel_paired = 1;
+    old->output[0].screen_count = 2;
+    old->output[0].monitor_size[0].width = 3440;
+    old->output[0].monitor_size[0].height = 1440;
+    old->output[0].monitor_size[1].width = 1920;
+    old->output[0].monitor_size[1].height = 1200;
+    old->output[0].monitor_offset[1] = -120; /* a screen that is not level with the main one */
+    old->output[0].border_direction = DH_DIRECTION_RIGHT;
+    old->output[1].screen_count = 1;
+    old->output[1].monitor_size[0].width = 2560;
+    old->output[1].monitor_size[0].height = 1440;
+    valid_hotkeys(old->hotkeys);
+    seal_stored(old, offsetof(config_v17_t, checksum));
+    sim_flash_put(FLASH_LAYOUT_CONFIG_OFFSET, old, sizeof *old);
+}
+
+static void test_every_earlier_configuration_is_carried_over(void) {
+    sim_flash_init();
+    memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
+    config_v16_t v16;
+    old_configuration_v16(&v16);
+
+    sim_boot();
+    check(state->config.version == CURRENT_CONFIG_VERSION,
+          "a board that came from version 16 runs this firmware's configuration version");
+    check(state->config.jump_threshold == 2222 && state->config.clip_cap_mb == 42 &&
+              state->config.led_off_sec == 600,
+          "version 16's settings are still the settings");
+    check(state->config.output[0].screen_count == 3 && state->config.output[1].screen_count == 2,
+          "both outputs' screen counts come over from version 16");
+    check(state->config.output[0].monitor_size[0].width == 3840 &&
+              state->config.output[0].monitor_size[1].width == 1920 &&
+              state->config.output[1].monitor_size[0].width == 2560,
+          "the per-screen sizes version 16 stored are the per-screen sizes now");
+    check(state->config.output[0].monitor_offset[1] == 0,
+          "version 16 had no offsets, so its screens start level rather than picked up from nowhere");
+    check(state->config.output[0].border_direction_2 == 0 &&
+              state->config.output[0].border_screen == 0 &&
+              state->config.output[0].border_target_screen == 0,
+          "and it knew one seam, so the second one starts as the old single-seam behaviour");
+
+    sim_flash_init();
+    memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
+    config_v17_t v17;
+    old_configuration_v17(&v17);
+
+    sim_boot();
+    check(state->config.version == CURRENT_CONFIG_VERSION, "a board that came from version 17 runs this version");
+    check(state->config.jump_threshold == 3333 && state->config.clip_cap_mb == 7 &&
+              state->config.led_off_sec == 300,
+          "version 17's settings are still the settings");
+    check(state->config.output[0].monitor_offset[1] == -120,
+          "an offset that reaches up from the main screen comes over with its sign");
+    check(state->config.output[0].monitor_size[1].width == 1920 &&
+              state->config.output[0].monitor_size[1].height == 1200,
+          "and the size beside it is the one that was stored for that screen");
+    check(state->config.output[0].border_direction == DH_DIRECTION_RIGHT,
+          "the one seam version 17 had is still that seam");
+    check(state->config.output[0].border_direction_2 == 0 && state->config.output[0].border_screen == 0,
+          "the second seam is unset, so the board crosses where it used to");
 }
 
 static void test_old_configuration_is_carried_over(void) {
@@ -553,15 +652,17 @@ int main(void) {
     test_crossing_uses_the_stored_screens();
     test_seam_pixel_alignment();
     test_two_seams_cross_by_direction_and_screen();
+    test_every_earlier_configuration_is_carried_over();
     test_helper_config_after_an_upgrade();
 
     if (failures) {
         fprintf(stderr, "sim: %d check(s) failed\n", failures);
         return 1;
     }
-    printf("sim: the firmware booted, kept its settings, carried an old configuration over, "
-           "sent a mouse report, crossed screens at the height the page stored, and crossed "
-           "to the other computer in pixels, crossed a second seam by direction and screen, "
-           "and was changed over the helper's config frames\n");
+    printf("sim: the firmware booted, kept its settings, carried the version 15, 16 and 17 "
+           "configurations over, sent a mouse report, crossed screens at the height the page "
+           "stored, and crossed to the other computer in pixels, crossed a second seam by "
+           "direction and screen, and was changed over the helper's config frames — including "
+           "the answers it gives a request it will not carry out\n");
     return 0;
 }

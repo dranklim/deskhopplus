@@ -33,6 +33,14 @@ bool sim_helper_reply(uint8_t *type, uint8_t *body, size_t capacity, size_t *len
    the field map — what the board's state is, independent of any frame. */
 bool sim_helper_state(uint8_t id, uint8_t *value, uint8_t *length);
 
+/* Break the running board's hotkey table (a Save is refused while it cannot be
+   read), and put it back as it was. */
+void sim_helper_break_hotkeys(bool broken);
+
+/* A checksum of the configuration sector of the flash, to tell whether a Save
+   that was refused wrote anything. */
+uint32_t sim_helper_flash_checksum(void);
+
 /* What the helper's ConfigService makes of it, in helper_config_sim.cpp. */
 int helper_config_sim_checks(void);
 

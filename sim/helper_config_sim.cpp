@@ -56,7 +56,7 @@ struct Board {
                      request as in flight yet. Keep the reply for the harness
                      to hand back. */
                   reply_length = sim_helper_ask(type, body.data(), body.size());
-                  sent = true;
+                  last_send_sent = true;
                   return true;
               },
               [](const std::string &message) { std::fprintf(stderr, "helper: %s\n", message.c_str()); },
@@ -66,6 +66,8 @@ struct Board {
               }) {}
 
     int reply_length = -1;
+    bool last_send_sent = false;
+    uint32_t last_cookie = 0;
 
     /* What the session does on the helper end: the reply frame comes in and
        the service decides whether it belongs to the request in flight. */
@@ -85,7 +87,9 @@ struct Board {
     const Delivery &read(uint8_t id) {
         delivery.arrived = false;
         reply_length = -1;
-        const uint32_t cookie = service.read(id, now += 10);
+        last_send_sent = false;
+        last_cookie = service.read(id, now += 10);
+        const uint32_t cookie = last_cookie;
         if (cookie == 0)
             return unanswered();
         deliver();
@@ -95,7 +99,9 @@ struct Board {
     const Delivery &write(uint8_t id, const uint8_t *value, size_t length) {
         delivery.arrived = false;
         reply_length = -1;
-        const uint32_t cookie = service.write(id, value, length, now += 10);
+        last_send_sent = false;
+        last_cookie = service.write(id, value, length, now += 10);
+        const uint32_t cookie = last_cookie;
         if (cookie == 0)
             return unanswered();
         deliver();
@@ -105,7 +111,9 @@ struct Board {
     const Delivery &save() {
         delivery.arrived = false;
         reply_length = -1;
-        const uint32_t cookie = service.save(now += 10);
+        last_send_sent = false;
+        last_cookie = service.save(now += 10);
+        const uint32_t cookie = last_cookie;
         if (cookie == 0)
             return unanswered();
         deliver();
@@ -196,6 +204,49 @@ int helper_config_sim_checks(void) {
     const Delivery &unknown_read = board.read(kNotAField);
     check(unknown_read.arrived && unknown_read.answer.status == DH_CFG_ERR_UNKNOWN_FIELD,
           "a read of a field that does not exist says so instead of answering zero");
+
+    /* The value slot is one fixed width on this protocol: a field is written at
+       its own length out of it. So the length a write carries is the page's
+       business — and these are the two things that follow. A value longer than
+       the slot is refused before it is sent; a shorter one is padded with
+       zeros and written at the field's length, which is a wrong setting rather
+       than a short write. (DH_CFG_ERR_BAD_LENGTH, status 3, cannot be reached
+       from here: it takes a field longer than the slot, which the field map
+       has none of — tests/config_frame_test.c covers that one.) */
+    const uint8_t too_long[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const Delivery &rejected = board.write(kScreen2WidthA, too_long, sizeof too_long);
+    check(board.last_cookie == 0 && !rejected.arrived && !board.last_send_sent,
+          "a value longer than the slot is refused by the helper, and nothing goes on the wire");
+
+    const uint8_t short_value[1] = {0x81};
+    const Delivery &short_write = board.write(kScreen2WidthA, short_value, sizeof short_value);
+    check(short_write.arrived && short_write.answer.ok && state_u16(kScreen2WidthA) == 0x0081,
+          "a short value is padded with zeros and written at the field's own length");
+    /* Put the width back the way the page writes it. */
+    const Delivery &restored = board.write(kScreen2WidthA, width_bytes, sizeof width_bytes);
+    check(restored.arrived && restored.answer.ok && state_u16(kScreen2WidthA) == 1920,
+          "and a write of the field's own length is what the page really sends");
+
+    /* A frame that does not even say which field it is about: there is nothing
+       to answer, so the board says nothing at all — which is what the page's
+       fail-fast has to cope with. */
+    const uint8_t none[1] = {0};
+    check(sim_helper_ask(DH_MSG_CFG_GET, none, 0) < 0, "a GET with no id is dropped, not answered");
+    check(sim_helper_ask(DH_MSG_CFG_SET, none, 1) < 0, "a SET too short to hold an id is dropped too");
+
+    /* The Save the board will not carry out: a hotkey table that cannot be read
+       is not one to store. Nothing may reach the flash. */
+    const uint32_t flash_before = sim_helper_flash_checksum();
+    sim_helper_break_hotkeys(true);
+    const Delivery &refused = board.save();
+    check(refused.arrived && refused.answer.status == DH_CFG_ERR_REFUSED,
+          "a Save on a board whose hotkey table cannot be read is refused, with the reason");
+    check(sim_helper_flash_checksum() == flash_before,
+          "and a refused Save writes nothing to the flash");
+    sim_helper_break_hotkeys(false);
+    const Delivery &saved_again = board.save();
+    check(saved_again.arrived && saved_again.answer.ok,
+          "put the table back and the same Save goes through");
 
     /* The page's Save: the board writes its flash. */
     const Delivery &saved = board.save();

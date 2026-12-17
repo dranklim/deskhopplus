@@ -14,6 +14,7 @@
 #include "main.h"
 #include "config.h"
 #include "channel_lifecycle.h"
+#include "sim_hw.h"
 #include "sim_helper.h"
 
 /* The firmware's own function, renamed when channel_lifecycle.c is compiled. */
@@ -59,6 +60,30 @@ bool sim_helper_reply(uint8_t *type, uint8_t *body, size_t capacity, size_t *len
     memcpy(body, reply_body, reply_length);
     *length = reply_length;
     return true;
+}
+
+#include "dh_crc32.h"
+#include "config_store.h"
+
+static dh_hotkey_t saved_hotkeys[DH_HOTKEY_ACTION_COUNT];
+static bool hotkeys_broken;
+
+void sim_helper_break_hotkeys(bool broken) {
+    if (broken) {
+        if (!hotkeys_broken)
+            memcpy(saved_hotkeys, global_state.config.hotkeys, sizeof saved_hotkeys);
+        /* A binding with neither a modifier nor a key is not one to store, so
+           the board's own table check says no. */
+        global_state.config.hotkeys[0].modifier = 0;
+        global_state.config.hotkeys[0].key_count = 0;
+    } else if (hotkeys_broken) {
+        memcpy(global_state.config.hotkeys, saved_hotkeys, sizeof saved_hotkeys);
+    }
+    hotkeys_broken = broken;
+}
+
+uint32_t sim_helper_flash_checksum(void) {
+    return dh_crc32(sim_flash() + FLASH_LAYOUT_CONFIG_OFFSET, FLASH_LAYOUT_CONFIG_LEN);
 }
 
 bool sim_helper_state(uint8_t id, uint8_t *value, uint8_t *length) {
