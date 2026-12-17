@@ -47,8 +47,7 @@ ok "config page matches its templates"
 # 1b. The page the Windows helper carries inside its exe. Generated, so it can
 #     go stale the way any committed artifact does: the page moves, the include
 #     does not.
-if cmp -s <(sed -n 's/.*R"DHCPAGE(\(.*\))DHCPAGE";.*/\1/p' helpers/windows/src/config_page.inc) \
-          webconfig/config-helper-packed.htm; then
+if python3 tools/check-helper-page-inc.py; then
     ok "helper's embedded page matches the templates"
 else
     fail "helpers/windows/src/config_page.inc is stale.
