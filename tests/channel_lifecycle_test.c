@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "channel_lifecycle.h"
+#include "dh_config_frame.h"
 #include "dh_place.h"
 #include "dh_xfer.h"
 
@@ -29,6 +30,19 @@ void channel_lifecycle_position(void *context, const uint8_t *body, size_t len) 
 static int host_sleep_said = -1; /* -1: the hook was not called */
 void channel_lifecycle_host_sleep(void *context, bool asleep) {
     (void)context; host_sleep_said = asleep;
+}
+/* What the board's config handler was handed, and how often. */
+static int config_frame_seen;
+static uint8_t config_frame_type;
+static uint8_t config_frame_body[16];
+static size_t config_frame_len;
+void channel_lifecycle_config_frame(void *context, uint8_t type, const uint8_t *body, size_t len) {
+    (void)context;
+    config_frame_seen++;
+    config_frame_type = type;
+    config_frame_len = len;
+    if (len <= sizeof config_frame_body)
+        memcpy(config_frame_body, body, len);
 }
 void channel_lifecycle_update_config(void *context, uint32_t now) {
     (void)context; observed_now = now;
@@ -807,15 +821,56 @@ static void test_each_session_is_told_the_peer_status(void) {
     CHECK(strcmp(peer_helper_after_step(203), "1") == 0);
 }
 
-static void helper_says(uint64_t counter, const uint8_t *body, size_t len, bool tamper) {
+static void helper_says_type(uint8_t type, uint64_t counter, const uint8_t *body, size_t len,
+                             bool tamper) {
     uint8_t bytes[DH_SESSION_REPLY_MAX], h2b[DH_SESSION_KEY_SIZE], b2h[DH_SESSION_KEY_SIZE];
     size_t out = 0;
     dh_auth_derive_session_keys(secret, helper_nonce, board_nonce, h2b, b2h);
-    CHECK(dh_auth_frame(DH_MSG_HOST_SLEEP, 0, h2b, counter, body, len, bytes, sizeof bytes,
+    CHECK(dh_auth_frame(type, 0, h2b, counter, body, len, bytes, sizeof bytes,
                         &out) == DH_FRAME_OK);
     if (tamper) bytes[out - 1] ^= 1;
     receive_bytes(bytes, out);
     channel_lifecycle_step(&c, 300, NULL);
+}
+
+static void helper_says(uint64_t counter, const uint8_t *body, size_t len, bool tamper) {
+    helper_says_type(DH_MSG_HOST_SLEEP, counter, body, len, tamper);
+}
+
+/* A config field is asked and answered between one helper and its own board:
+   the frame has to carry the session's tag to reach the handler, and a reply
+   type sent back by a helper is dropped rather than answered or relayed. */
+static void test_config_frames_reach_the_board_only_over_the_session(void) {
+    init();
+    config_frame_seen = 0;
+    helper_says_type(DH_MSG_CFG_GET, 0, (const uint8_t[]){207}, 1, false);
+    CHECK(config_frame_seen == 1 && config_frame_type == DH_MSG_CFG_GET);
+    CHECK(config_frame_len == 1 && config_frame_body[0] == 207);
+
+    const uint8_t set_body[DH_CFG_SET_BODY_SIZE] = {17, 5, 0, 0, 0, 0, 0, 0, 0};
+    config_frame_seen = 0;
+    helper_says_type(DH_MSG_CFG_SET, 1, set_body, sizeof set_body, false);
+    CHECK(config_frame_seen == 1 && config_frame_type == DH_MSG_CFG_SET);
+    CHECK(config_frame_len == DH_CFG_SET_BODY_SIZE);
+    CHECK(config_frame_body[0] == 17 && config_frame_body[1] == 5);
+
+    config_frame_seen = 0;
+    helper_says_type(DH_MSG_CFG_SAVE, 2, NULL, 0, false);
+    CHECK(config_frame_seen == 1 && config_frame_type == DH_MSG_CFG_SAVE);
+    CHECK(config_frame_len == 0);
+
+    /* No tag, or the wrong one: nothing reaches the handler. */
+    config_frame_seen = 0;
+    helper_says_type(DH_MSG_CFG_SET, 3, set_body, sizeof set_body, true);
+    CHECK(config_frame_seen == 0);
+
+    /* A helper sending a board's own reply type is not asking anything. */
+    const uint8_t value_body[DH_CFG_VALUE_BODY_SIZE] = {17, DH_CFG_OK, 5, 0, 0, 0, 0, 0, 0, 0};
+    config_frame_seen = 0;
+    helper_says_type(DH_MSG_CFG_VALUE, 4, value_body, sizeof value_body, false);
+    helper_says_type(DH_MSG_CFG_SET_ACK, 5, (const uint8_t[]){17, 0}, 2, false);
+    helper_says_type(DH_MSG_CFG_SAVE_ACK, 6, (const uint8_t[]){0}, 1, false);
+    CHECK(config_frame_seen == 0);
 }
 
 /* The helper's word on its computer's sleep reaches Sleep sync (#293), and
@@ -871,6 +926,7 @@ int main(void) {
     test_peer_helper_status_follows_the_peer_heartbeat();
     test_each_session_is_told_the_peer_status();
     test_the_helpers_host_sleep_reaches_sleep_sync();
+    test_config_frames_reach_the_board_only_over_the_session();
     puts("channel lifecycle tests passed");
     return 0;
 }

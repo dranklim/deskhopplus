@@ -12,6 +12,7 @@
 #include <pico/rand.h>
 
 #include "channel_lifecycle.h"
+#include "dh_config_frame.h"
 #include "dh_inq.h"
 #include "dh_outq.h"
 #include "dh_pair.h"
@@ -343,6 +344,104 @@ void channel_lifecycle_host_sleep(void *context, bool asleep) {
     device_t *state = context;
     dh_sleep_sync_helper_says(&state->sleep_sync, asleep);
     sleep_sync_trace(state, DH_SLEEP_SYNC_TRACE_HELPER_SAYS, asleep, time_us_64());
+}
+
+/* What a field map entry is, as the config rules want it: the id, whether it
+   may be written, how long it is in `global_state`, and where. */
+static void config_field_of(const field_map_t *map, dh_cfg_field *field) {
+    field->id = (uint8_t)map->idx;
+    field->readonly = map->readonly != 0;
+    field->len = (uint8_t)map->len;
+    field->offset = map->offset;
+}
+
+/* Both boards keep the whole pair's config: every set the config page makes it
+   sends to both, so a setting written over the session has to reach the peer
+   board too, or the two copies of the same number drift apart and the crossing
+   maths runs on one of them per board. */
+static void config_mirror_set(uint8_t id, const uint8_t value[DH_CFG_VALUE_SLOT], uint8_t len) {
+    /* An inter-board packet holds eight bytes and the id takes one: no field in
+       the map is longer than seven (api_field_map's longest is a keymap chunk),
+       and one that somehow were would be beyond what this link can carry. */
+    if (len > PACKET_DATA_LENGTH - 1)
+        return;
+    uint8_t payload[PACKET_DATA_LENGTH];
+    payload[0] = id;
+    memcpy(payload + 1, value, len);
+    (void)queue_packet(payload, SET_VAL_MSG, (uint8_t)(1u + len));
+}
+
+static void config_reply(uint8_t type, const uint8_t *body, size_t len) {
+    (void)channel_lifecycle_emit_config(&channel.lifecycle, type, body, len, channel_now_ms());
+}
+
+/*
+ * One config field, asked or written over the helper session.
+ *
+ * This is the same two verbs the config page has always used, arriving on the
+ * authenticated session instead of the vendor HID slot that only answers in
+ * config mode — so the chord, the reboot, the mounted drive and the browser
+ * stop being part of changing a setting. The field map is the page's own, so a
+ * page served by the helper addresses fields by the ids it already renders.
+ *
+ * Runs on channel_task, inside the drain of the report the frame arrived in.
+ * channel_lifecycle_emit_config queues and returns; save_config writes flash the
+ * way the config page's own Save does, in the main loop, which is what this is.
+ */
+void channel_lifecycle_config_frame(void *context, uint8_t type, const uint8_t *body, size_t len) {
+    device_t *state = context;
+    (void)state;
+    uint8_t reply[DH_CFG_VALUE_BODY_SIZE];
+
+    if (type == DH_MSG_CFG_GET) {
+        uint8_t id = 0;
+        if (!dh_cfg_get_decode(body, len, &id))
+            return; /* malformed: there is no id to answer about */
+        const field_map_t *map = get_field_map_entry(id);
+        dh_cfg_field field;
+        if (map != NULL)
+            config_field_of(map, &field);
+        uint8_t value[DH_CFG_VALUE_SLOT];
+        const dh_cfg_status status = dh_cfg_read(id, map != NULL ? &field : NULL,
+                                                 (const uint8_t *)&global_state, value);
+        if (dh_cfg_value_encode(id, status, value, reply, sizeof reply))
+            config_reply(DH_MSG_CFG_VALUE, reply, sizeof reply);
+        return;
+    }
+
+    if (type == DH_MSG_CFG_SET) {
+        dh_cfg_item item;
+        if (!dh_cfg_set_decode(body, len, &item))
+            return;
+        const field_map_t *map = get_field_map_entry(item.id);
+        dh_cfg_field field;
+        if (map != NULL)
+            config_field_of(map, &field);
+        const dh_cfg_status status = dh_cfg_write(&item, map != NULL ? &field : NULL,
+                                                  (uint8_t *)&global_state);
+        if (status == DH_CFG_OK)
+            config_mirror_set(item.id, item.value, map->len);
+        if (dh_cfg_ack_encode(item.id, status, reply, sizeof reply))
+            config_reply(DH_MSG_CFG_SET_ACK, reply, 2);
+        return;
+    }
+
+    if (type == DH_MSG_CFG_SAVE) {
+        /* The config page's Save refuses the same table: a hotkey table that
+           cannot be read is not one to store. */
+        dh_cfg_status status = DH_CFG_ERR_REFUSED;
+        if (dh_hotkey_table_is_valid(state->config.hotkeys, DH_HOTKEY_ACTION_COUNT)) {
+            prepare_hotkeys(state->config.hotkeys);
+            save_config(state);
+            /* The peer board stores its own copy of the same settings. */
+            const uint8_t none = 0;
+            (void)queue_packet(&none, SAVE_CONFIG_MSG, 0);
+            status = DH_CFG_OK;
+        }
+        if (dh_cfg_save_ack_encode(status, reply, sizeof reply))
+            config_reply(DH_MSG_CFG_SAVE_ACK, reply, 1);
+        return;
+    }
 }
 
 /* An authenticated position response, applied to this board's cursor state. */

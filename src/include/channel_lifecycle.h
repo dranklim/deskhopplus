@@ -179,11 +179,24 @@ void channel_lifecycle_step(channel_lifecycle *c, uint32_t now, void *context);
 void channel_lifecycle_position(void *context, const uint8_t *body, size_t len);
 /* The helper said its computer went to sleep or woke (#293). */
 void channel_lifecycle_host_sleep(void *context, bool asleep);
+/*
+ * The helper asked for one config field, sent one, or asked for the config to
+ * be written to flash. `type` is which, already authenticated and decoded only
+ * as far as the header: the body is the frame's own bytes.
+ */
+void channel_lifecycle_config_frame(void *context, uint8_t type, const uint8_t *body, size_t len);
 void channel_lifecycle_update_config(void *context, uint32_t now);
 bool channel_lifecycle_send_relay(const dh_relay_packet *packet);
 
 bool channel_lifecycle_emit_placement(channel_lifecycle *c, uint8_t type,
                                       const uint8_t *body, size_t len, uint32_t now);
+/*
+ * A frame to this board's helper whose body is longer than a placement: a
+ * config value is ten bytes. Same session, same queue — only the buffer is
+ * sized for the larger of the two.
+ */
+bool channel_lifecycle_emit_config(channel_lifecycle *c, uint8_t type, const uint8_t *body,
+                                   size_t len, uint32_t now);
 /* How long an owed placement may wait for the priority lane: the board's
    crossing timeout (30 ms), after which it has walked the cursor instead. */
 #define CHANNEL_PLACE_STALE_MS 30

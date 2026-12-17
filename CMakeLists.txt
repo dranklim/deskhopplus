@@ -104,6 +104,7 @@ set(COMMON_SOURCES
   ${SRC_DIR}/core/dh_seam_map.c
   ${SRC_DIR}/core/dh_windows_pointer.c
   ${SRC_DIR}/core/dh_screen_geometry.c
+  ${SRC_DIR}/core/dh_config_frame.c
   ${SRC_DIR}/core/dh_place.c
   ${SRC_DIR}/core/dh_session.c
   ${SRC_DIR}/core/dh_relay.c

@@ -49,6 +49,14 @@ pair_refused_no_window       | 0a 00 09 00 0d f0 fe ca ef be ad de 00
 pair_refused_registered      | 0a 00 09 00 0d f0 fe ca ef be ad de 01
 hello_refused_version        | 0b 00 0b 00 0d f0 fe ca ef be ad de 07 00 02
 hello_refused_unpaired       | 0b 00 0b 00 0d f0 fe ca ef be ad de 07 00 03
+cfg_get_field207             | 12 00 19 00 0d 00 00 00 00 00 00 00 f1 b5 c3 04 82 22 e0 7a e3 25 c9 87 8a 8b ac 6b cf
+cfg_value_ok                 | 13 00 22 00 0d 00 00 00 00 00 00 00 aa d9 be 06 46 a9 b1 e0 37 3f 87 0d d9 85 af b3 cf 00 05 00 00 00 00 00 00 00
+cfg_value_unknown_field      | 13 00 22 00 0e 00 00 00 00 00 00 00 99 96 0e cb 42 68 f0 39 73 aa 39 4c 53 3e 72 48 fa 01 00 00 00 00 00 00 00 00
+cfg_set_field17              | 14 00 21 00 0e 00 00 00 00 00 00 00 ad fa ca ce 98 9b 92 f3 54 8f a9 5d 92 97 e3 ab 11 05 00 00 00 00 00 00 00
+cfg_set_ack_ok               | 15 00 1a 00 0f 00 00 00 00 00 00 00 5d 80 e0 99 6d 4c fd ae bb e1 15 14 c6 5a 2b 5e 11 00
+cfg_set_ack_readonly         | 15 00 1a 00 10 00 00 00 00 00 00 00 b3 68 26 a9 01 03 7a 3b c6 9f ae 73 e4 48 60 4d 00 02
+cfg_save                     | 16 00 18 00 0f 00 00 00 00 00 00 00 4d d9 e5 d3 2d dd dc 40 07 19 41 2c 90 50 11 a7
+cfg_save_ack_ok              | 17 00 19 00 11 00 00 00 00 00 00 00 ff 31 d5 82 4b e4 0f 41 b6 09 40 93 7e 25 04 08 00
 place_chain2_mid             | 20 00 1c 00 06 00 00 00 00 00 00 00 30 30 c0 bd 86 87 9b 0a 1c a6 f7 79 aa 7d 7f 00 02 01 00 80
 pos_query                    | 21 00 18 00 07 00 00 00 00 00 00 00 fc 04 f0 b6 2b b8 85 c7 6e b6 3f da 47 54 8c cf
 arrival                      | 23 00 18 00 0b 00 00 00 00 00 00 00 e1 44 f7 2b 09 9c b9 bb 64 bd ca 9e 40 b8 9c 02
