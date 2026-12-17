@@ -12,7 +12,7 @@ const vm = require('node:vm');
 const html = fs.readFileSync(process.argv[2], 'utf8');
 const keyboard = html.match(/<section data-section="keyboard"[\s\S]*?<\/section>/)?.[0];
 assert.ok(keyboard, 'the Keyboard & Mouse section is rendered');
-assert.match(keyboard, /<h3 class="sub">Status LED<\/h3>/, 'the Status LED group is in Keyboard & Mouse');
+assert.match(keyboard, /<h3 class="sub"[^>]*>Status LED<\/h3>/, 'the Status LED group is in Keyboard & Mouse');
 assert.match(keyboard, /When idle: any key or mouse move turns it back on\. Config mode always blinks\./);
 
 // A select as the browser keeps it: a value the options lack reads as ''.
@@ -20,8 +20,8 @@ function select(key) {
   const markup = keyboard.match(new RegExp(`<select[^>]*data-key="${key}"[^>]*>([\\s\\S]*?)</select>`));
   assert.ok(markup, `field ${key} is a select in Keyboard & Mouse`);
   assert.equal(markup[0].includes('valueChangedHandler'), false, `field ${key} waits for Save`);
-  const label = keyboard.match(new RegExp(`<label for="f${key}">([^<]*)</label>`))?.[1];
-  const options = [...markup[1].matchAll(/<option[^>]*value="?([^">]*)"?>([^<]*)<\/option>/g)]
+  const label = keyboard.match(new RegExp(`<label for="f${key}"[^>]*>([^<]*)</label>`))?.[1];
+  const options = [...markup[1].matchAll(/<option[^>]*value="?([^">]*)"?[^>]*>([^<]*)<\/option>/g)]
     .map(([, value, text]) => ({value, text}));
   const attrs = new Map([['data-key', String(key)], ['data-type', key === 101 ? 'uint8' : 'uint16']]);
   let value = '';

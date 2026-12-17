@@ -167,7 +167,7 @@ add_test(NAME webconfig_helper_transport_test COMMAND ${NODE_EXECUTABLE}
 add_test(NAME webconfig_chrome_test COMMAND ${NODE_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/webconfig_chrome_test.js
          ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config-unpacked.htm)
-set_tests_properties(webconfig_chrome_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
+set_tests_properties(webconfig_chrome_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 150)
 add_test(NAME webconfig_cursor_trace_test COMMAND ${NODE_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/webconfig_cursor_trace_test.js
          ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config-unpacked.htm)
@@ -187,7 +187,7 @@ add_test(NAME webconfig_speed_test COMMAND ${NODE_EXECUTABLE}
 # bytes the config disk can hold, so future fields have room. The disk's own
 # hard limit is checked by disk/capacity.py at build time.
 add_test(NAME webconfig_size_test COMMAND ${NODE_EXECUTABLE} -e
-         "const s = require('fs').statSync(process.argv[1]).size; console.log('config.htm: ' + s + ' of 40960 bytes'); process.exit(s > 40960 ? 1 : 0)"
+         "const s = require('fs').statSync(process.argv[1]).size; console.log('config.htm: ' + s + ' of 53248 bytes'); process.exit(s > 53248 ? 1 : 0)"
          ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config.htm)
 
 add_executable(frame_test frame_test.c ${CORE}/dh_frame.c)

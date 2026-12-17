@@ -14,9 +14,12 @@ console.log('webconfig_chrome_test: using '+chrome);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhopplus-layout-'));
 const file = path.join(dir, 'layout.htm');
 let html = fs.readFileSync(process.argv[2], 'utf8');
-html = html.replace('<head>', `<head><script>window.addEventListener('error', () => document.documentElement.dataset.error = 'true');</script>`);
+html = html.replace('<head>', `<head><script>window.addEventListener('error', error => document.documentElement.dataset.error = (error.error && error.error.stack) || error.message || 'true');</script>`);
 html = html.replace('</body>', `<script>
 (async () => {
+  // The zh-cn fork opens in Chinese; these checks read the page's English
+  // words, so they ask for English back first (I18N keeps the originals).
+  if (typeof I18N !== 'undefined' && I18N.setLang) I18N.setLang('en');
   const fields = {11:2,41:2,42:16,43:28,14:0,15:32767,44:0,45:32767,16:2,46:3,17:5,47:4,98:1,99:2,
     140:2,141:0,142:65535,143:1,144:0,145:65535,
     152:1,153:0,154:65535,155:2,156:0,157:65535};
@@ -195,7 +198,7 @@ html = html.replace('</body>', `<script>
   const feedbackFrom = [feedbackRect.left+feedbackRect.width/2, feedbackRect.top+feedbackRect.height/2];
   pointer('pointerdown', feedbackBox, feedbackFrom, {pointerId:20});
   pointer('pointermove', window, [feedbackFrom[0], feedbackFrom[1]-100*feedbackScale], {pointerId:20});
-  if (document.getElementById('layout-status').textContent !== 'Not moved: drop Main on monitor 2 to flip it, or drag the label to move the whole computer.')
+  if (document.getElementById('layout-status').textContent !== 'Not moved: drop Main on the last monitor to flip it, or drag the label to move the whole computer.')
     throw Error('Invalid Main drop had no useful live feedback');
   pointer('pointercancel', window, feedbackFrom, {pointerId:20});
   pointer('pointerdown', feedbackBox, feedbackFrom, {pointerId:21});
@@ -511,12 +514,15 @@ html = html.replace('</body>', `<script>
     throw Error('Disconnect did not reset the page');
   document.body.dataset.viewport = innerWidth;
   document.body.dataset.layoutTest = 'passed';
-})().catch(error => {document.documentElement.dataset.error = String(error);});
+})().catch(error => {document.documentElement.dataset.error = String(error) + ' @ ' + (error.stack || '');});
 </script></body>`);
 fs.writeFileSync(file, html);
 // All widths share one deadline inside ctest's TIMEOUT 40, so a stall reports
 // its width and stage before ctest kills the run.
-const deadline = Date.now()+35000;
+// All widths share one deadline inside ctest's TIMEOUT, so a stall reports its
+// width and stage before ctest kills the run. Six launches at about 8 s each do
+// not fit in 35 s; the deadline and the ctest timeout are a pair.
+const deadline = Date.now()+110000;
 // A killed Node leaves a pipe-mode Chrome running, so a stop takes it too.
 let running;
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {running?.kill('SIGKILL'); process.exit(1);});

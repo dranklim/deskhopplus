@@ -26,7 +26,7 @@ for (const key of [21, 22, 51, 52, 14]) {
     assert.equal(attrs.has('data-scale'), false, 'non-timer has no unit conversion');
     continue;
   }
-  assert.match(html, new RegExp(`<label for="f${key}">(?:Idle|Max) Time \\(seconds\\)</label>`));
+  assert.match(html, new RegExp(`<label for="f${key}"[^>]*>(?:Idle|Max) Time \\(seconds\\)</label>`));
   assert.equal(attrs.get('data-scale'), '1000000');
   assert.equal(attrs.get('type'), 'number');
   assert.equal(attrs.get('min'), '0');
@@ -34,7 +34,7 @@ for (const key of [21, 22, 51, 52, 14]) {
   assert.equal(attrs.get('step'), '0.000001');
   assert.equal(markup.includes('onchange='), false, 'timer edit waits for Save');
   assert.match(html, new RegExp(`<small class="timer-error"[^>]*id="timer-error-${key}"`));
-  const hint = html.match(new RegExp(`<span class="timer-hint" id="timer-range-${key}">([^<]+)</span>`))?.[1];
+  const hint = html.match(new RegExp(`<span class="timer-hint" id="timer-range-${key}">(?:<span[^>]*>)?([^<]+)`))?.[1];
   assert.equal(hint, [22, 52].includes(key)
     ? '0 = no time limit'
     : '0 to under 4,295 seconds');
