@@ -131,6 +131,7 @@ struct Board {
 int failures;
 
 void check(bool ok, const char *what) {
+    sim_helper_note_check();
     if (!ok) {
         failures++;
         std::fprintf(stderr, "FAIL: %s\n", what);

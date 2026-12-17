@@ -41,6 +41,10 @@ void sim_helper_break_hotkeys(bool broken);
    that was refused wrote anything. */
 uint32_t sim_helper_flash_checksum(void);
 
+/* How many checks the C++ half ran. */
+void sim_helper_note_check(void);
+int sim_helper_check_count(void);
+
 /* What the helper's ConfigService makes of it, in helper_config_sim.cpp. */
 int helper_config_sim_checks(void);
 

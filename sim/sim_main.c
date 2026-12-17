@@ -22,8 +22,10 @@
 
 static device_t *state = &global_state;
 static int failures;
+static int checks;
 
 static void check(bool ok, const char *what) {
+    checks++;
     if (!ok) {
         failures++;
         fprintf(stderr, "FAIL: %s\n", what);
@@ -659,6 +661,7 @@ int main(void) {
         fprintf(stderr, "sim: %d check(s) failed\n", failures);
         return 1;
     }
+    printf("sim: %d checks passed\n", checks + sim_helper_check_count());
     printf("sim: the firmware booted, kept its settings, carried the version 15, 16 and 17 "
            "configurations over, sent a mouse report, crossed screens at the height the page "
            "stored, and crossed to the other computer in pixels, crossed a second seam by "

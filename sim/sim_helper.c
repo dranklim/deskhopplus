@@ -39,6 +39,13 @@ bool channel_lifecycle_emit_config(channel_lifecycle *c, uint8_t type, const uin
     return true;
 }
 
+/* How many checks the C++ half ran, so the harness can say what it covered. */
+static int checks_run;
+
+void sim_helper_note_check(void) { checks_run++; }
+
+int sim_helper_check_count(void) { return checks_run; }
+
 void sim_helper_capture(bool on) {
     capturing = on;
     if (!on)
