@@ -91,6 +91,29 @@ static void migrate_output_from_v16(output_t *to, const output_v16_t *from) {
     memcpy(to->monitor_size, from->monitor_size, sizeof to->monitor_size);
 }
 
+/*
+ * Before v1.4 there was one seam an output, so every seam range answered to
+ * that output's border direction. The byte the direction now lives in was
+ * `_reserved`, which every stored configuration holds as zero — zero matches
+ * no crossing direction, so the ranges would go dead unless the migration
+ * hands them the one direction there was.
+ */
+static void hand_seam_ranges_the_one_direction(output_t *output) {
+    for (unsigned int i = 0; i < DH_SEAM_RANGE_CAPACITY; i++) {
+        dh_seam_range_t *range = &output->seam_ranges[i];
+        const bool configured = range->screen_index != 0 && range->start < range->end;
+        range->direction = configured ? output->border_direction : 0;
+    }
+}
+
+static void migrate_output_from_v17(output_t *to, const output_v17_t *from) {
+    CARRY_OUTPUT_COMMON(to, from);
+    memcpy(to->monitor_size, from->monitor_size, sizeof to->monitor_size);
+    memcpy(to->monitor_offset, from->monitor_offset, sizeof to->monitor_offset);
+    /* One seam then, and it named no screens: zero keeps the rule it had. */
+    hand_seam_ranges_the_one_direction(to);
+}
+
 /* Does this stored configuration still add up? Read through the layout it was
    written with, over the bytes that layout checksummed. */
 static bool legacy_checksum_holds(const void *stored, size_t checked, uint32_t checksum) {
@@ -119,8 +142,10 @@ bool config_migrate_from(const void *stored, size_t length, config_t *out) {
             if (!legacy_checksum_holds(&old, offsetof(config_v15_t, checksum), old.checksum))
                 return false;
             CARRY_CONFIG_COMMON(out, &old);
-            for (unsigned int i = 0; i < NUM_SCREENS; i++)
+            for (unsigned int i = 0; i < NUM_SCREENS; i++) {
                 migrate_output_from_v15(&out->output[i], &old.output[i]);
+                hand_seam_ranges_the_one_direction(&out->output[i]);
+            }
             break;
         }
         case CONFIG_VERSION_V16: {
@@ -131,8 +156,23 @@ bool config_migrate_from(const void *stored, size_t length, config_t *out) {
             if (!legacy_checksum_holds(&old, offsetof(config_v16_t, checksum), old.checksum))
                 return false;
             CARRY_CONFIG_COMMON(out, &old);
-            for (unsigned int i = 0; i < NUM_SCREENS; i++)
+            for (unsigned int i = 0; i < NUM_SCREENS; i++) {
                 migrate_output_from_v16(&out->output[i], &old.output[i]);
+                hand_seam_ranges_the_one_direction(&out->output[i]);
+            }
+            break;
+        }
+        case CONFIG_VERSION_V17: {
+            if (length < sizeof(config_v17_t))
+                return false;
+            config_v17_t old;
+            memcpy(&old, stored, sizeof old);
+            if (!legacy_checksum_holds(&old, offsetof(config_v17_t, checksum), old.checksum))
+                return false;
+            CARRY_CONFIG_COMMON(out, &old);
+            out->seam_pixel_aligned = old.seam_pixel_aligned;
+            for (unsigned int i = 0; i < NUM_SCREENS; i++)
+                migrate_output_from_v17(&out->output[i], &old.output[i]);
             break;
         }
         default:

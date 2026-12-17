@@ -16,6 +16,19 @@
   min="{{ minimum }}" max="{{ maximum }}" onchange="valueChangedHandler(this)" />
 {% endmacro %}
 
+{# Which crossing direction a seam range answers to — a seam is picked by the
+   direction the cursor crosses in, and a computer can have two. #}
+{% macro seam_direction(key) %}
+<select class="api seam-input" data-type="uint8" data-key="{{ key }}"
+  onchange="valueChangedHandler(this)">
+  <option value="0" data-i18n-opt="o:None">None</option>
+  <option value="1" data-i18n-opt="o:Left">Left</option>
+  <option value="2" data-i18n-opt="o:Right">Right</option>
+  <option value="4" data-i18n-opt="o:Top">Top</option>
+  <option value="5" data-i18n-opt="o:Bottom">Bottom</option>
+</select>
+{% endmacro %}
+
 {# A read-only reading: the value is text on the right of the row. #}
 {% macro reading(item, attr, hex=False) %}
 <div class="row">
@@ -75,6 +88,7 @@
     <div class="row seam-range">
       <span><span data-i18n="form:segment">Segment </span>{{ item.segment }}</span>
       <span class="seam-inputs">
+        <label><span data-i18n="form:dir">Dir </span>{{ seam_direction(item.dir_key) }}</label>
         <label><span data-i18n="form:screen">Screen </span>{{ seam_input(item.screen_key, 'uint8', 0, 7) }}</label>
         <label><span data-i18n="form:start">Start </span>{{ seam_input(item.start_key, 'uint16', 0, 65535) }}</label>
         <label><span data-i18n="form:end">End </span>{{ seam_input(item.end_key, 'uint16', 0, 65535) }}</label>

@@ -35,14 +35,31 @@ dh_direction_t dh_opposite_direction(dh_direction_t direction) {
     return DH_DIRECTION_NONE;
 }
 
+/* Is this seam where the cursor is now? A seam that names its screen is only
+   ever that screen; one that names none keeps the rule a single seam had —
+   screen 1, or any screen when the seam runs across the chain instead of
+   along it. */
+static bool seam_is_at_screen(const dh_mouse_layout_t *layout, dh_direction_t seam,
+                              uint8_t seam_screen, uint32_t screen_index) {
+    if (seam == DH_DIRECTION_NONE)
+        return false;
+    if (seam_screen != 0)
+        return screen_index == seam_screen;
+    return screen_index == 1 || directions_are_perpendicular(layout->chain_direction, seam);
+}
+
 dh_mouse_transition_t dh_mouse_transition_for(
     const dh_mouse_layout_t *layout,
     uint32_t screen_index,
     uint32_t screen_count,
     dh_direction_t movement) {
     if (movement == layout->border_direction &&
-        (screen_index == 1 ||
-         directions_are_perpendicular(layout->chain_direction, layout->border_direction)))
+        seam_is_at_screen(layout, layout->border_direction, layout->border_screen, screen_index))
+        return DH_MOUSE_TRANSITION_OUTPUT;
+
+    if (movement == layout->border_direction_2 &&
+        seam_is_at_screen(layout, layout->border_direction_2, layout->border_screen_2,
+                          screen_index))
         return DH_MOUSE_TRANSITION_OUTPUT;
 
     if (movement == layout->chain_direction && screen_index < screen_count)

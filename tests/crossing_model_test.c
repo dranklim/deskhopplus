@@ -383,9 +383,11 @@ static bool build(const layout_t *l) {
             if (segment == (int)DH_SEAM_RANGE_CAPACITY)
                 return false;
             board.config.output[0].seam_ranges[segment] = (dh_seam_range_t){
-                .screen_index = (uint8_t)k, .start = 0, .end = DH_SEAM_POSITION_MAX};
+                .screen_index = (uint8_t)k, .direction = (uint8_t)border[0],
+                .start = 0, .end = DH_SEAM_POSITION_MAX};
             board.config.output[1].seam_ranges[segment] = (dh_seam_range_t){
-                .screen_index = (uint8_t)j, .start = 0, .end = DH_SEAM_POSITION_MAX};
+                .screen_index = (uint8_t)j, .direction = (uint8_t)border[1],
+                .start = 0, .end = DH_SEAM_POSITION_MAX};
             segment++;
         }
         if (segment == 0)

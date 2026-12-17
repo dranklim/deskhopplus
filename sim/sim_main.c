@@ -392,6 +392,130 @@ static void test_seam_pixel_alignment(void) {
     check(pointer_y == 8192, "with the switch off: the same fraction of the screen, as before");
 }
 
+/* ================================================== *
+ * 6. Two seams: side by side *and* stacked
+ * ================================================== *
+ *
+ *   A副屏 | A主屏 | B副屏
+ *           A主屏
+ *           B主屏
+ *
+ * A meets B on its right (into B's screen 1) and below it (into B's screen
+ * 2); B meets A on its left (screen 1) and above it (screen 2). Sliding the
+ * cursor down off A's *second* screen must not cross anything: that edge has
+ * no seam, which is what naming the screen on each seam is for.
+ */
+
+static uint8_t push_state(int output, int screen, int x, int y) {
+    state->active_output = (uint8_t)output;
+    state->config.output[output].screen_index = (uint8_t)screen;
+    state->relative_mouse = false;
+    state->pointer_x = (int16_t)x;
+    state->pointer_y = (int16_t)y;
+    state->tud_connected = true;
+    sim_usb_set_mounted(true);
+    sim_usb_set_ready(true);
+    return 0;
+}
+
+/* Slide in one direction until the firmware asks to switch, and take it. */
+static enum screen_pos_e slide(int move_x, int move_y) {
+    for (int i = 0; i < 50; i++) {
+        mouse_values_t values = {.move_x = move_x, .move_y = move_y};
+        const enum screen_pos_e direction = update_mouse_position(state, &values);
+        if (direction != NONE) {
+            do_screen_switch(state, direction);
+            return direction;
+        }
+    }
+    return NONE;
+}
+
+static void test_two_seams_cross_by_direction_and_screen(void) {
+    sim_flash_init();
+    memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
+    boot();
+
+    hid_keyboard_report_t chord = {0};
+    config_enable_hotkey_handler(state, &chord);
+    boot();
+    check(state->config_mode_active, "config mode, to lay out the two seams");
+
+    uint8_t macos = MACOS;
+    uint8_t right = 2, bottom = 5, left = 1, top = 4;
+    uint8_t one = 1, two = 2;
+    /* A: screen 1 is the main screen, screen 2 is the one to its left. */
+    page_write(11, &two, sizeof two);   /* screen count */
+    page_write(16, &macos, sizeof macos);
+    page_write(98, &left, sizeof left); /* chain: index increases to the left */
+    page_write(17, &right, sizeof right);
+    page_write(207, &one, sizeof one);   /* right seam is on screen 1 */
+    page_write(208, &one, sizeof one);   /* and lands on the other computer's screen 1 */
+    page_write(209, &bottom, sizeof bottom);
+    page_write(210, &one, sizeof one);   /* bottom seam is on screen 1 too */
+    page_write(211, &two, sizeof two);   /* and lands on its screen 2 */
+    page_write(165, &(uint16_t){1920}, sizeof(uint16_t));
+    page_write(166, &(uint16_t){1080}, sizeof(uint16_t));
+    /* B: screen 1 on top, screen 2 below it. */
+    page_write(41, &two, sizeof two);
+    page_write(46, &macos, sizeof macos);
+    page_write(99, &bottom, sizeof bottom); /* chain: index increases downwards */
+    page_write(47, &left, sizeof left);
+    page_write(212, &one, sizeof one);
+    page_write(213, &one, sizeof one);
+    page_write(214, &top, sizeof top);
+    page_write(215, &two, sizeof two);
+    page_write(216, &one, sizeof one);
+    page_write(168, &(uint16_t){1920}, sizeof(uint16_t));
+    page_write(169, &(uint16_t){1440}, sizeof(uint16_t));
+    page_write(182, &(uint16_t){2560}, sizeof(uint16_t));
+    page_write(183, &(uint16_t){1440}, sizeof(uint16_t));
+
+    save_config(state);
+    boot();
+    check(state->config.output[0].border_direction_2 == 5 &&
+              state->config.output[1].border_direction_2 == 4,
+          "both seams are still there after a reboot");
+
+    /* Right off the main screen: onto the other computer's screen 1. */
+    push_state(0, 1, 32700, 20000);
+    check(slide(200, 0) == RIGHT, "sliding right off the main screen crosses");
+    check(state->active_output == 1, "and the cursor is on the other computer");
+    check(state->config.output[1].screen_index == 1,
+          "the right seam lands on the screen it named");
+
+    /* Down off the same screen: onto its screen 2. */
+    push_state(0, 1, 20000, 32700);
+    check(slide(0, 200) == BOTTOM, "sliding down off the main screen crosses");
+    check(state->active_output == 1, "and the cursor is on the other computer");
+    check(state->config.output[1].screen_index == 2,
+          "the bottom seam lands on the screen it named");
+
+    /* Down off the *second* screen: nothing below it, so no crossing. */
+    push_state(0, 2, 20000, 32700);
+    check(slide(0, 200) == NONE, "there is no seam below the second screen");
+    check(state->active_output == 0, "so the cursor stays on this computer");
+
+    /* Back the other way: left off B's screen 1, up off B's screen 2. */
+    push_state(1, 1, 60, 20000);
+    check(slide(-200, 0) == LEFT, "sliding left off its screen 1 crosses back");
+    check(state->active_output == 0 && state->config.output[0].screen_index == 1,
+          "and lands on our screen 1");
+
+    push_state(1, 2, 20000, 60);
+    check(slide(0, -200) == TOP, "sliding up off its screen 2 crosses back");
+    check(state->active_output == 0 && state->config.output[0].screen_index == 1,
+          "and lands on our screen 1 again");
+
+    /* The sideways chain still works: left off screen 1 is the second screen,
+       not a crossing. */
+    push_state(0, 1, 60, 20000);
+    (void)slide(-200, 0);
+    check(state->active_output == 0, "there is no seam to the left of the main screen");
+    check(state->config.output[0].screen_index == 2,
+          "so that edge is the chain's, and the cursor walks onto the second screen");
+}
+
 int main(void) {
     sim_flash_init();
 
@@ -400,6 +524,7 @@ int main(void) {
     test_mouse_report_reaches_the_host();
     test_crossing_uses_the_stored_screens();
     test_seam_pixel_alignment();
+    test_two_seams_cross_by_direction_and_screen();
 
     if (failures) {
         fprintf(stderr, "sim: %d check(s) failed\n", failures);
@@ -407,6 +532,7 @@ int main(void) {
     }
     printf("sim: the firmware booted, kept its settings, carried an old configuration over, "
            "sent a mouse report, crossed screens at the height the page stored, and crossed "
-           "to the other computer in pixels\n");
+           "to the other computer in pixels, and crossed a second seam by direction and "
+           "screen\n");
     return 0;
 }

@@ -374,7 +374,21 @@ static dh_mouse_layout_t mouse_layout_for(const output_t *output) {
     return (dh_mouse_layout_t){
         .chain_direction = (dh_direction_t)output->chain_direction,
         .border_direction = (dh_direction_t)output->border_direction,
+        .border_direction_2 = (dh_direction_t)output->border_direction_2,
+        .border_screen = output->border_screen,
+        .border_screen_2 = output->border_screen_2,
     };
+}
+
+/* Which screen of the other computer a crossing in this direction comes out
+   on: what the seam that answers to it names, or 0 for the screen its cursor
+   was last on (which is what a single seam has always done). */
+static uint8_t seam_target_screen(const output_t *output, int direction) {
+    if ((dh_direction_t)output->border_direction == (dh_direction_t)direction)
+        return output->border_target_screen;
+    if ((dh_direction_t)output->border_direction_2 == (dh_direction_t)direction)
+        return output->border_target_screen_2;
+    return 0;
 }
 
 uint16_t get_jump_threshold(output_t *output, enum screen_pos_e direction) {
@@ -829,8 +843,8 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                     MAX_SCREEN_COORD);
                 dh_seam_entry_t mapped_entry;
                 dh_seam_crossing_kind_t crossing = dh_seam_resolve_crossing(
-                    output->seam_ranges, target->seam_ranges, output->screen_index,
-                    output->screen_count, target->screen_count, normalized,
+                    output->seam_ranges, target->seam_ranges, (uint8_t)direction,
+                    output->screen_index, output->screen_count, target->screen_count, normalized,
                     &mapped_entry);
                 if (crossing == DH_SEAM_CROSSING_BLOCKED) {
                     const dh_mouse_coordinates_t edge = dh_mouse_edge_coordinates(
@@ -842,6 +856,12 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                     state->pointer_y = (int16_t)edge.y;
                     break;
                 }
+                /* The screen the seam says this crossing lands on, before the
+                   switch reads the target's screen: its remembered one is the
+                   answer only when the seam names none. */
+                const uint8_t landing = seam_target_screen(output, direction);
+                if (landing != 0)
+                    target->screen_index = landing;
                 switch_to_another_pc(state, output, 1 - state->active_output, direction);
                 state->output_arrival_guard = (uint8_t)dh_opposite_direction(
                     (dh_direction_t)direction);
@@ -862,10 +882,13 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                                               mapped_entry.screen_index))
                         break;
                     if (helper) {
+                        /* The edge the cursor comes out on is the one facing
+                           the crossing, not the first seam the target happens
+                           to have: with two seams those differ. */
                         channel_place_cursor((uint8_t)target->number,
                                              mapped_entry.screen_index,
                                              target->chain_direction,
-                                             target->border_direction,
+                                             (uint8_t)dh_opposite_direction((dh_direction_t)direction),
                                              mapped_entry.position);
                         /* The helper puts a relative Windows cursor on pixel
                            dh_place_along() of the edge; start the estimate

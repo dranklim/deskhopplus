@@ -252,6 +252,33 @@ const field_map_t api_field_map[] = {
        stored configuration holds. */
     {DH_SEAM_PIXEL_ALIGN_FIELD, false, UINT8, 1, offsetof(device_t, config.seam_pixel_aligned)},
 
+    /* Each output's two seams (v1.4, config version 18): which screen of this
+       chain each seam is on, and which screen of the other computer it lands
+       on. Zero is "the rule a single seam had". */
+#define SEAM_EDGE_FIELDS(base, output_idx) \
+    {base, false, UINT8, 1, offsetof(device_t, config.output[output_idx].border_screen)}, \
+    {base + 1, false, UINT8, 1, \
+     offsetof(device_t, config.output[output_idx].border_target_screen)}, \
+    {base + 2, false, UINT8, 1, \
+     offsetof(device_t, config.output[output_idx].border_direction_2)}, \
+    {base + 3, false, UINT8, 1, offsetof(device_t, config.output[output_idx].border_screen_2)}, \
+    {base + 4, false, UINT8, 1, \
+     offsetof(device_t, config.output[output_idx].border_target_screen_2)}
+    SEAM_EDGE_FIELDS(DH_SEAM_EDGE_FIELD_A_BASE, 0),
+    SEAM_EDGE_FIELDS(DH_SEAM_EDGE_FIELD_B_BASE, 1),
+#undef SEAM_EDGE_FIELDS
+
+    /* Which crossing direction each seam range answers to, so a range belongs
+       to a seam rather than to "the" seam. */
+#define SEAM_RANGE_DIR_FIELDS(base, output_idx) \
+    {base + 0, false, UINT8, 1, offsetof(device_t, config.output[output_idx].seam_ranges[0].direction)}, \
+    {base + 1, false, UINT8, 1, offsetof(device_t, config.output[output_idx].seam_ranges[1].direction)}, \
+    {base + 2, false, UINT8, 1, offsetof(device_t, config.output[output_idx].seam_ranges[2].direction)}, \
+    {base + 3, false, UINT8, 1, offsetof(device_t, config.output[output_idx].seam_ranges[3].direction)}
+    SEAM_RANGE_DIR_FIELDS(DH_SEAM_RANGE_DIR_FIELD_A_BASE, 0),
+    SEAM_RANGE_DIR_FIELDS(DH_SEAM_RANGE_DIR_FIELD_B_BASE, 1),
+#undef SEAM_RANGE_DIR_FIELDS
+
 #define DH_HOTKEY_ACTION(symbol, name) \
     {DH_HOTKEY_CONFIG_FIELD_BASE + 2 * DH_HOTKEY_ACTION_##symbol, false, UINT64, 6, \
      offsetof(device_t, config.hotkeys[DH_HOTKEY_ACTION_##symbol])}, \
@@ -305,6 +332,17 @@ _Static_assert(DH_WINDOWS_MONITOR_OFFSET_FIELD_B_BASE + DH_WINDOWS_MONITOR_SCREE
                "the monitor offset fields run into the seam switch");
 _Static_assert(DH_SEAM_PIXEL_ALIGN_FIELD < 256,
                "a config field id must fit in the packet's one-byte id");
+/* The seam edge blocks and the range directions sit past the seam switch and
+   must not run into each other, nor past the packet's one-byte id. */
+_Static_assert(DH_SEAM_PIXEL_ALIGN_FIELD < DH_SEAM_EDGE_FIELD_A_BASE &&
+                   DH_SEAM_EDGE_FIELD_A_BASE + DH_SEAM_EDGE_FIELD_COUNT ==
+                       DH_SEAM_EDGE_FIELD_B_BASE &&
+                   DH_SEAM_EDGE_FIELD_B_BASE + DH_SEAM_EDGE_FIELD_COUNT <=
+                       DH_SEAM_RANGE_DIR_FIELD_A_BASE &&
+                   DH_SEAM_RANGE_DIR_FIELD_A_BASE + DH_SEAM_RANGE_CAPACITY ==
+                       DH_SEAM_RANGE_DIR_FIELD_B_BASE &&
+                   DH_SEAM_RANGE_DIR_FIELD_B_BASE + DH_SEAM_RANGE_CAPACITY <= 256,
+               "the seam edge and range direction field ids must not overlap");
 
 /* Fields 86 and 87 cover the helper key id exactly. A wider key id would leave
    its tail unreadable, and the config page would show a truncated value as if

@@ -95,4 +95,30 @@ typedef struct {
     dh_monitor_size_t monitor_size[DH_MONITOR_SIZE_CAPACITY]; // Per-screen pixels, 0 = main's
     int16_t monitor_offset[DH_MONITOR_SIZE_CAPACITY]; // Per-screen pixels across the chain, 0 = level
     screensaver_t screensaver; // Screensaver parameters for this output
+    /*
+     * The second seam, and which screen each seam belongs to (v1.4, config
+     * version 18).
+     *
+     * A computer meets the other one on as many sides as the desk puts it
+     * against: side by side is one seam, side by side *and* stacked is two.
+     * `border_direction` has always been the first; `border_direction_2` is
+     * the second, and zero is "there is only one" — which is what every
+     * configuration written before this holds.
+     *
+     * `border_screen` / `border_screen_2` name the screen of this chain the
+     * seam is on (1 is the main screen). Zero keeps the rule a single seam
+     * had: screen 1, or any screen when the seam runs across the chain
+     * instead of along it. `border_target_screen...` is the screen of the
+     * *other* computer the cursor comes out on; zero keeps today's answer,
+     * the screen its cursor was last on.
+     *
+     * They are named and zeroed rather than left as padding: a config sealed
+     * over indeterminate bytes is refused on the next boot (#74).
+     */
+    uint8_t border_direction_2;     // dh_direction_t; 0 = a single seam
+    uint8_t border_screen;          // Which screen the first seam is on; 0 = the old rule
+    uint8_t border_target_screen;   // Which screen of the other computer it lands on; 0 = last one
+    uint8_t border_screen_2;        // Which screen the second seam is on; 0 = the old rule
+    uint8_t border_target_screen_2; // Where the second seam lands; 0 = the screen it was last on
+    uint8_t _seam_pad[2];           // Named so it is zeroed and sealed
 } output_t;

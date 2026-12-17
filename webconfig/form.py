@@ -14,6 +14,15 @@ SEAM_FIELD_BASES = tuple(int(re.search(rf"DH_SEAM_CONFIG_FIELD_{name}_BASE\s+(\d
 # the screen across the seam in pixels.
 SEAM_PIXEL_ALIGN_FIELD = int(re.search(r"DH_SEAM_PIXEL_ALIGN_FIELD\s+(\d+)u",
                                        _SEAM_HEADER).group(1))
+# Each output's two seams (v1.4): which screen each seam is on, which screen of
+# the other computer it lands on, and the second seam's direction.
+SEAM_EDGE_FIELD_BASES = tuple(
+    int(re.search(rf"DH_SEAM_EDGE_FIELD_{name}_BASE\s+(\d+)u", _SEAM_HEADER).group(1))
+    for name in ("A", "B"))
+# Which crossing direction each seam range answers to, one field id a segment.
+SEAM_RANGE_DIR_FIELD_BASES = tuple(
+    int(re.search(rf"DH_SEAM_RANGE_DIR_FIELD_{name}_BASE\s+(\d+)u", _SEAM_HEADER).group(1))
+    for name in ("A", "B"))
 _POINTER_HEADER = (Path(__file__).parent.parent / "src/core/dh_windows_pointer.h").read_text()
 POINTER_FIELD_BASES = tuple(int(re.search(rf"DH_WINDOWS_POINTER_FIELD_{name}_BASE\s+(\d+)u",
                                           _POINTER_HEADER).group(1)) for name in ("A", "B"))
@@ -181,6 +190,21 @@ OUTPUT_ = [
     FormField(0, "Chain Direction", 2,
               {1: "Left", 2: "Right", 4: "Top", 5: "Bottom"}, "uint8",
               output_keys=(98, 99)),
+    # The two seams (v1.4): the second direction, and which screen each seam
+    # sits on and lands on. Zero keeps the rule a single seam had — screen 1,
+    # or any screen when the seam runs across the chain — so an upgrade
+    # changes nothing until these are filled in.
+    FormField(0, "Second border direction", 0,
+              {0: "None", 1: "Left", 2: "Right", 4: "Top", 5: "Bottom"}, "uint8",
+              output_keys=(SEAM_EDGE_FIELD_BASES[0] + 2, SEAM_EDGE_FIELD_BASES[1] + 2)),
+    FormField(0, "Border screen", 0, {"min": 0, "max": 7}, "uint8",
+              output_keys=(SEAM_EDGE_FIELD_BASES[0], SEAM_EDGE_FIELD_BASES[1])),
+    FormField(0, "Landing screen", 0, {"min": 0, "max": 7}, "uint8",
+              output_keys=(SEAM_EDGE_FIELD_BASES[0] + 1, SEAM_EDGE_FIELD_BASES[1] + 1)),
+    FormField(0, "Second seam screen", 0, {"min": 0, "max": 7}, "uint8",
+              output_keys=(SEAM_EDGE_FIELD_BASES[0] + 3, SEAM_EDGE_FIELD_BASES[1] + 3)),
+    FormField(0, "Second landing screen", 0, {"min": 0, "max": 7}, "uint8",
+              output_keys=(SEAM_EDGE_FIELD_BASES[0] + 4, SEAM_EDGE_FIELD_BASES[1] + 4)),
     FormField(8, "Cursor Park Position", 0, {0: "Top", 1: "Bottom", 3: "Previous"}, "uint8"),
     # Page-only controls that write Speed X / Y (#311); its key is Speed X's.
     FormField(1011, "Pointer speed", elem="label"),
@@ -231,6 +255,7 @@ def generate_output(base, data, output_index=None):
                 "screen_key": key,
                 "start_key": key + 1,
                 "end_key": key + 2,
+                "dir_key": SEAM_RANGE_DIR_FIELD_BASES[output_index] + field.segment,
             })
         else:
             output.append({

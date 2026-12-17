@@ -65,8 +65,14 @@
  *      crossing between screens of different heights or hung at different
  *      heights lands where the OS puts the cursor (#313). The array adds 14
  *      bytes an output, and the alignment padding after it 2 more.
+ *  18: each output gained a second seam and the screens the two seams belong
+ *      to (border_direction_2, border_screen, border_target_screen and their
+ *      _2 twins), so a computer that meets the other one on two sides can be
+ *      described; and each seam range gained the crossing direction it
+ *      answers to. The six bytes an output are new, and the migration hands
+ *      every range the one direction there used to be.
  */
-#define CURRENT_CONFIG_VERSION 17
+#define CURRENT_CONFIG_VERSION 18
 
 _Static_assert(sizeof(dh_seam_range_t) == 6,
                "dh_seam_range_t must contain no unnamed persisted padding");
@@ -83,7 +89,9 @@ _Static_assert(offsetof(output_t, monitor_size) ==
                        offsetof(output_t, monitor_size) +
                            sizeof(dh_monitor_size_t) * DH_MONITOR_SIZE_CAPACITY &&
                    offsetof(output_t, screensaver) == offsetof(output_t, monitor_offset) + 16 &&
-                   sizeof(output_t) == 208,
+                   offsetof(output_t, border_direction_2) ==
+                       offsetof(output_t, screensaver) + sizeof(screensaver_t) &&
+                   sizeof(output_t) == 216,
                "output_t: the per-screen monitor sizes and offsets must sit before the screensaver");
 
 typedef struct {
@@ -241,11 +249,14 @@ typedef struct {
 _Static_assert(offsetof(config_t, checksum) == sizeof(config_t) - sizeof(uint32_t),
                "config_t: checksum must be last, with no trailing padding (see #74)");
 
-/* The seam switch took the last reserved byte that was left, so the struct is
-   the size it was and the checksum has not moved. A field added ahead of it
-   would push it past the bytes old configurations hold as zero. */
-_Static_assert(offsetof(config_t, seam_pixel_aligned) == offsetof(config_t, checksum) - 2,
-               "config_t: the seam switch must take the padding, not extend the struct");
+/* The seam switch took one of the last two reserved bytes, and the second
+   seam (config version 18) grew both outputs, so the switch is still the byte
+   ahead of the last reserved one. What has to hold is the shape of the tail:
+   the switch, one reserved byte, then the checksum with nothing behind it. */
+_Static_assert(offsetof(config_t, seam_pixel_aligned) == offsetof(config_t, checksum) - 2 &&
+                   sizeof(config_t) == 624,
+               "config_t: seam_pixel_aligned and the last reserved byte must sit ahead of the "
+               "checksum, and the struct must stay 624 bytes");
 
 #define CONFIG_FLASH_PAGE_SIZE 256u
 #define CONFIG_FLASH_SECTOR_SIZE 4096u

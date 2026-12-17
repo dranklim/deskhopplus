@@ -115,11 +115,74 @@ static void test_seam_position_uses_the_axis_along_the_seam(void) {
           "seam_axis", "right seam calibration did not use Y");
 }
 
+/*
+ * Two seams on one computer (v1.4, config version 18): the layout this fork
+ * had to say no to until then — A on the right of B and above it at once.
+ */
+static void test_a_second_seam_and_the_screen_it_belongs_to(void) {
+    /* A: chain right (index grows rightwards), seams right and below, both on
+       screen 1; nothing on screen 2 but the chain. */
+    const dh_mouse_layout_t two_seams = {
+        .chain_direction = DH_DIRECTION_RIGHT,
+        .border_direction = DH_DIRECTION_RIGHT,
+        .border_direction_2 = DH_DIRECTION_BOTTOM,
+        .border_screen = 1,
+        .border_screen_2 = 1,
+    };
+
+    CHECK(dh_mouse_transition_for(&two_seams, 1, 2, DH_DIRECTION_RIGHT) ==
+              DH_MOUSE_TRANSITION_OUTPUT,
+          "two_seams", "the first seam stopped crossing");
+    CHECK(dh_mouse_transition_for(&two_seams, 1, 2, DH_DIRECTION_BOTTOM) ==
+              DH_MOUSE_TRANSITION_OUTPUT,
+          "two_seams", "the second seam did not cross");
+    CHECK(dh_mouse_transition_for(&two_seams, 2, 2, DH_DIRECTION_BOTTOM) ==
+              DH_MOUSE_TRANSITION_NONE,
+          "two_seams", "a seam that names screen 1 crossed from screen 2");
+    CHECK(dh_mouse_transition_for(&two_seams, 2, 2, DH_DIRECTION_RIGHT) ==
+              DH_MOUSE_TRANSITION_NONE,
+          "two_seams", "the first seam crossed from a screen it does not sit on");
+    CHECK(dh_mouse_transition_for(&two_seams, 2, 2, DH_DIRECTION_LEFT) ==
+              DH_MOUSE_TRANSITION_CHAIN_BACK,
+          "two_seams", "the chain stopped working between the two screens");
+
+    /* A seam that names no screen keeps the rule a single seam always had:
+       screen 1, or any screen when it runs across the chain. */
+    const dh_mouse_layout_t unnamed = {
+        .chain_direction = DH_DIRECTION_RIGHT,
+        .border_direction = DH_DIRECTION_RIGHT,
+        .border_direction_2 = DH_DIRECTION_BOTTOM,
+    };
+    CHECK(dh_mouse_transition_for(&unnamed, 2, 2, DH_DIRECTION_BOTTOM) ==
+              DH_MOUSE_TRANSITION_OUTPUT,
+          "two_seams", "the crossing rule for an unnamed screen changed");
+    CHECK(dh_mouse_transition_for(&unnamed, 1, 2, DH_DIRECTION_BOTTOM) ==
+              DH_MOUSE_TRANSITION_OUTPUT,
+          "two_seams", "a perpendicular seam stopped crossing from screen 1");
+
+    /* A configuration written before v1.4 has one seam and names no screens:
+       its border is exactly the border it always was. */
+    const dh_mouse_layout_t one_seam = {
+        .chain_direction = DH_DIRECTION_RIGHT,
+        .border_direction = DH_DIRECTION_LEFT,
+    };
+    CHECK(dh_mouse_transition_for(&one_seam, 1, 2, DH_DIRECTION_LEFT) ==
+              DH_MOUSE_TRANSITION_OUTPUT,
+          "two_seams", "a single seam stopped crossing");
+    CHECK(dh_mouse_transition_for(&one_seam, 2, 2, DH_DIRECTION_LEFT) ==
+              DH_MOUSE_TRANSITION_CHAIN_BACK,
+          "two_seams", "a single parallel seam crossed from screen 2 instead of walking the chain");
+    CHECK(dh_mouse_transition_for(&one_seam, 1, 2, DH_DIRECTION_BOTTOM) ==
+              DH_MOUSE_TRANSITION_NONE,
+          "two_seams", "a single seam gained a second direction");
+}
+
 int main(void) {
     test_side_by_side_layout_preserves_current_switching();
     test_chain_direction_is_independent_of_the_border();
     test_vertical_coordinate_actions_use_the_y_axis();
     test_seam_position_uses_the_axis_along_the_seam();
+    test_a_second_seam_and_the_screen_it_belongs_to();
 
     if (failures != 0)
         return 1;

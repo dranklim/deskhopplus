@@ -143,9 +143,16 @@ static void test_v15_keeps_settings(void) {
     check(migrated.output[0].speed_x == 13 && migrated.output[0].speed_y == 17 &&
               migrated.output[0].border.start == 100 && migrated.output[0].border.end == 200,
           "output A's speeds and border carried over");
-    check(memcmp(migrated.output[0].seam_ranges, old.output[0].seam_ranges,
-                 sizeof old.output[0].seam_ranges) == 0,
-          "output A's seam ranges carried over");
+    /* The ranges carried over, and each configured one was handed the single
+       direction there was (v1.4, config version 18). */
+    check(migrated.output[0].seam_ranges[2].screen_index == 3 &&
+              migrated.output[0].seam_ranges[2].start == 1000 &&
+              migrated.output[0].seam_ranges[2].end == 2000 &&
+              migrated.output[0].seam_ranges[2].direction == old.output[0].border_direction,
+          "output A's seam ranges carried over, answering to its border direction");
+    check(migrated.output[0].seam_ranges[0].screen_index == 0 &&
+              migrated.output[0].seam_ranges[0].direction == 0,
+          "an unconfigured seam range stays unconfigured");
     check(memcmp(&migrated.output[0].keymap, &old.output[0].keymap,
                  sizeof old.output[0].keymap) == 0,
           "output A's keymap carried over");
@@ -211,6 +218,8 @@ static void test_v16_keeps_per_screen_sizes(void) {
     check(migrated.output[1].monitor_size[0].width == 1920 &&
               migrated.output[1].monitor_size[0].height == 1200,
           "output B's per-screen sizes carried over");
+    check(migrated.output[0].seam_ranges[1].direction == old.output[0].border_direction,
+          "the version 16 seam range answers to its border direction");
     check(migrated.output[0].seam_ranges[1].screen_index == 2 &&
               migrated.output[0].seam_ranges[1].start == 33 &&
               migrated.output[0].seam_ranges[1].end == 65534,
@@ -275,6 +284,82 @@ static void test_refuses_what_it_cannot_read(void) {
 /* The whole decision load_config makes, from the bytes in flash to what the
    board runs with (#313): its own configuration, an earlier one carried over,
    or the defaults. */
+/*
+ * v17 to v18: the second seam and the screens the seams belong to arrive, and
+ * each seam range gains the direction it answers to. Everything already stored
+ * has to survive that, and the six new bytes an output have to read as "there
+ * is only one seam, on the screen the old rule picked".
+ */
+static void test_v17_keeps_its_settings_and_gains_no_second_seam(void) {
+    config_v17_t old;
+    memset(&old, 0, sizeof old);
+    old.magic_header = CONFIG_MAGIC_HEADER;
+    old.version = CONFIG_VERSION_V17;
+    old.jump_threshold = 555;
+    old.channel_paired = 1;
+    fill_bytes(old.channel_shared_secret, sizeof old.channel_shared_secret, 0x5a);
+    old.seam_pixel_aligned = 1;
+    old.sleep_sync = 3;
+    old.output[0].screen_count = 2;
+    old.output[0].os = MACOS;
+    old.output[0].chain_direction = 1;
+    old.output[0].border_direction = 2;
+    old.output[0].monitor_size[0] = (dh_monitor_size_t){1920, 1080};
+    old.output[0].monitor_size[1] = (dh_monitor_size_t){1280, 1024};
+    old.output[0].monitor_offset[1] = 200;
+    old.output[0].seam_ranges[0].screen_index = 1;
+    old.output[0].seam_ranges[0].start = 0;
+    old.output[0].seam_ranges[0].end = 32767;
+    old.output[1].os = MACOS;
+    old.output[1].border_direction = 1;
+    old.output[1].monitor_size[0] = (dh_monitor_size_t){1920, 1440};
+    old.output[1].seam_ranges[0].screen_index = 1;
+    old.output[1].seam_ranges[0].start = 100;
+    old.output[1].seam_ranges[0].end = 60000;
+    seal_legacy(&old, offsetof(config_v17_t, checksum), offsetof(config_v17_t, checksum));
+
+    config_t migrated;
+    check(config_migrate_from(&old, sizeof old, &migrated), "a version 17 config migrated");
+    check(config_is_valid(&migrated), "the migrated version 17 config validates");
+    check(migrated.version == CURRENT_CONFIG_VERSION, "it carries this version");
+
+    check(migrated.jump_threshold == 555 && migrated.channel_paired == 1 &&
+              memcmp(migrated.channel_shared_secret, old.channel_shared_secret,
+                     sizeof old.channel_shared_secret) == 0,
+          "the settings and pairing carried over");
+    check(migrated.seam_pixel_aligned == 1 && migrated.sleep_sync == 3,
+          "the seam switch and sleep sync carried over");
+    check(migrated.output[0].chain_direction == 1 && migrated.output[0].border_direction == 2 &&
+              migrated.output[0].os == MACOS && migrated.output[0].screen_count == 2,
+          "output A's layout carried over");
+    check(migrated.output[0].monitor_size[1].width == 1280 &&
+              migrated.output[0].monitor_size[1].height == 1024 &&
+              migrated.output[0].monitor_offset[1] == 200,
+          "the per-screen sizes and offsets carried over");
+    check(migrated.output[1].monitor_size[0].width == 1920 &&
+              migrated.output[1].monitor_size[0].height == 1440,
+          "output B's per-screen size carried over");
+
+    /* The range answers to the direction its output crossed in. */
+    check(migrated.output[0].seam_ranges[0].direction == 2 &&
+              migrated.output[1].seam_ranges[0].direction == 1,
+          "each seam range was handed its output's border direction");
+    check(migrated.output[0].seam_ranges[0].end == 32767 &&
+              migrated.output[1].seam_ranges[0].start == 100,
+          "the ranges themselves carried over");
+
+    /* One seam, on the screen the old rule picked, landing where the other
+       computer's cursor was: zero in every one of the six new bytes. */
+    for (unsigned int i = 0; i < NUM_SCREENS; i++) {
+        check(migrated.output[i].border_direction_2 == 0 &&
+                  migrated.output[i].border_screen == 0 &&
+                  migrated.output[i].border_target_screen == 0 &&
+                  migrated.output[i].border_screen_2 == 0 &&
+                  migrated.output[i].border_target_screen_2 == 0,
+              "a version 17 config gained no second seam and named no screens");
+    }
+}
+
 static void test_what_the_board_runs_with(void) {
     memset(&default_config, 0, sizeof default_config);
 
@@ -359,6 +444,7 @@ int main(void) {
     test_v15_keeps_settings();
     test_v16_keeps_per_screen_sizes();
     test_refuses_what_it_cannot_read();
+    test_v17_keeps_its_settings_and_gains_no_second_seam();
     test_what_the_board_runs_with();
 
     if (failures) {

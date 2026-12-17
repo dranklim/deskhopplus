@@ -15,9 +15,26 @@ typedef enum {
     DH_DIRECTION_BOTTOM = 5,
 } dh_direction_t;
 
+/*
+ * How one computer's screens sit relative to each other and to the other
+ * computer.
+ *
+ * A computer can meet the other one on **two** sides — one to its right and
+ * one below it, say — so there are two seams, `border_direction` and
+ * `border_direction_2` (DH_DIRECTION_NONE when there is only one, which is
+ * every configuration written before v1.4).
+ *
+ * `border_screen` / `border_screen_2` say which screen of the chain a seam is
+ * on, counted from 1; **zero keeps the rule a single seam always had**: the
+ * seam is at screen 1, or at any screen when it runs across the chain rather
+ * than along it (the T-shaped layouts of v1.3).
+ */
 typedef struct {
     dh_direction_t chain_direction;
     dh_direction_t border_direction;
+    dh_direction_t border_direction_2;
+    uint8_t border_screen;
+    uint8_t border_screen_2;
 } dh_mouse_layout_t;
 
 typedef struct {

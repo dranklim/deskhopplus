@@ -59,8 +59,8 @@ int main(int argc, char **argv) {
 
     check_string(block, "FileDescription", "DeskHopPlus Helper");
     check_string(block, "ProductName", "DeskHopPlus");
-    check_string(block, "FileVersion", "1.3");
-    check_string(block, "ProductVersion", "1.3");
+    check_string(block, "FileVersion", "1.4");
+    check_string(block, "ProductVersion", "1.4");
 
     /* The numeric versions, 1.2.0.0; Explorer shows the file one. */
     VS_FIXEDFILEINFO *fixed = nullptr;

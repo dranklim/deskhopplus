@@ -75,6 +75,23 @@ bool channel_output_helper_present(uint8_t output) {
     return !helper_absent[output];
 }
 
+/*
+ * Before v1.4 there was one seam an output, so a range answered to that
+ * output's border direction; the byte the direction lives in was reserved.
+ * The migration hands every configured range that one direction, so the tests
+ * do the same rather than spelling a direction out at every site.
+ */
+static void seam_ranges_answer_their_border(device_t *state) {
+    for (int output = 0; output < 2; output++) {
+        output_t *out = &state->config.output[output];
+        for (unsigned int i = 0; i < DH_SEAM_RANGE_CAPACITY; i++) {
+            dh_seam_range_t *range = &out->seam_ranges[i];
+            if (range->screen_index != 0 && range->start < range->end)
+                range->direction = out->border_direction;
+        }
+    }
+}
+
 static int failures;
 #define CHECK(condition, message) do { \
     if (!(condition)) { fprintf(stderr, "FAIL mouse_seam: %s\n", message); failures++; } \
@@ -119,6 +136,10 @@ static device_t stacked_computers_state(void) {
     state.pointer_y = 10;
     state.config.output[0].screen_index = 2;
     state.config.output[0].border_direction = DH_DIRECTION_TOP;
+    /* Stacked: the other computer meets this one on its bottom edge. The two
+       halves of a seam have to face each other — that mirror is what a seam
+       range pair is matched on. */
+    state.config.output[1].border_direction = DH_DIRECTION_BOTTOM;
     return state;
 }
 
@@ -130,6 +151,7 @@ static void test_boot_mouse_stops_at_configured_computer_seam(void) {
     state.config.jump_threshold = 0;
     state.config.output[0].border_direction = DH_DIRECTION_BOTTOM;
     state.boot_mouse_mode[0] = true;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     mouse_values_t values = {.move_y = 10};
 
@@ -187,6 +209,7 @@ static const corner_case_t corner_cases[] = {
 
 static void test_perpendicular_seam_crosses_from_any_monitor(void) {
     device_t state = stacked_computers_state();
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     mouse_values_t movement = {.move_y = -16};
 
@@ -196,6 +219,7 @@ static void test_perpendicular_seam_crosses_from_any_monitor(void) {
           "update_mouse_position discarded the last valid Y before switching");
 
     output_switches = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, direction);
     CHECK(output_switches == 1 && state.active_output == 1,
           "perpendicular seam did not cross from a non-primary monitor");
@@ -203,12 +227,14 @@ static void test_perpendicular_seam_crosses_from_any_monitor(void) {
     state = stacked_computers_state();
     state.pointer_y = MAX_SCREEN_COORD - 10;
     state.config.output[0].border_direction = DH_DIRECTION_BOTTOM;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     movement.move_y = 16;
     direction = update_mouse_position(&state, &movement);
     CHECK(direction == BOTTOM, "update_mouse_position did not detect the bottom seam");
 
     output_switches = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, direction);
     CHECK(output_switches == 1 && state.active_output == 1,
           "bottom seam did not cross from a non-primary monitor");
@@ -218,6 +244,7 @@ static void test_diagonal_push_uses_the_larger_overshoot(void) {
     device_t state = stacked_computers_state();
     state.pointer_x = 2;
     state.pointer_y = 2;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     mouse_values_t movement = {.move_x = -10, .move_y = -20};
 
@@ -237,6 +264,7 @@ static void test_diagonal_push_uses_the_larger_overshoot(void) {
 static void test_non_transition_and_guarded_edges_clamp_normally(void) {
     device_t state = side_by_side_state();
     state.pointer_y = 10;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     mouse_values_t movement = {.move_y = -11};
     CHECK(update_mouse_position(&state, &movement) == NONE,
@@ -246,6 +274,7 @@ static void test_non_transition_and_guarded_edges_clamp_normally(void) {
 
     state = stacked_computers_state();
     state.switch_lock = true;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     movement = (mouse_values_t){.move_y = -16};
     CHECK(update_mouse_position(&state, &movement) == NONE,
@@ -254,6 +283,7 @@ static void test_non_transition_and_guarded_edges_clamp_normally(void) {
           "switch lock froze the cursor short of the output edge");
 
     state = stacked_computers_state();
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     movement = (mouse_values_t){.move_y = -16, .buttons = 1};
     CHECK(update_mouse_position(&state, &movement) == NONE,
@@ -269,6 +299,7 @@ static void test_diagonal_corner_continues_without_a_synthetic_adjacent_seam(voi
         device_t state = four_screen_corner_state(corner->horizontal, corner->vertical);
         state.pointer_x = corner->x;
         state.pointer_y = corner->y;
+        seam_ranges_answer_their_border(&state);
         global_state = state;
         mouse_values_t movement = {
             .move_x = corner->move_x,
@@ -283,6 +314,7 @@ static void test_diagonal_corner_continues_without_a_synthetic_adjacent_seam(voi
                   movement.move_y == corner->move_y,
               "vertical-first corner sent relative motion into the losing seam");
 
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, corner->vertical);
         CHECK(state.active_output == 1,
               "vertical-first corner did not cross to the target output");
@@ -295,6 +327,7 @@ static void test_diagonal_corner_continues_without_a_synthetic_adjacent_seam(voi
               "continued diagonal did not reach the intended adjacent monitor");
         CHECK(state.pointer_y != MIN_SCREEN_COORD && state.pointer_y != MAX_SCREEN_COORD,
               "continued diagonal snapped its inward coordinate to a corner");
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, corner->horizontal);
         CHECK(state.active_output == 1 &&
                   state.config.output[1].screen_index == source_screen,
@@ -303,9 +336,11 @@ static void test_diagonal_corner_continues_without_a_synthetic_adjacent_seam(voi
         state = four_screen_corner_state(corner->horizontal, corner->vertical);
         state.pointer_x = corner->x;
         state.pointer_y = corner->y;
+        seam_ranges_answer_their_border(&state);
         global_state = state;
         CHECK(update_mouse_position(&state, &movement) == corner->vertical,
               "reversal setup did not choose the vertical seam");
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, corner->vertical);
         mouse_values_t reversal = {
             .move_x = -corner->move_x,
@@ -315,6 +350,7 @@ static void test_diagonal_corner_continues_without_a_synthetic_adjacent_seam(voi
             corner->vertical == TOP ? BOTTOM : TOP;
         CHECK(update_mouse_position(&state, &reversal) == reverse_vertical,
               "reversing after a vertical crossing triggered the unchosen seam");
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, reverse_vertical);
         CHECK(state.active_output == 0 &&
                   state.config.output[0].screen_index == source_screen,
@@ -325,6 +361,7 @@ static void test_diagonal_corner_continues_without_a_synthetic_adjacent_seam(voi
         state.pointer_y = corner->y;
         movement.move_x = corner->move_x * 2;
         movement.move_y = corner->move_y / 2;
+        seam_ranges_answer_their_border(&state);
         global_state = state;
         CHECK(update_mouse_position(&state, &movement) == corner->horizontal,
               "horizontal-first corner did not choose the farther overshoot");
@@ -340,6 +377,7 @@ static void test_diagonal_corner_continues_without_a_synthetic_adjacent_seam(voi
                   movement.move_y == (source_screen > 1 ? 0 : corner->move_y / 2),
               "horizontal-first corner sent relative motion into the losing seam");
 
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, corner->horizontal);
         CHECK(state.active_output == 0 &&
                   state.config.output[0].screen_index == (source_screen == 1 ? 2 : 1),
@@ -350,6 +388,7 @@ static void test_diagonal_corner_continues_without_a_synthetic_adjacent_seam(voi
               "horizontal-first continuation did not reach the intended adjacent seam");
         CHECK(state.pointer_x != MIN_SCREEN_COORD && state.pointer_x != MAX_SCREEN_COORD,
               "horizontal-first continuation snapped its inward coordinate to a corner");
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, corner->vertical);
         CHECK(state.active_output == 1,
               "horizontal-first continuation did not cross to the target output");
@@ -361,16 +400,19 @@ static void test_vertical_seam_preserves_crossing_guards(void) {
 
     output_switches = 0;
     state.switch_lock = true;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 0, "switch lock allowed a vertical crossing");
 
     state.switch_lock = false;
     state.gaming_mode = true;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 0, "gaming mode allowed a vertical crossing");
 
     state.gaming_mode = false;
     state.mouse_buttons = 1;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 0, "held mouse button allowed a vertical crossing");
 }
@@ -378,6 +420,7 @@ static void test_vertical_seam_preserves_crossing_guards(void) {
 static void test_jump_threshold_uses_the_vertical_seam_axis(void) {
     device_t state = stacked_computers_state();
     state.pointer_y = 10;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     mouse_values_t movement = {.move_y = -15};
 
@@ -401,6 +444,7 @@ static void test_configured_seam_maps_position_and_blocks_gaps(void) {
     };
 
     output_switches = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 1, "configured seam range did not cross");
     CHECK(state.pointer_x == 12288,
@@ -416,15 +460,18 @@ static void test_configured_seam_maps_position_and_blocks_gaps(void) {
         .screen_index = 1, .start = 0, .end = DH_SEAM_POSITION_MAX,
     };
     output_switches = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 0, "monitor without a configured range crossed");
 
     state.pointer_y = 10;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     mouse_values_t movement = {.move_y = -16};
     const enum screen_pos_e direction = update_mouse_position(&state, &movement);
     CHECK(direction == TOP && state.pointer_y == 10,
           "blocked seam setup did not preserve the last valid crossing coordinate");
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, direction);
     CHECK(state.pointer_y == MIN_SCREEN_COORD,
           "blocked seam left the cursor frozen short of its physical edge");
@@ -452,6 +499,7 @@ static void test_mapped_crossing_places_cursor_on_target_monitor(void) {
 
     placements = 0;
     output_switches = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, BOTTOM);
 
     CHECK(output_switches == 1, "right-pair seam did not cross to the other output");
@@ -483,12 +531,14 @@ static void test_relative_source_crossing_waits_for_true_position(void) {
     state.relative_mouse = true;
     state.pointer_x = 4000; /* stale firmware estimate */
     state.pointer_y = MIN_SCREEN_COORD;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     source_query_available = true;
     source_queries = 0;
     output_switches = 0;
     placements = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 0 && state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
           "relative source crossed before its helper re-anchored it");
@@ -529,6 +579,7 @@ static void test_fast_diagonal_cannot_change_screens_while_source_query_is_pendi
         state.config.output[1].seam_ranges[0] = (dh_seam_range_t){
             .screen_index = target_screen, .start = 0, .end = DH_SEAM_POSITION_MAX,
         };
+        seam_ranges_answer_their_border(&state);
         global_state = state;
         source_query_available = true;
         source_queries = 0;
@@ -543,6 +594,7 @@ static void test_fast_diagonal_cannot_change_screens_while_source_query_is_pendi
         const enum screen_pos_e first = update_mouse_position(&state, &movement);
         CHECK(first == corner->vertical,
               "fast-diagonal setup did not choose the output seam");
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, first);
         CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING && source_queries == 1,
               "fast-diagonal setup did not leave a pending source query");
@@ -553,6 +605,7 @@ static void test_fast_diagonal_cannot_change_screens_while_source_query_is_pendi
         };
         const enum screen_pos_e during_query = update_mouse_position(&state, &movement);
         if (during_query != NONE)
+            seam_ranges_answer_their_border(&state);
             do_screen_switch(&state, during_query);
         CHECK(during_query == NONE,
               "a fast follow-up packet selected another seam during source re-anchor");
@@ -579,6 +632,7 @@ static void test_fast_diagonal_cannot_change_screens_while_source_query_is_pendi
               "fast diagonal did not continue through the intended adjacent seam");
         CHECK(state.pointer_y != MIN_SCREEN_COORD && state.pointer_y != MAX_SCREEN_COORD,
               "fast diagonal resumed at a synthetic target corner");
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, continuation);
         CHECK(state.config.output[1].screen_index == (target_screen == 1 ? 2 : 1),
               "fast diagonal did not reach the adjacent target monitor");
@@ -595,6 +649,7 @@ static void test_relative_source_crossing_falls_back_without_helper(void) {
     source_query_available = false;
     output_switches = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 1 && state.cursor_crossing.phase == CURSOR_CROSSING_IDLE,
           "missing source helper stalled the firmware-only crossing");
@@ -609,6 +664,7 @@ static device_t pending_relative_crossing(void) {
     state.relative_mouse = true;
     source_query_available = true;
     output_switches = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     return state;
 }
@@ -697,6 +753,7 @@ static void test_source_response_one_count_short_still_crosses(void) {
                     state.relative_mouse = true;
                     source_query_available = true;
                     output_switches = 0;
+                    seam_ranges_answer_their_border(&state);
                     do_screen_switch(&state, edge);
                     const int pixel = top ? row : heights[h] - 1 - row;
                     CHECK(apply_helper_cursor_position(&state, 0, 2, 20000,
@@ -720,6 +777,7 @@ static void test_late_source_response_cannot_satisfy_a_new_crossing(void) {
     state.config.output[0].screen_index = 2;
     state.relative_mouse = true;
     state.pointer_y = MIN_SCREEN_COORD;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     const uint8_t second_query_id = state.cursor_crossing.query_id;
     CHECK(second_query_id != first_query_id &&
@@ -767,6 +825,7 @@ static void test_half_configured_seam_keeps_legacy_crossing(void) {
     };
 
     output_switches = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 1,
           "half-configured seam trapped the cursor on the source output");
@@ -784,6 +843,7 @@ static void test_public_mouse_seam_matches_mkroamer_edge_map(void) {
         state.config.output[1].seam_ranges[0] = (dh_seam_range_t){
             .screen_index = 3, .start = 12000, .end = 60000,
         };
+        seam_ranges_answer_their_border(&state);
 
         const uint16_t source = (uint16_t)(
             ((uint32_t)state.pointer_x * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
@@ -795,6 +855,7 @@ static void test_public_mouse_seam_matches_mkroamer_edge_map(void) {
             DH_SEAM_POSITION_MAX);
 
         output_switches = 0;
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, TOP);
         CHECK(output_switches == 1, "mkroamer shared input did not cross the mouse seam");
         CHECK(state.pointer_x == expected_pointer,
@@ -816,6 +877,7 @@ static void test_invalid_target_screen_degrades_to_legacy_crossing(void) {
     };
 
     output_switches = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 1, "invalid target screen trapped the cursor");
     CHECK(state.config.output[1].screen_index == 1,
@@ -824,6 +886,7 @@ static void test_invalid_target_screen_degrades_to_legacy_crossing(void) {
 
 static void test_update_and_switch_at_the_public_mouse_seam(void) {
     device_t state = side_by_side_state();
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     mouse_values_t movement = {.move_x = -16};
 
@@ -833,6 +896,7 @@ static void test_update_and_switch_at_the_public_mouse_seam(void) {
           "update_mouse_position discarded the last valid X before switching");
 
     output_switches = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, direction);
     CHECK(output_switches == 1 && state.active_output == 1,
           "do_screen_switch did not cross from the border-adjacent monitor");
@@ -842,10 +906,12 @@ static void test_virtual_desktops_remain_local(void) {
     device_t state = side_by_side_state();
     output_switches = 0;
     emitted_count = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, RIGHT);
     CHECK(state.config.output[0].screen_index == 2,
           "do_screen_switch did not advance along the monitor chain");
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, LEFT);
     CHECK(state.config.output[0].screen_index == 1 && output_switches == 0,
           "do_screen_switch did not return locally to the border-adjacent monitor");
@@ -857,6 +923,7 @@ static void test_windows_chain_back_waits_for_the_os_cursor_edge(void) {
     state.config.output[0].screen_index = 2;
     state.relative_mouse = true;
     state.pointer_x = 2; /* firmware estimate has run ahead of Windows */
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     source_query_available = true;
     source_queries = 0;
@@ -864,6 +931,7 @@ static void test_windows_chain_back_waits_for_the_os_cursor_edge(void) {
 
     const enum screen_pos_e direction = update_mouse_position(&state, &movement);
     CHECK(direction == LEFT, "stale Windows estimate did not reach the chain seam");
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, direction);
     CHECK(state.config.output[0].screen_index == 2 &&
               state.cursor_crossing.phase == CURSOR_CROSSING_WAITING && source_queries == 1,
@@ -878,6 +946,7 @@ static void test_windows_chain_back_waits_for_the_os_cursor_edge(void) {
 
     state.config.jump_threshold = 100;
     state.pointer_x = 2;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, LEFT);
     CHECK(apply_helper_cursor_position(&state, 0, 2, 50, 100, source_query_id),
           "near-edge Windows cursor readback was refused");
@@ -886,6 +955,7 @@ static void test_windows_chain_back_waits_for_the_os_cursor_edge(void) {
           "output jump threshold caused an early Windows monitor-chain crossing");
 
     state.pointer_x = 2;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, LEFT);
     CHECK(apply_helper_cursor_position(&state, 0, 2, MIN_SCREEN_COORD, 100,
                                        source_query_id),
@@ -896,11 +966,13 @@ static void test_windows_chain_back_waits_for_the_os_cursor_edge(void) {
           "confirmed Windows chain-back did not land at the adjacent main-monitor edge");
 
     source_queries = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, RIGHT);
     CHECK(state.config.output[0].screen_index == 2 && state.relative_mouse &&
               source_queries == 0,
           "Windows main-to-non-main crossing changed or queried unnecessarily");
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, LEFT);
     CHECK(apply_helper_cursor_position(&state, 0, 1, MAX_SCREEN_COORD, 100,
                                        source_query_id),
@@ -919,6 +991,7 @@ static void test_windows_chain_readback_timeout_does_not_force_a_crossing(void) 
     state.relative_mouse = true;
     state.pointer_x = 2;
     source_query_available = true;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, LEFT);
     const uint8_t query_id = state.cursor_crossing.query_id;
 
@@ -941,10 +1014,12 @@ static void test_windows_chain_timeout_brings_the_pointer_back_on_screen(void) {
     state.relative_mouse = true;
     state.pointer_x = 2;
     source_query_available = true;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     mouse_values_t left = {.move_x = -10};
     CHECK(update_mouse_position(&state, &left) == LEFT && state.pointer_x < MIN_SCREEN_COORD,
           "relative chain crossing did not keep its overshoot");
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, LEFT);
     mouse_crossing_task(&state, 30000);
 
@@ -960,6 +1035,7 @@ static void test_windows_chain_without_helper_keeps_firmware_fallback(void) {
     state.config.output[0].screen_index = 2;
     state.relative_mouse = true;
     source_query_available = true;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, LEFT);
     mouse_crossing_query_unavailable(&state, 0, state.cursor_crossing.query_id);
     mouse_crossing_task(&state, 1);
@@ -980,6 +1056,7 @@ static void test_confirmed_macos_chain_forward_uses_only_helper_placement(void) 
     placements = 0;
     emitted_count = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, RIGHT);
 
     CHECK(placements == 1 && state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
@@ -1011,6 +1088,7 @@ static void test_confirmed_macos_chain_back_uses_only_helper_placement(void) {
     placements = 0;
     emitted_count = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, LEFT);
     CHECK(placements == 1 && placed_screen == 1 && placed_border == RIGHT &&
               placed_position > 46911 && placed_position < 46914,
@@ -1031,6 +1109,7 @@ static void test_macos_chain_fallbacks_once(void) {
     placement_query_available = false;
     emitted_count = 0;
     state.mouse_buttons = 1;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, RIGHT);
     CHECK(emitted_reports[0].mode == ABSOLUTE && emitted_reports[0].buttons == 1 &&
               emitted_reports[0].x == MAX_SCREEN_COORD && emitted_reports[0].y == 100,
@@ -1046,6 +1125,7 @@ static void test_macos_chain_fallbacks_once(void) {
     state.config.output[0].screen_index = 1;
     placement_query_available = true;
     emitted_count = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, RIGHT);
     const uint8_t query_id = state.cursor_crossing.query_id;
     mouse_crossing_query_unavailable(&state, 0, query_id);
@@ -1058,6 +1138,7 @@ static void test_macos_chain_fallbacks_once(void) {
     state.config.output[0].os = MACOS;
     state.config.output[0].screen_index = 1;
     emitted_count = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, RIGHT);
     const uint8_t timed_out_id = state.cursor_crossing.query_id;
     mouse_crossing_task(&state, 30000);
@@ -1074,6 +1155,7 @@ static void test_macos_chain_holds_only_position_while_pending(void) {
     device_t state = side_by_side_state();
     state.config.output[0].os = MACOS;
     placement_query_available = true;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, RIGHT);
     mouse_values_t movement = {
         .move_x = 40, .move_y = -30, .buttons = 1, .wheel = 2, .pan = -3,
@@ -1093,6 +1175,7 @@ static void test_macos_chain_requires_the_requested_placement_coordinate(void) {
     state.pointer_y = 12000;
     placement_query_available = true;
     emitted_count = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, RIGHT);
     CHECK(!apply_helper_cursor_position(&state, 0, 2, MIN_SCREEN_COORD, 20000,
                                         placement_query_id) &&
@@ -1110,6 +1193,7 @@ static void test_fast_diagonal_macos_chain_uses_correlated_placement(void) {
         device_t state = four_screen_corner_state(corner->horizontal, corner->vertical);
         state.pointer_x = corner->x;
         state.pointer_y = corner->y;
+        seam_ranges_answer_their_border(&state);
         global_state = state;
         output_switches = 0;
         emitted_count = 0;
@@ -1117,6 +1201,7 @@ static void test_fast_diagonal_macos_chain_uses_correlated_placement(void) {
         placement_query_available = false;
         mouse_values_t movement = {.move_x = corner->move_x, .move_y = corner->move_y};
         const enum screen_pos_e output_seam = update_mouse_position(&state, &movement);
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, output_seam);
         emitted_count = 0; /* Observe only the following local chain crossing. */
 
@@ -1124,6 +1209,7 @@ static void test_fast_diagonal_macos_chain_uses_correlated_placement(void) {
         movement = (mouse_values_t){.move_x = corner->move_x, .move_y = corner->move_y};
         const enum screen_pos_e chain_seam = update_mouse_position(&state, &movement);
         const int16_t preserved_along_edge = state.pointer_y;
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, chain_seam);
         const uint8_t expected_screen = state.config.output[1].screen_index == 1 ? 2 : 1;
         const uint16_t expected_position = (uint16_t)(
@@ -1152,9 +1238,11 @@ static void test_output_arrival_ignores_reverse_jitter_until_motion_turns_inward
     state.config.output[1].speed_y = 32;
     state.pointer_x = 6323;
     state.pointer_y = MAX_SCREEN_COORD;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     output_switches = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, BOTTOM);
     CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2,
           "arrival-jitter setup did not enter Windows screen 2");
@@ -1162,6 +1250,7 @@ static void test_output_arrival_ignores_reverse_jitter_until_motion_turns_inward
     mouse_values_t jitter = {.move_y = -3};
     const enum screen_pos_e bounced = update_mouse_position(&state, &jitter);
     if (bounced != NONE)
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, bounced);
     CHECK(bounced == NONE && state.active_output == 1,
           "tiny reverse jitter immediately bounced back across the output seam");
@@ -1192,9 +1281,11 @@ static void test_output_arrival_survives_perpendicular_monitor_crossing_jitter(v
     state.config.enable_acceleration = true;
     state.pointer_x = 16769;
     state.pointer_y = MAX_SCREEN_COORD;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     output_switches = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, BOTTOM);
     CHECK(state.active_output == 1 && state.config.output[1].screen_index == 1,
           "perpendicular-jitter setup did not enter Windows screen 1");
@@ -1205,6 +1296,7 @@ static void test_output_arrival_survives_perpendicular_monitor_crossing_jitter(v
     const enum screen_pos_e chain_seam = update_mouse_position(&state, &chain_motion);
     CHECK(chain_seam == RIGHT,
           "trace replay did not reach the adjacent Windows monitor");
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, chain_seam);
     CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2,
           "trace replay did not enter Windows screen 2");
@@ -1213,6 +1305,7 @@ static void test_output_arrival_survives_perpendicular_monitor_crossing_jitter(v
     mouse_values_t reverse_jitter = {.move_y = -1};
     const enum screen_pos_e bounced = update_mouse_position(&state, &reverse_jitter);
     if (bounced != NONE)
+        seam_ranges_answer_their_border(&state);
         do_screen_switch(&state, bounced);
     CHECK(bounced == NONE && state.active_output == 1,
           "perpendicular monitor crossing jitter cleared the output-arrival guard");
@@ -1229,6 +1322,7 @@ static void test_relative_source_query_retries_transient_interboard_pressure(voi
     source_queries = 0;
     output_switches = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(output_switches == 0 && source_queries == 1 &&
               state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
@@ -1257,6 +1351,7 @@ static void test_relative_source_query_pressure_has_a_bounded_fallback(void) {
     source_query_retries = 100;
     output_switches = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     mouse_crossing_task(&state, 30000);
     mouse_crossing_task(&state, 30001);
@@ -1272,6 +1367,7 @@ static void test_crossing_emits_source_park_and_maps_legacy_entry(void) {
     state.config.output[0].border = (border_size_t){0, 20000};
     state.config.output[1].border = (border_size_t){1000, 21000};
     emitted_count = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, LEFT);
     CHECK(emitted_count == 1 && emitted_outputs[0] == 0,
           "crossing did not park the source cursor before selecting the destination");
@@ -1326,10 +1422,12 @@ static void test_helper_free_mac_arrival_walks_to_the_mapped_screen(void) {
     state.pointer_x = MAX_SCREEN_COORD / 2;
     state.pointer_y = MIN_SCREEN_COORD;
     helper_absent[1] = true;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     emitted_count = 0;
     placements = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
 
     CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2,
@@ -1344,6 +1442,7 @@ static void test_helper_free_mac_arrival_walks_to_the_mapped_screen(void) {
     state.output_arrival_guard = DH_DIRECTION_NONE;
     state.pointer_y = MIN_SCREEN_COORD;
     emitted_count = 0;
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
     CHECK(state.config.output[1].screen_index == 1 && emitted_walk(1, 0, RIGHT),
           "helper-free Mac arrival did not walk from TL back to TR");
@@ -1360,9 +1459,11 @@ static void test_helper_free_windows_arrival_walks_from_the_main_screen(void) {
     state.pointer_x = MAX_SCREEN_COORD / 2;
     state.pointer_y = MAX_SCREEN_COORD;
     helper_absent[0] = true;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     emitted_count = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, BOTTOM);
 
     CHECK(state.active_output == 0 && state.config.output[0].screen_index == 2 &&
@@ -1406,9 +1507,11 @@ static void test_helper_free_legacy_windows_arrival_walks_from_the_main_screen(v
     state.pointer_x = MAX_SCREEN_COORD / 2;
     state.pointer_y = MAX_SCREEN_COORD;
     helper_absent[0] = true;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     emitted_count = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, BOTTOM);
 
     CHECK(state.active_output == 0 && state.config.output[0].screen_index == 2 &&
@@ -1423,10 +1526,12 @@ static void test_helper_arrival_does_not_walk(void) {
     state.config.output[0].screen_index = 2;
     state.relative_mouse = true;
     state.pointer_x = MAX_SCREEN_COORD / 2;
+    seam_ranges_answer_their_border(&state);
     global_state = state;
     emitted_count = 0;
     placements = 0;
 
+    seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
 
     CHECK(placements == 1 && emitted_count == 1,

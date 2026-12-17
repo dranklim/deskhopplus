@@ -6,17 +6,23 @@
 >
 > 在 DeskHopPlus v1.2 之上加了中文界面（默认中文、工具栏 EN / 中文 一键切换、语言记在 `localStorage`），v1.3 起再改一处固件配置：**每个输出可以按屏填各自的显示器分辨率**（`monitor_size[7]`）。2D 布局、helper 协议、剪贴板行为仍是上游原样。
 >
-> - 已编译固件：**[v1.3-zh-cn Release](https://github.com/dranklim/deskhopplus/releases/tag/v1.3-zh-cn)**（`deskhop.uf2`，单镜像，A/B 角色自动识别）
-> - **v1.3 相对上游 v1.2 的固件改动 —— 每屏一份几何（尺寸 + 位置，对应上游 #312 / #313）**：
+> - 已编译固件：**v1.4-zh-cn**（`deskhop.uf2`，单镜像，A/B 角色自动识别；1.3 的 Release 见 [v1.3-zh-cn](https://github.com/dranklim/deskhopplus/releases/tag/v1.3-zh-cn)）
+> - **v1.4 的固件改动 —— 每台电脑两条接缝（`CURRENT_CONFIG_VERSION` 17 → 18，旧配置自动迁移）**：
+>   一台电脑可以同时从**两条边**跨出去。配置页每个输出新增：「第二条接缝方向」（字段 209/214，左/右/上/下/无）、「接缝所在屏」（207/212）、「跨过去的落点屏」（208/213）、「第二条缝所在屏」（210/215）、「第二条缝落点屏」（211/216）；接缝分段每段新增「方向」（217–220 / 221–224），一段只回答一个跨越方向 —— 于是 `A副屏 | A主屏 | B副屏` 加上 `A主屏` 下面 `B主屏` 这种 T 形布局能配出来：
+>   * A：`Chain=Left`、`Border=Right`（接缝所在屏 1）、第二条缝 `Bottom`（所在屏 1、落点屏 2）
+>   * B：`Chain=Bottom`、`Border=Left`（所在屏 1）、第二条缝 `Top`（所在屏 2、落点屏 1）
+>   **「接缝所在屏」填了就以它为准**（不再套用旧规则"与链垂直就任意屏都能跨"），所以 A 副屏底边不会误跨到 B；填 0 就一直保持旧行为。落点屏 0 = 对侧记得的那块屏。旧配置迁移后：新字段全 0（还是那条缝、还是旧规则），每个已配置的分段拿到该输出的 `border_direction` 作为方向。
+>   版本 1.4（1104）、`config_t` 608 → 624、`output_t` 208 → 216；helper 协议没动。
+> - **v1.3 的固件改动 —— 每屏一份几何（尺寸 + 位置，对应上游 #312 / #313）**：
 >   `output_t` 的单一显示器尺寸改成 `monitor_size[7]`（**0 = 用主屏尺寸**），并新增 `monitor_offset[7]`（该屏在链的**横向**上相对主屏起点的像素偏移，**0 = 与主屏齐平**，可负）。Windows 相对模式的指针数学按当前屏的像素算；跨屏（同一台电脑内切屏）时，沿链方向的垂直坐标按「同一像素高度」换算并在不重叠时夹到屏边 —— 混分辨率 / 混高度的屏终于落点对。
 >   改的是配置结构，**`CURRENT_CONFIG_VERSION` 15 → 17 —— 但旧配置会被自动迁移过来（`src/config_migrate.c` + `src/include/config_legacy.h` 冻结的旧布局）：设置、热键、配对密钥与共享密钥全都保留，不用重配也不用手写配置文件**；新增的每屏尺寸/偏移从 0 起步（0 = 用主屏尺寸 / 与主屏齐平），旧版那一个 `monitor_width/height` 落到主屏。迁移只在内存里做、开机不写 flash，等你下次保存才落盘成新布局。配置页：「高级 → 按屏显示器尺寸与位置（0 = 用主屏尺寸，偏移以主屏为准）」填 `2–7 号屏 宽/高/偏移`；主屏尺寸仍在「指针速度」区选（或自动探测）。
 >   字段 id：尺寸 A 170–181 / B 182–193；偏移 A 194–199 / B 200–205（INT16）。固件版本 1.3（1103）；helper 协议没动，v1.2 的 helper 照旧能用。
->   跨**两台电脑**的接缝：默认仍是归一化 0–65535 + 接缝分段（seam ranges）；配置页「鼠标 → **接缝按物理像素对齐**」（字段 206，开/关）打开后，按每屏尺寸把落点算成「离屏顶同样的像素数」—— 1080 高屏上 270px 处跳到 1440 高屏仍是 270px（6144 而不是 8192）。任一侧没填尺寸就自动退回原映射；你手填的接缝分段仍然优先（那是更明确的指令）。这个字节取自 `_reserved` 的填充位，**`config_t` 尺寸没变、`CURRENT_CONFIG_VERSION` 仍是 17，老配置不需要迁移**。
+>   跨**两台电脑**的接缝：默认仍是归一化 0–65535 + 接缝分段（seam ranges）；配置页「鼠标 → **接缝按物理像素对齐**」（字段 206，开/关）打开后，按每屏尺寸把落点算成「离屏顶同样的像素数」—— 1080 高屏上 270px 处跳到 1440 高屏仍是 270px（6144 而不是 8192）。任一侧没填尺寸就自动退回原映射；你手填的接缝分段仍然优先（那是更明确的指令）。这个字节取自 `_reserved` 的填充位，**v1.3 里 `config_t` 尺寸没变、版本仍是 17，老配置不需要迁移**（v1.4 为两条接缝升到 18，但迁移会保留它）。
 > - 改了什么：`webconfig/templates/i18n.js`（191 条 slug→中文）、`i18n.js` 被 `script.js` 顶部 include、`main.html` / `form.html` 挂 `data-i18n`、`page.js` / `layout.js` / `script.js` 的动态文案走 `I18N.t()`
 > - 改了配置页之后：`cd webconfig && python3 render.py && python3 check-i18n.py`（漏翻退出码非 0，0 才算过）→ 回仓库根 `./tools/build.sh fw`
 > - 主机测试：`cmake -S tests -B tests/build -G Ninja && cmake --build tests/build && ctest --test-dir tests/build` —— 53 项全过（`webconfig_chrome_test` 需要 Chrome，本地跳过）；`crossing_model_test` 里跑的是真跨屏代码 + 一个假世界，已扩成**每屏各有尺寸与偏移**
 > - 接缝开关的实测：`screen_geometry_test` 12 组（含 1080↔1440 往返、超界夹到屏底、只用当前屏尺寸）；`sim/` 里第 5 个端到端场景（页面写字段 206 → 存盘 → 重启 → 跨到另一台电脑，开=6144 / 关=8192）；ARM 字段表 dump：207 条里 183 条有效、id 0–206 无重复，206 的 offset 690 − 88 = 602 = `offsetof(config_t, seam_pixel_aligned)`。
-> - **没有板子也能跑固件**：`cmake -S sim -B sim/build -G Ninja && cmake --build sim/build && ctest --test-dir sim/build --output-on-failure` —— `sim/` 把 `src/` 全部编成主机可执行文件（假 pico-sdk 头 + 文件级 flash 语义 + 抓取 HID 报告），端到端验证五件事：① 配置页写字段 → `handle_api_msgs` → `save_config` 落 flash → 重启读回；② 老固件（v15）的字节被迁移、设置与配对保留、开机不写 flash；③ 队列里的鼠标报告经 `process_mouse_queue_task` 出 USB；④ 存进 flash 的每屏几何在真实跨屏里生效（1080 → 1440 带 200px 偏移，8192 落成 10696）；⑤ 接缝开关：写字段 206 存盘重启后跨到另一台电脑，开 = 6144（同像素高度）、关 = 8192（原比例）。`sim_hw.c` 是 RP2040 的替身，不是模拟器：没有 PIO / USB 栈 / 第二核，所以它证明的是**固件自己的路径通了**，不是真机行为。
+> - **没有板子也能跑固件**：`cmake -S sim -B sim/build -G Ninja && cmake --build sim/build && ctest --test-dir sim/build --output-on-failure` —— `sim/` 把 `src/` 全部编成主机可执行文件（假 pico-sdk 头 + 文件级 flash 语义 + 抓取 HID 报告），端到端验证六件事：① 配置页写字段 → `handle_api_msgs` → `save_config` 落 flash → 重启读回；② 老固件（v15）的字节被迁移、设置与配对保留、开机不写 flash；③ 队列里的鼠标报告经 `process_mouse_queue_task` 出 USB；④ 存进 flash 的每屏几何在真实跨屏里生效（1080 → 1440 带 200px 偏移，8192 落成 10696）；⑤ 接缝开关：写字段 206 存盘重启后跨到另一台电脑，开 = 6144（同像素高度）、关 = 8192（原比例）；⑥ 两条接缝的 T 形布局：滑到 A 主屏右边 → 落到 B 的屏 1、滑到 A 主屏下边 → 落到 B 的屏 2、**从 A 副屏下边滑下去不跨任何东西**（这条边没有缝）、B 屏 1 往左与 B 屏 2 往上各自跨回 A 主屏、A 主屏往左仍在链内走到副屏。`sim_hw.c` 是 RP2040 的替身，不是模拟器：没有 PIO / USB 栈 / 第二核，所以它证明的是**固件自己的路径通了**，不是真机行为。
 > - 与上游同步：`git fetch origin main && git merge origin/main`（`origin` = `myn/deskhopplus`），冲突只可能落在配置页那几个文件
 >
 > 下面正文是上游 DeskHopPlus 的原文，未改动。
