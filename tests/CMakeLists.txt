@@ -121,6 +121,10 @@ add_executable(place_test place_test.c ${CORE}/dh_place.c)
 target_include_directories(place_test PRIVATE ${CORE})
 add_test(NAME place_test COMMAND place_test)
 
+add_executable(config_frame_test config_frame_test.c ${CORE}/dh_config_frame.c)
+target_include_directories(config_frame_test PRIVATE ${CORE})
+add_test(NAME config_frame_test COMMAND config_frame_test)
+
 add_executable(cursor_position_test cursor_position_test.c
                cursor_trace_adapter_stub.c
                ${CMAKE_CURRENT_SOURCE_DIR}/../src/cursor_position.c

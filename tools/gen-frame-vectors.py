@@ -362,6 +362,24 @@ def build():
     v.append(("hello_refused_version", frame(0x0B, struct.pack("<QHB", CORRELATION, PROTO_VERSION, 2))))
     v.append(("hello_refused_unpaired", frame(0x0B, struct.pack("<QHB", CORRELATION, PROTO_VERSION, 3))))
 
+    # --- config over the helper session -------------------------------------
+    # One field per frame: six types in the session band (0x12-0x17), asked and
+    # answered between one helper and its own board. The value slot is eight
+    # bytes whatever the field's own length, and the reply carries a status, so
+    # a field this firmware does not know is refused rather than answered with
+    # zeroes a page would show as a setting.
+    v.append(("cfg_get_field207", frame(0x12, bytes([207]), K_H2B, 13)))
+    v.append(("cfg_value_ok", frame(0x13, struct.pack("<BB8s", 207, 0, bytes([5, 0, 0, 0, 0, 0, 0, 0])),
+                                    K_B2H, 13)))
+    v.append(("cfg_value_unknown_field",
+              frame(0x13, struct.pack("<BB8s", 250, 1, bytes(8)), K_B2H, 14)))
+    v.append(("cfg_set_field17", frame(0x14, struct.pack("<B8s", 17, bytes([5, 0, 0, 0, 0, 0, 0, 0])),
+                                      K_H2B, 14)))
+    v.append(("cfg_set_ack_ok", frame(0x15, bytes([17, 0]), K_B2H, 15)))
+    v.append(("cfg_set_ack_readonly", frame(0x15, bytes([0, 2]), K_B2H, 16)))
+    v.append(("cfg_save", frame(0x16, b"", K_H2B, 15)))
+    v.append(("cfg_save_ack_ok", frame(0x17, bytes([0]), K_B2H, 17)))
+
     # --- placement ----------------------------------------------------------
     v.append(("place_chain2_mid", frame(0x20, struct.pack("<BBH", 2, 1, 0x8000), K_B2H, 6)))
     v.append(("pos_query", frame(0x21, b"", K_B2H, 7)))

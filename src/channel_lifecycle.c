@@ -5,6 +5,7 @@
 
 #include <string.h>
 
+#include "dh_config_frame.h"
 #include "dh_place.h"
 
 dh_outq *channel_lifecycle_output(channel_lifecycle *c, uint8_t index) {
@@ -182,18 +183,27 @@ static void relay_to_peer(channel_lifecycle *c, const dh_frame_view *frame, cons
 
 static void on_frame(channel_lifecycle *c, const dh_frame_view *frame, uint32_t now,
                      void *context) {
-    if (dh_msg_is_bulk(frame->hdr.type) || frame->hdr.type == DH_MSG_HOST_SLEEP ||
-        (frame->hdr.type >= DH_MSG_PLACE && frame->hdr.type <= DH_MSG_POS_RESPONSE)) {
+    const uint8_t type = frame->hdr.type;
+    if (dh_msg_is_bulk(type) || type == DH_MSG_HOST_SLEEP ||
+        dh_msg_is_config(type) || (type >= DH_MSG_PLACE && type <= DH_MSG_POS_RESPONSE)) {
         const uint8_t *body = NULL;
         size_t body_len = 0;
         if (dh_session_authenticate(&c->session, frame, now, &body, &body_len) != DH_AUTH_OK)
             return;
-        if (dh_msg_is_bulk(frame->hdr.type))
+        if (dh_msg_is_bulk(type))
             relay_to_peer(c, frame, body, body_len);
-        else if (frame->hdr.type == DH_MSG_POS_RESPONSE)
+        else if (type == DH_MSG_POS_RESPONSE)
             channel_lifecycle_position(context, body, body_len);
-        else if (frame->hdr.type == DH_MSG_HOST_SLEEP && body_len == 1)
+        else if (type == DH_MSG_HOST_SLEEP && body_len == 1)
             channel_lifecycle_host_sleep(context, body[0] != 0);
+        else if (dh_msg_is_config(type)) {
+            /* One helper and one board: the config frames have no path to the
+               peer board, which is why they are in the session band and not
+               above the bulk base. A helper sending a reply type back is not a
+               question, and is dropped rather than answered. */
+            if (type == DH_MSG_CFG_GET || type == DH_MSG_CFG_SET || type == DH_MSG_CFG_SAVE)
+                channel_lifecycle_config_frame(context, type, body, body_len);
+        }
         return;
     }
     channel_lifecycle_on_frame(c, frame, now);
@@ -285,6 +295,24 @@ bool channel_lifecycle_emit_placement(channel_lifecycle *c, uint8_t type, const 
     if (body_len > DH_PLACE_BODY_SIZE)
         return false;
     uint8_t frame_bytes[DH_FRAME_HEADER_SIZE + DH_FRAME_AUTH_PREFIX_SIZE + DH_PLACE_BODY_SIZE];
+    size_t frame_len = 0;
+    const dh_frame_view frame = {
+        .hdr = {.type = type, .flags = 0, .len = (uint16_t)body_len},
+        .payload = body,
+    };
+    return dh_session_emit_relayed(&c->session, &frame, frame_bytes, sizeof frame_bytes,
+                                   &frame_len) == DH_FRAME_OK &&
+           channel_lifecycle_queue(c, frame_bytes, frame_len, now);
+}
+
+/* The same frame, sized for the longest body any of these frames carries: a
+   config value is ten bytes, a placement five. */
+bool channel_lifecycle_emit_config(channel_lifecycle *c, uint8_t type, const uint8_t *body,
+                                   size_t body_len, uint32_t now) {
+    if (body_len > DH_CFG_VALUE_BODY_SIZE)
+        return false;
+    uint8_t frame_bytes[DH_FRAME_HEADER_SIZE + DH_FRAME_AUTH_PREFIX_SIZE +
+                        DH_CFG_VALUE_BODY_SIZE];
     size_t frame_len = 0;
     const dh_frame_view frame = {
         .hdr = {.type = type, .flags = 0, .len = (uint16_t)body_len},
