@@ -50,6 +50,10 @@ async function helperSend(report) {
     const answer = await helperPost(`/api/field?id=${key}`);
     if (answer.status === 0)
       await helperDeliverValue(key, answer.value);
+    else if (answer.status === 4)
+      /* 4 is the helper's own refusal: no session, a request already in flight,
+         or the board did not answer inside its window. */
+      throw new Error('the board did not answer');
     return;
   }
   if (type === packetType.setValMsg) {
@@ -69,16 +73,42 @@ async function helperSend(report) {
   console.warn('the helper does not carry this report', type);
 }
 
+/* Both languages, because the fallback strings on the drive's page are its
+   templates' and this file has none. */
+function helperWords(chinese, english) {
+  return (typeof I18N !== 'undefined' && I18N.lang === 'zh') ? chinese : english;
+}
+
+/* The one thing this transport cannot tell from a value: a board that does not
+   answer at all. Firmware before v1.4 has no config frames on the session, and
+   an unknown frame is dropped rather than answered — so the page would sit
+   through one timeout per field and show nothing, connected. */
+function helperSilent() {
+  setConnected(false);
+  const words = document.getElementById('connection');
+  words.dataset.on = '';
+  words.textContent = helperWords(
+    '板子没有回答：这页需要 v1.4 及以上的固件。',
+    'The board did not answer: this page needs firmware v1.4 or newer.');
+}
+
 /* One report per field the page shows, the way the drive's page gets one per
-   field from the board. */
+   field from the board. A board that stays silent ends it at the first field
+   rather than at the hundred-and-fortieth. */
 async function readHandler() {
   if (!device || !device.opened)
     await connectHandler();
   const keys = new Set();
   document.querySelectorAll('[data-key]')
     .forEach(element => keys.add(Number(element.getAttribute('data-key'))));
-  for (const key of keys)
-    await sendReport(packetType.getValMsg, [key]);
+  for (const key of keys) {
+    try {
+      await sendReport(packetType.getValMsg, [key]);
+    } catch (error) {
+      helperSilent();
+      return;
+    }
+  }
 }
 
 /* Whether the helper has its board is the helper's to say: this page cannot
