@@ -517,11 +517,9 @@ html = html.replace('</body>', `<script>
 })().catch(error => {document.documentElement.dataset.error = String(error) + ' @ ' + (error.stack || '');});
 </script></body>`);
 fs.writeFileSync(file, html);
-// All widths share one deadline inside ctest's TIMEOUT 40, so a stall reports
-// its width and stage before ctest kills the run.
 // All widths share one deadline inside ctest's TIMEOUT, so a stall reports its
-// width and stage before ctest kills the run. Six launches at about 8 s each do
-// not fit in 35 s; the deadline and the ctest timeout are a pair.
+// width and stage before ctest kills the run. Six launches at about 8 s each
+// do not fit in 35 s; the deadline and the ctest timeout are a pair.
 const deadline = Date.now()+110000;
 // A killed Node leaves a pipe-mode Chrome running, so a stop takes it too.
 let running;
@@ -535,7 +533,11 @@ function pageDom(width, dark) {
   return new Promise((resolve, reject) => {
     const child = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--no-first-run',
       '--no-default-browser-check', '--user-data-dir='+path.join(dir,'profile-'+width+(dark ? '-dark' : '')),
-      '--window-size='+width+',1000', ...(dark ? ['--force-dark-mode'] : []),
+      // --window-size is the viewport only where scrollbars take no room (Linux
+      // headless). On Windows a vertical scrollbar is 16 px of it, so the page
+      // laid out 16 px narrower than asked and the breakpoint checks were reading
+      // the wrong layout (CI's Windows job caught it). No scrollbars, no 16 px.
+      '--hide-scrollbars', '--window-size='+width+',1000', ...(dark ? ['--force-dark-mode'] : []),
       '--remote-debugging-pipe', url], {stdio:['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
     // stage names the last step reached, so a timeout says where it stopped.
     running = child;
@@ -591,8 +593,10 @@ function pageDom(width, dark) {
     for (const [width, dark] of [[1209], [1209, true], [801], [800], [640], [600]]) {
       const label = width+'px'+(dark ? ' dark' : '');
       const dom = await pageDom(width, dark);
+      const viewport = (dom.match(/data-viewport="(\d+)"/) || [])[1];
       if (!dom.includes('data-viewport="'+width+'"') || !dom.includes('data-layout-test="passed"') || /<html[^>]*data-error=/.test(dom))
-        throw Error('Chrome page checks failed at '+label+': '+dom.match(/<html[^>]*>|<body[^>]*>/g));
+        throw Error('Chrome page checks failed at '+label+(viewport ? ' (the page saw a '+viewport+'px viewport)' : '')+
+                    ': '+dom.match(/<html[^>]*>|<body[^>]*>/g));
       console.log('webconfig_chrome_test: sections, selection, Read, Advanced, field fit, seam clearance, gestures, unsaved count, refusal strip and service guard passed at '+label);
     }
   } finally {
