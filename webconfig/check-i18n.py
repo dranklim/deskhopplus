@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Derek Reynolds
 """校验配置页的中文翻译覆盖率：页面里每个 data-i18n* slug 都必须在字典里。
 
 用法（在 webconfig/ 目录）：
