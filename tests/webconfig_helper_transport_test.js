@@ -213,6 +213,21 @@ function check(condition, message) {
   check(context.api.connectedOn === 0, 'a silent board left the page looking connected');
   silent = false;
 
+  // The page's own way out: it says goodbye now instead of when the tab closes,
+  // and the beat stops asking a socket that is already down.
+  silent = false;
+  connected = 1;
+  vm.runInContext('device = null;', context);
+  await context.api.connectHandler();
+  requests.length = 0;
+  states.length = 0;
+  await vm.runInContext('helperExit()', context);
+  check(requests.length === 1 && requests[0].path === '/api/close',
+    `the exit button did not say goodbye as /api/close (${requests.map(r => r.path).join(',')})`);
+  check(context.api.connectedOn === 0, 'after exiting the page still claimed to be connected');
+  await vm.runInContext('helperBeat()', context);
+  check(states.length === 0, 'the beat asked the state of a socket the page had put down');
+
   // The helper serves the page only while it is being used, so the page has to
   // keep that socket alive while its tab is here, and say when the tab goes.
   const transport = scripts.join('\n');

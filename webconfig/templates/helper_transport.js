@@ -238,18 +238,53 @@ async function connectHandler() {
    page keeps it alive while the tab is here, and says when the tab is gone. */
 const helperBeatMs = 5000;
 
+/* Set once the page has said goodbye: the beat must not ask a socket that is
+   gone, and must not write its answer over the words the exit left behind. */
+let helperExited = false;
+
 async function helperBeat() {
+  if (helperExited) return;
   let on = false;
   try {
     on = await helperConnected();
   } catch (error) {
     on = false;
   }
+  if (helperExited) return;
   if (on !== connected()) setConnected(on);
+}
+
+/* The goodbye, now rather than when the tab closes: the same request the page
+   sends on pagehide, so a finished config page puts the socket down without
+   anyone hunting for the tab's close button. */
+async function helperExit() {
+  helperExited = true;
+  try {
+    await helperPost('/api/close');
+  } catch (error) {
+    /* Already gone — the helper's idle window, or a second press. Nothing is
+       left to ask either way. */
+  }
+  setConnected(false);
+  const stopped = document.getElementById('helper-stopped');
+  if (stopped) stopped.hidden = false;
+  const button = document.querySelector('[data-helper-exit]');
+  if (button) button.disabled = true;
+}
+
+/* The button is in the page's own toolbar, hidden: only this page has a helper
+   to stop, and the board's Exit (rebootHandler) is a different thing — it
+   leaves the board's config mode. */
+function helperShowExitButton() {
+  const button = document.querySelector('[data-helper-exit]');
+  if (!button) return;
+  button.hidden = false;
+  button.addEventListener('click', helperExit);
 }
 
 window.addEventListener('load', () => {
   helperHideUnsupported();
+  helperShowExitButton();
   connectHandler().catch(error => console.error('helper transport', error));
   setInterval(helperBeat, helperBeatMs);
 });
