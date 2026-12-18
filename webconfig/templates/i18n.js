@@ -28,6 +28,8 @@ const I18N = (function () {
     "ui:read": "读取",
     "ui:save": "保存",
     "ui:exit": "退出",
+    "ui:exitHelper": "退出配置",
+    "ui:helperStopped": "配置服务已停止，可以关闭此标签",
     "ui:notConnected": "未连接",
     "ui:connectedConfig": "已连接 — 配置模式",
     "ui:connectedConfigError": "未连接 — ",
