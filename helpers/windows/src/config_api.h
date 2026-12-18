@@ -14,6 +14,8 @@
  *
  *   GET  /                    the page
  *   GET  /api/state           whether the helper has its board, in JSON
+ *   POST /api/close           the page is gone: put the socket away (the helper
+ *                             serves the page only while it is being used)
  *   POST /api/field?id=N      one field's value
  *   POST /api/field?id=N&value=B0,B1,...   write one field
  *   POST /api/save            write the config to flash
@@ -42,7 +44,7 @@ struct ApiRequest {
 };
 
 struct ApiAction {
-    enum class Kind { Page, State, Read, Write, Save, Service, Trace, NotFound, BadRequest };
+    enum class Kind { Page, State, Close, Read, Write, Save, Service, Trace, NotFound, BadRequest };
 
     Kind kind = Kind::NotFound;
     uint8_t id = 0;

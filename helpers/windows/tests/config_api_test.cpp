@@ -46,11 +46,16 @@ int main() {
     CHECK(trace.kind == ApiAction::Kind::Trace, "a trace question is not a trace question");
     CHECK(trace.id == 255 && trace.half == 1, "the trace question lost its record or its half");
     CHECK(parse("GET", "/api/state").kind == ApiAction::Kind::State, "the state is not the state");
+    /* The page's goodbye: the helper serves it only while it is being used, and
+       this is what tells the helper the tab has closed. */
+    CHECK(parse("POST", "/api/close").kind == ApiAction::Kind::Close,
+          "the page's goodbye is not a goodbye");
     CHECK(deskhop::config_api_state(true) == "{\"connected\":1}", "the state is not what the page reads");
     CHECK(deskhop::config_api_state(false) == "{\"connected\":0}", "a missing board is not reported");
 
     /* Whatever is not one of those is refused, and a refusal names itself. */
     CHECK(parse("GET", "/api/field?id=1").kind == ApiAction::Kind::NotFound, "a GET to the API was answered");
+    CHECK(parse("GET", "/api/close").kind == ApiAction::Kind::NotFound, "a GET to close was answered");
     CHECK(parse("POST", "/nonsense").kind == ApiAction::Kind::NotFound, "an unknown path was answered");
     CHECK(parse("POST", "/api/field").kind == ApiAction::Kind::BadRequest, "a field request with no id was answered");
     CHECK(parse("POST", "/api/service").kind == ApiAction::Kind::BadRequest, "a service with no command was answered");

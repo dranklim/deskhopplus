@@ -68,6 +68,14 @@ std::string response(const char *status, const std::string &type, const std::str
            "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + body;
 }
 
+/* Monotonic milliseconds, for the idle clock: what the page asked and when. */
+uint64_t monotonic_ms() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
 bool winsock_ready(std::function<void(const std::string &)> &log) {
     static std::once_flag once;
     static bool ok = false;
@@ -113,6 +121,10 @@ bool ConfigHttp::start() {
         }
         listener_ = static_cast<uintptr_t>(listener);
         port_ = ntohs(bound.sin_port);
+        /* The idle clock starts now: a socket no browser ever reaches goes away
+           on its own instead of listening for the rest of the session. */
+        last_request_ms_.store(monotonic_ms());
+        close_asked_.store(false);
         running_ = true;
         thread_ = std::thread([this] { serve(); });
         log_("config page: http://127.0.0.1:" + std::to_string(port_) + "/");
@@ -135,6 +147,12 @@ void ConfigHttp::stop() {
     if (thread_.joinable()) thread_.join();
 }
 
+bool ConfigHttp::idle_for(uint64_t milliseconds) const {
+    const uint64_t last = last_request_ms_.load();
+    if (last == 0) return false;
+    return monotonic_ms() - last >= milliseconds;
+}
+
 void ConfigHttp::serve() {
     while (running_) {
         const SOCKET client = accept(static_cast<SOCKET>(listener_), nullptr, nullptr);
@@ -151,8 +169,16 @@ void ConfigHttp::answer_client(uintptr_t client_handle) {
     const SOCKET client = static_cast<SOCKET>(client_handle);
     ApiRequest request;
     if (!read_request(client, request)) return;
+    last_request_ms_.store(monotonic_ms());
 
     ApiAction action = config_api_parse(request);
+    if (action.kind == ApiAction::Kind::Close) {
+        /* The page said it is gone. The answer is written before the socket goes
+           down, which the main loop does on its next tick. */
+        close_asked_.store(true);
+        send_all(client, response("200 OK", "application/json", "{\"status\":0}"));
+        return;
+    }
     if (action.kind == ApiAction::Kind::Page) {
         send_all(client, response("200 OK", "text/html; charset=utf-8", page_));
         return;

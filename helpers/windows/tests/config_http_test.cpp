@@ -94,6 +94,10 @@ int main() {
     }
     const uint16_t port = http.port();
 
+    /* The idle clock starts with the socket, so a server no browser ever reaches
+       does not sit listening for the rest of the session. */
+    CHECK(http.idle_for(0), "the idle clock does not start with the socket");
+
     std::string answer = ask(port, "GET", "/api/state");
     CHECK(status_of(answer).find("200 OK") != std::string::npos, "the state is not answered 200");
     CHECK(body_of(answer) == "{\"connected\":1}",
@@ -134,6 +138,16 @@ int main() {
     answer = ask(port, "POST", "/api/field");
     CHECK(status_of(answer).find("400") != std::string::npos, "a field request with no id is not a 400");
     CHECK(handed == 2, "and it never reached the board");
+
+    /* The page is served only while it is being used: a tab that has just been
+       talking is not idle, and its goodbye is what asks for the socket to go. */
+    CHECK(!http.close_asked(), "the socket was to be put away before the page said goodbye");
+    CHECK(!http.idle_for(30000), "a page that was just answered counts as idle");
+    answer = ask(port, "POST", "/api/close");
+    CHECK(status_of(answer).find("200 OK") != std::string::npos, "the goodbye is not answered");
+    CHECK(http.close_asked(), "the goodbye did not ask for the socket to be put away");
+    CHECK(handed == 2, "and the goodbye never reached the board");
+    CHECK(http.idle_for(0), "a page that was just answered counts as idle");
 
     http.stop();
     WSACleanup();
