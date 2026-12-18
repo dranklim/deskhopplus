@@ -175,6 +175,19 @@ static inline bool dh_msg_is_bulk(uint8_t type) {
  * true for them if they had been placed above 0x30, and the relay would hand a
  * helper's setting change to the peer board.
  */
+/*
+ * The request half of the config band: what a helper asks the board with, as
+ * against the board's own answers. The board's dispatcher forwards only these to
+ * the config handler, so a reply type a helper sends back is dropped instead of
+ * answered — and every request the page can make has to be listed here, or its
+ * only answer is silence. That is what happened to the service frames: the
+ * handler knew them, the dispatcher never let them through.
+ */
+static inline bool dh_msg_is_config_request(uint8_t type) {
+    return type == DH_MSG_CFG_GET || type == DH_MSG_CFG_SET || type == DH_MSG_CFG_SAVE ||
+           type == DH_MSG_CFG_SERVICE || type == DH_MSG_CFG_TRACE;
+}
+
 static inline bool dh_msg_is_config(uint8_t type) {
     return type >= DH_MSG_CFG_GET && type <= DH_MSG_CFG_TRACE_ACK;
 }
