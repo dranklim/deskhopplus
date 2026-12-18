@@ -143,6 +143,18 @@ if(MSVC)
 endif()
 add_test(NAME config_service COMMAND config_service_test)
 
+# The helper's own HTTP surface over a real loopback socket: the page it serves,
+# the answer to /api/state (the helper's to give, not the board's — routed to the
+# board it was a refusal, and the page showed "not connected" for ever), and the
+# requests that never reach the board at all.
+add_executable(config_http_test tests/config_http_test.cpp src/config_http.cpp src/config_api.cpp)
+target_link_libraries(config_http_test PRIVATE dhcore ws2_32)
+target_include_directories(config_http_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+  target_compile_options(config_http_test PRIVATE /WX)
+endif()
+add_test(NAME config_http COMMAND config_http_test)
+
 add_executable(clipboard_update_test tests/clipboard_update_test.cpp)
 target_include_directories(clipboard_update_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(MSVC)

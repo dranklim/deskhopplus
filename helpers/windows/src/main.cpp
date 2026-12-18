@@ -274,6 +274,10 @@ class Helper : public HelperEffects {
     std::unique_ptr<ConfigHttp> config_http_;
     std::mutex config_mutex_;
     std::deque<std::function<void()>> config_jobs_;
+    /* What the config page is told about the connection: written on the main
+       loop each tick, read by the HTTP thread, which may not touch the
+       session. */
+    std::atomic<bool> config_connected_{false};
     std::map<uint32_t, ConfigHttp::Reply> config_replies_;
     HidTransport transport_;
     Tray tray_;
@@ -685,6 +689,9 @@ void Helper::tick(uint32_t now, bool nested) {
     last_tick_ = now;
     feed(session_->tick(now));
     if (config_service_) config_service_->tick(now);
+    /* The same test a CFG_* frame goes through, so the page is never told it
+       has a board that would then refuse every field. */
+    config_connected_.store(session_->can_send_bulk());
     /* A chance to push the next credit-gated batch. On the tick as well
        as on arriving frames, so a transfer whose last credit grant was
        lost still finishes rather than sitting still. */
@@ -793,7 +800,8 @@ void Helper::abandon_prefetched_image() {
  */
 void Helper::start_config_page() {
     config_http_ = std::make_unique<ConfigHttp>(
-        std::string(kConfigPage), kConfigPort, [this](const std::string &message) { log(message); },
+        std::string(kConfigPage), kConfigPort, [this] { return config_connected_.load(); },
+        [this](const std::string &message) { log(message); },
         [this](const ApiRequest &request, ConfigHttp::Reply reply) {
             /* The HTTP thread never touches the session: the request is queued
                for the main loop and the reply is called from there. */

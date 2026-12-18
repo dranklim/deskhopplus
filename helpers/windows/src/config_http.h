@@ -36,10 +36,14 @@ class ConfigHttp {
     using Reply = std::function<void(std::string)>;
     using Handler = std::function<void(const ApiRequest &, Reply)>;
 
+    /* Whether the helper has its board, for /api/state. Called from the HTTP
+       thread, so it reads what the main loop publishes, not the session. */
+    using Connected = std::function<bool()>;
+
     /* `wanted_port` is tried first; 0 or a taken port binds an ephemeral one.
        The port actually bound is `port()` once start() has returned true. */
-    ConfigHttp(std::string page, uint16_t wanted_port, std::function<void(const std::string &)> log,
-               Handler handler);
+    ConfigHttp(std::string page, uint16_t wanted_port, Connected connected,
+               std::function<void(const std::string &)> log, Handler handler);
     ~ConfigHttp();
 
     bool start();
@@ -53,6 +57,7 @@ class ConfigHttp {
 
     std::string page_;
     uint16_t wanted_port_;
+    Connected connected_;
     std::function<void(const std::string &)> log_;
     Handler handler_;
 

@@ -81,10 +81,11 @@ bool winsock_ready(std::function<void(const std::string &)> &log) {
 
 } // namespace
 
-ConfigHttp::ConfigHttp(std::string page, uint16_t wanted_port,
+ConfigHttp::ConfigHttp(std::string page, uint16_t wanted_port, Connected connected,
                        std::function<void(const std::string &)> log, Handler handler)
-    : page_(std::move(page)), wanted_port_(wanted_port), log_(std::move(log)),
-      handler_(std::move(handler)), listener_(static_cast<uintptr_t>(INVALID_SOCKET)) {}
+    : page_(std::move(page)), wanted_port_(wanted_port), connected_(std::move(connected)),
+      log_(std::move(log)), handler_(std::move(handler)),
+      listener_(static_cast<uintptr_t>(INVALID_SOCKET)) {}
 
 ConfigHttp::~ConfigHttp() { stop(); }
 
@@ -154,6 +155,14 @@ void ConfigHttp::answer_client(uintptr_t client_handle) {
     ApiAction action = config_api_parse(request);
     if (action.kind == ApiAction::Kind::Page) {
         send_all(client, response("200 OK", "text/html; charset=utf-8", page_));
+        return;
+    }
+    /* The one question the helper answers itself, and the one the page asks
+       before it asks for a field. Handed to the handler it was a field request
+       with no id — a refusal, which the page read as "not connected" and never
+       retried. It was exactly that on both branches. */
+    if (action.kind == ApiAction::Kind::State) {
+        send_all(client, response("200 OK", "application/json", config_api_state(connected_())));
         return;
     }
     if (action.kind == ApiAction::Kind::NotFound) {
