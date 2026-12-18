@@ -33,6 +33,9 @@ void screenlock_hotkey_handler(device_t *, hid_keyboard_report_t *);
 void switchlock_hotkey_handler(device_t *, hid_keyboard_report_t *);
 void toggle_gaming_mode_handler(device_t *, hid_keyboard_report_t *);
 void wipe_config_hotkey_handler(device_t *, hid_keyboard_report_t *);
+/* The erase itself, for a caller that is not a hotkey: the config page's
+   Wipe and the helper's service frame both go through here. */
+void wipe_config_from_host(device_t *);
 void pair_hotkey_handler(device_t *, hid_keyboard_report_t *);
 
 /*==============================================================================
@@ -58,6 +61,8 @@ void handle_sleep_sync_msg(uart_packet_t *, device_t *);
 void handle_flash_led_msg(uart_packet_t *, device_t *);
 void handle_fw_upgrade_msg(uart_packet_t *, device_t *);
 void request_bootsel(device_t *);
+/* One cursor-trace answer, as the vendor reply and CFG_TRACE both carry it. */
+bool cursor_trace_answer(uint8_t index, uint8_t half, uint8_t out[8]);
 #define BOOTSEL_GRACE_US (50u * 1000u) // Time for a key-up report to leave before BOOTSEL (#273)
 void handle_toggle_gaming_msg(uart_packet_t *, device_t *);
 void handle_heartbeat_msg(uart_packet_t *, device_t *);

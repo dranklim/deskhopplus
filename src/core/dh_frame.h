@@ -41,7 +41,7 @@ extern "C" {
  *   placement 0x20-0x2F
  *   bulk      0x30-0x3F
  *
- * The config frames (0x12-0x17) sit in the session band on purpose: they are
+ * The config frames (0x12-0x1B) sit in the session band on purpose: they are
  * one helper and one board, asked and answered inside a live session, which is
  * what HOST_SLEEP is too. They are NOT above 0x30 — dh_msg_is_bulk() is a
  * single comparison and would relay them to the peer board.
@@ -66,6 +66,10 @@ extern "C" {
     X(DH_MSG_CFG_SET_ACK, 0x15)      \
     X(DH_MSG_CFG_SAVE, 0x16)         \
     X(DH_MSG_CFG_SAVE_ACK, 0x17)     \
+    X(DH_MSG_CFG_SERVICE, 0x18)      \
+    X(DH_MSG_CFG_SERVICE_ACK, 0x19)  \
+    X(DH_MSG_CFG_TRACE, 0x1A)        \
+    X(DH_MSG_CFG_TRACE_ACK, 0x1B)    \
     X(DH_MSG_PLACE, 0x20)            \
     X(DH_MSG_POS_QUERY, 0x21)        \
     X(DH_MSG_POS_RESPONSE, 0x22)     \
@@ -166,13 +170,13 @@ static inline bool dh_msg_is_bulk(uint8_t type) {
 }
 
 /*
- * The config frames ride the session band (0x12-0x17), so this is a range test
+ * The config frames ride the session band (0x12-0x1B), so this is a range test
  * and not a comparison against the bulk base: dh_msg_is_bulk() would answer
  * true for them if they had been placed above 0x30, and the relay would hand a
  * helper's setting change to the peer board.
  */
 static inline bool dh_msg_is_config(uint8_t type) {
-    return type >= DH_MSG_CFG_GET && type <= DH_MSG_CFG_SAVE_ACK;
+    return type >= DH_MSG_CFG_GET && type <= DH_MSG_CFG_TRACE_ACK;
 }
 
 /*

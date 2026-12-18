@@ -4,7 +4,7 @@
 #pragma once
 /*
  * Config over the helper session: one field per frame (CFG_GET / CFG_SET /
- * CFG_SAVE, docs/protocol.md 0x12-0x17).
+ * CFG_SAVE, docs/protocol.md 0x12-0x19).
  *
  * The frames carry the field's id and no correlation id of their own, so the
  * rule here is one request in flight at a time and an answer that has to match
@@ -55,6 +55,12 @@ class ConfigService {
     uint32_t read(uint8_t id, uint32_t now_ms);
     uint32_t write(uint8_t id, const uint8_t *value, size_t len, uint32_t now_ms);
     uint32_t save(uint32_t now_ms);
+    /* One of DH_CFG_SERVICE_*: the service buttons the drive's page sends as
+       vendor packets, which the board only takes in config mode. */
+    uint32_t service(uint8_t service, uint32_t now_ms);
+    /* One cursor-trace half (or the metadata, index 0xff). The answer is the
+       page's own eight bytes in `value`. */
+    uint32_t trace(uint8_t index, uint8_t half, uint32_t now_ms);
 
     /* A frame from the board. True when it was a config reply — answered or
        stale — so the caller stops looking at it. */
@@ -69,7 +75,7 @@ class ConfigService {
     bool busy() const { return in_flight_; }
 
   private:
-    enum class Verb { Read, Write, Save };
+    enum class Verb { Read, Write, Save, Service, Trace };
 
     void finish(const Answer &answer);
     void send_failure(uint32_t cookie, const std::string &why);

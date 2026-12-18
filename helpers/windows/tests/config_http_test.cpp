@@ -115,12 +115,25 @@ int main() {
               body_of(answer) == board_answer,
           "and the board's answer does not come back to the page as it was given");
 
+    /* A service button: one request like a field, and it reaches the board's
+       path too — the service frame is the board's to answer, not the helper's. */
+    answer = ask(port, "POST", "/api/service?cmd=1");
+    CHECK(handed == 2, "a service request does not reach the board's path");
+    CHECK(status_of(answer).find("200 OK") != std::string::npos &&
+              body_of(answer) == board_answer,
+          "and the board's answer to a service does not come back to the page");
+
+    answer = ask(port, "POST", "/api/service");
+    CHECK(status_of(answer).find("400") != std::string::npos,
+          "a service request with no command is not a 400");
+    CHECK(handed == 2, "and it never reached the board");
+
     answer = ask(port, "GET", "/api/nothing");
     CHECK(status_of(answer).find("404") != std::string::npos, "an unknown path is not a 404");
 
     answer = ask(port, "POST", "/api/field");
     CHECK(status_of(answer).find("400") != std::string::npos, "a field request with no id is not a 400");
-    CHECK(handed == 1, "and it never reached the board");
+    CHECK(handed == 2, "and it never reached the board");
 
     http.stop();
     WSACleanup();

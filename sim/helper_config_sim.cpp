@@ -85,6 +85,37 @@ struct Board {
 
     uint32_t now = 0;
 
+    /* Time goes by with nothing to answer: what the main loop's tick does after
+       the answer window, so a dropped frame cannot wedge the next question. */
+    void expire() { service.tick(now += ConfigService::kAnswerWindowMs + 1); }
+    bool busy() const { return service.busy(); }
+
+    /* The service buttons: one byte in, the status word out. */
+    const Delivery &ask_which(uint8_t which) {
+        delivery.arrived = false;
+        reply_length = -1;
+        last_send_sent = false;
+        last_cookie = service.service(which, now += 10);
+        const uint32_t cookie = last_cookie;
+        if (cookie == 0)
+            return unanswered();
+        deliver();
+        return delivery;
+    }
+
+    /* One cursor-trace question: metadata, or one six-byte half. */
+    const Delivery &ask_trace(uint8_t index, uint8_t half) {
+        delivery.arrived = false;
+        reply_length = -1;
+        last_send_sent = false;
+        last_cookie = service.trace(index, half, now += 10);
+        const uint32_t cookie = last_cookie;
+        if (cookie == 0)
+            return unanswered();
+        deliver();
+        return delivery;
+    }
+
     /* Each request is: ask, then hand the answer back. Returns the answer; ok
        is false when the board said nothing, or refused. */
     const Delivery &read(uint8_t id) {
@@ -238,6 +269,62 @@ int helper_config_sim_checks(void) {
     check(sim_helper_ask(DH_MSG_CFG_GET, none, 0) < 0, "a GET with no id is dropped, not answered");
     check(sim_helper_ask(DH_MSG_CFG_SET, none, 1) < 0, "a SET too short to hold an id is dropped too");
 
+    /* The four service buttons, which the drive's page sends as vendor packets
+       and the board only takes in config mode. Over the session they are one
+       frame with a byte in it, and what they change has to be the board's own
+       state — not a word the helper was told. */
+    const Delivery &blinked = board.ask_which(DH_CFG_SERVICE_BLINK);
+    check(blinked.arrived && blinked.answer.ok, "the board takes a blink over the session");
+    check(sim_helper_blinked(), "and the blink is the LED's own queue, not a word the helper is given");
+
+    const Delivery &booted = board.ask_which(DH_CFG_SERVICE_BOOTSEL);
+    check(booted.arrived && booted.answer.ok, "and a bootloader request over the session");
+    check(sim_helper_bootsel_requested(),
+          "and it is the board's own BOOTSEL request, the one the Bootloader button makes");
+
+    const Delivery &nonsense = board.ask_which(9);
+    check(nonsense.arrived && nonsense.answer.status == DH_CFG_ERR_UNKNOWN_FIELD,
+          "a service the board does not know is answered, and refused with its reason");
+
+    /* A service frame with no service byte: the frame has a body shape, so the
+       board says the body is the wrong length rather than dropping the frame and
+       leaving the page waiting out its window. */
+    const uint8_t no_service[1] = {0};
+    uint8_t short_type = 0, short_reply[32];
+    size_t short_length = 0;
+    const int short_body = sim_helper_ask(DH_MSG_CFG_SERVICE, no_service, 0);
+    check(short_body > 0 &&
+              sim_helper_reply(&short_type, short_reply, sizeof short_reply, &short_length) &&
+              short_type == DH_MSG_CFG_SERVICE_ACK && short_reply[0] == DH_CFG_ERR_BAD_LENGTH,
+          "a CFG_SERVICE with no service byte is answered as a bad length");
+
+    /* The cursor trace, which the drive's page reads one six-byte half at a
+       time. The metadata says how many records there are; each record is two
+       halves that join up into one the page can render. */
+    const Delivery &meta = board.ask_trace(0xff, 0);
+    check(meta.arrived && meta.answer.ok, "the board answers a trace metadata question over the session");
+    const uint8_t records = meta.answer.value[1];
+    check(meta.answer.value[0] == 0xff && records > 0,
+          "and it says how many records the trace holds — a boot record at least");
+    /* Copied, not referenced: the harness hands out one Delivery, so two
+       references would be the same answer twice. */
+    const Delivery low = board.ask_trace(0, 0);
+    const Delivery high = board.ask_trace(0, 1);
+    check(low.arrived && low.answer.ok && high.arrived && high.answer.ok,
+          "and one record comes back as its two halves");
+    check(low.answer.value[0] == 0 && low.answer.value[1] == 0 &&
+              high.answer.value[0] == 0 && high.answer.value[1] == 1,
+          "each half says which record and which half it is");
+    check(low.answer.value[2] != 0 || low.answer.value[3] != 0 || low.answer.value[4] != 0,
+          "and the halves carry the record's own bytes, not zeroes");
+    /* A record the trace never reached: nothing to answer with, so nothing is
+       said at all — the page asks only for indices the metadata gave it, and the
+       helper times that question out rather than sitting with it in flight. */
+    check(board.ask_trace(200, 0).arrived == false,
+          "a trace record past the end is not answered with a made-up one");
+    board.expire();
+    check(board.busy() == false, "and the helper's question times out instead of staying in flight");
+
     /* The Save the board will not carry out: a hotkey table that cannot be read
        is not one to store. Nothing may reach the flash. */
     const uint32_t flash_before = sim_helper_flash_checksum();
@@ -266,6 +353,12 @@ int helper_config_sim_checks(void) {
     check(jump_after.arrived && value_u16(jump_after.answer) == 1234,
           "and so is the setting the earlier firmware wrote — so the board read the "
           "flash the helper's Save wrote, not a default");
+
+    /* The wipe last: it takes the pairing this session is keyed on, and the
+       settings the checks above read back. */
+    const Delivery &wiped = board.ask_which(DH_CFG_SERVICE_WIPE);
+    check(wiped.arrived && wiped.answer.ok, "the board takes a wipe over the session");
+    check(!sim_helper_paired(), "and the pairing is gone: the wipe is the board's own, not a promise");
 
     sim_helper_capture(false);
     return failures;

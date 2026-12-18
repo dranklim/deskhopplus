@@ -39,6 +39,10 @@ extern "C" {
 #define DH_CFG_VALUE_BODY_SIZE (2u + DH_CFG_VALUE_SLOT)
 #define DH_CFG_SET_ACK_BODY_SIZE 2u
 #define DH_CFG_SAVE_ACK_BODY_SIZE 1u
+#define DH_CFG_SERVICE_BODY_SIZE 1u
+#define DH_CFG_SERVICE_ACK_BODY_SIZE 1u
+#define DH_CFG_TRACE_BODY_SIZE 2u
+#define DH_CFG_TRACE_ACK_BODY_SIZE 8u
 
 /*
  * What a reply says besides its value. Zero is success and is the only value a
@@ -92,6 +96,39 @@ bool dh_cfg_ack_decode(const uint8_t *body, size_t len, uint8_t *id, dh_cfg_stat
 /* CFG_SAVE is empty on the way in; CFG_SAVE_ACK (d->h) carries the status. */
 bool dh_cfg_save_ack_encode(dh_cfg_status status, uint8_t *out, size_t cap);
 bool dh_cfg_save_ack_decode(const uint8_t *body, size_t len, dh_cfg_status *status);
+
+/*
+ * What a CFG_SERVICE frame asks the board to do: the four buttons the drive's
+ * page sends as vendor packets, which the board only takes in config mode. One
+ * byte in, one status out — the same status word the field frames use, so an
+ * unknown service and a malformed body are told apart the way a bad field is.
+ */
+typedef enum {
+    DH_CFG_SERVICE_BLINK = 1,      /* this board's LED */
+    DH_CFG_SERVICE_BLINK_BOTH = 2, /* both boards' LEDs */
+    DH_CFG_SERVICE_BOOTSEL = 3,    /* reboot into the bootloader */
+    DH_CFG_SERVICE_WIPE = 4,       /* erase every setting and the helper pairing */
+} dh_cfg_service;
+
+/* CFG_SERVICE (h->d): which service. CFG_SERVICE_ACK (d->h): its status. */
+bool dh_cfg_service_encode(uint8_t service, uint8_t *out, size_t cap);
+bool dh_cfg_service_decode(const uint8_t *body, size_t len, uint8_t *service);
+bool dh_cfg_service_ack_encode(dh_cfg_status status, uint8_t *out, size_t cap);
+bool dh_cfg_service_ack_decode(const uint8_t *body, size_t len, dh_cfg_status *status);
+
+/*
+ * The cursor trace, which the drive's page reads through the vendor slot as one
+ * six-byte half of a record at a time (index 0xff asks for the metadata: how
+ * many records, the capacity, the record size). Eight bytes each way, and the
+ * answer keeps the page's own shape byte for byte — index, then the count or
+ * the half, then the six bytes — so a page needs no translation at all.
+ */
+bool dh_cfg_trace_encode(uint8_t index, uint8_t half, uint8_t *out, size_t cap);
+bool dh_cfg_trace_decode(const uint8_t *body, size_t len, uint8_t *index, uint8_t *half);
+bool dh_cfg_trace_ack_encode(const uint8_t answer[DH_CFG_TRACE_ACK_BODY_SIZE], uint8_t *out,
+                             size_t cap);
+bool dh_cfg_trace_ack_decode(const uint8_t *body, size_t len,
+                             uint8_t answer[DH_CFG_TRACE_ACK_BODY_SIZE]);
 
 /*
  * The rules, over a plain block of memory the board hands in.

@@ -86,6 +86,66 @@ bool dh_cfg_save_ack_decode(const uint8_t *body, size_t len, dh_cfg_status *stat
     return true;
 }
 
+bool dh_cfg_service_encode(uint8_t service, uint8_t *out, size_t cap) {
+    if (out == NULL || cap < DH_CFG_SERVICE_BODY_SIZE)
+        return false;
+    out[0] = service;
+    return true;
+}
+
+bool dh_cfg_service_decode(const uint8_t *body, size_t len, uint8_t *service) {
+    if (body == NULL || service == NULL || len != DH_CFG_SERVICE_BODY_SIZE)
+        return false;
+    *service = body[0];
+    return true;
+}
+
+bool dh_cfg_service_ack_encode(dh_cfg_status status, uint8_t *out, size_t cap) {
+    if (out == NULL || cap < DH_CFG_SERVICE_ACK_BODY_SIZE)
+        return false;
+    out[0] = (uint8_t)status;
+    return true;
+}
+
+bool dh_cfg_service_ack_decode(const uint8_t *body, size_t len, dh_cfg_status *status) {
+    if (body == NULL || status == NULL || len != DH_CFG_SERVICE_ACK_BODY_SIZE)
+        return false;
+    *status = (dh_cfg_status)body[0];
+    return true;
+}
+
+bool dh_cfg_trace_encode(uint8_t index, uint8_t half, uint8_t *out, size_t cap) {
+    if (out == NULL || cap < DH_CFG_TRACE_BODY_SIZE)
+        return false;
+    out[0] = index;
+    out[1] = half;
+    return true;
+}
+
+bool dh_cfg_trace_decode(const uint8_t *body, size_t len, uint8_t *index, uint8_t *half) {
+    if (body == NULL || index == NULL || half == NULL || len != DH_CFG_TRACE_BODY_SIZE)
+        return false;
+    *index = body[0];
+    *half = body[1];
+    return true;
+}
+
+bool dh_cfg_trace_ack_encode(const uint8_t answer[DH_CFG_TRACE_ACK_BODY_SIZE], uint8_t *out,
+                             size_t cap) {
+    if (answer == NULL || out == NULL || cap < DH_CFG_TRACE_ACK_BODY_SIZE)
+        return false;
+    memcpy(out, answer, DH_CFG_TRACE_ACK_BODY_SIZE);
+    return true;
+}
+
+bool dh_cfg_trace_ack_decode(const uint8_t *body, size_t len,
+                             uint8_t answer[DH_CFG_TRACE_ACK_BODY_SIZE]) {
+    if (body == NULL || answer == NULL || len != DH_CFG_TRACE_ACK_BODY_SIZE)
+        return false;
+    memcpy(answer, body, DH_CFG_TRACE_ACK_BODY_SIZE);
+    return true;
+}
+
 dh_cfg_status dh_cfg_read(uint8_t id, const dh_cfg_field *field, const uint8_t *base,
                           uint8_t value[DH_CFG_VALUE_SLOT]) {
     memset(value, 0, DH_CFG_VALUE_SLOT);
