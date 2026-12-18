@@ -21,7 +21,10 @@ assert.deepEqual(JSON.parse(JSON.stringify(layout.outputs.map(o => o.monitors.ma
 const markup = context.renderLayout(layout);
 for (const label of ['Main', 'Output A', 'MacOS', 'Output B', 'Windows', 'data-segment="1"', 'data-segment="2"'])
   assert.ok(markup.includes(label), label);
-assert.ok(markup.startsWith('<svg role="group"'), 'focusable boxes are not hidden inside an image role');
+// The picture now sits beside the colour legend, inside a plain div — no
+// role="img" may wrap the focusable boxes, which is what this guards.
+assert.ok(/<svg role="group"/.test(markup) && !markup.includes('role="img"'),
+  'focusable boxes are not hidden inside an image role');
 assert.ok(context.renderLayout(null).includes('Connect'));
 // Each box is a focusable group that names its output and number, so a drop
 // and an arrow key know what moved; a flip shows the renumbering.

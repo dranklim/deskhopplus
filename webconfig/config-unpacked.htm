@@ -30,6 +30,12 @@
   --monitor: #c7c7cc;
   --monitor-ink: #3a3a3c;
   --handle: #4a4a4e;
+  /* Each computer has its own colour in the desk picture, and the legend on the
+     left says which is which. */
+  --out-a: #c7c7cc;
+  --out-a-ink: #3a3a3c;
+  --out-b: #00a884;
+  --out-b-ink: #ffffff;
   --warn: #ffd60a;
   --warn-ink: #1d1d1f;
   --bad: #d70015;
@@ -50,6 +56,10 @@
     --monitor: #5a5a5f;
     --monitor-ink: #f2f2f7;
     --handle: #5a5a5f;
+    --out-a: #5a5a5f;
+    --out-a-ink: #f2f2f7;
+    --out-b: #2bb394;
+    --out-b-ink: #06231d;
     --warn: #ffd60a;
     --warn-ink: #1d1d1f;
     --bad: #ff6961;
@@ -385,34 +395,52 @@ pre {
 
 .layout-counts button { padding: 0 12px; line-height: 26px; font-size: 15px; }
 
+.layout-view { display: flex; align-items: center; gap: 16px; }
+
+/* Which colour is which computer, beside the picture where it cannot overlap
+   anything the picture draws. */
+.layout-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--ink-2); text-align: left; white-space: nowrap; }
+
+.layout-swatch { display: inline-block; width: 14px; height: 14px; margin-right: 6px; border-radius: 3px; vertical-align: -2px; }
+
+.layout-swatch-a { background: var(--out-a); }
+
+.layout-swatch-b { background: var(--out-b); }
+
 .layout-handle { cursor: grab; }
 
-.layout-handle rect { fill: var(--handle); }
+/* The one title bar wears the colour of the computer it names. */
+.layout-A .layout-handle rect { fill: var(--out-a); }
+
+.layout-B .layout-handle rect { fill: var(--out-b); }
 
 /* 10px regular: a one-monitor bar must still hold "B · Windows" in Linux Chrome's wider fonts (CI). */
-.layout-handle text { fill: #fff; font-size: 10px; text-anchor: middle; pointer-events: none; }
+.layout-handle text { font-size: 10px; text-anchor: middle; pointer-events: none; }
+
+.layout-A .layout-handle text { fill: var(--out-a-ink); }
+
+.layout-B .layout-handle text { fill: var(--out-b-ink); }
 
 .layout-box { cursor: grab; outline: none; }
 
-.layout-monitor { fill: var(--monitor); stroke: var(--monitor-ink); stroke-width: 1.5; transition: fill 120ms ease-out; }
+.layout-monitor { stroke-width: 1.5; transition: fill 120ms ease-out; }
+
+.layout-A .layout-monitor { fill: var(--out-a); stroke: var(--out-a-ink); }
+
+.layout-B .layout-monitor { fill: var(--out-b); stroke: var(--out-b-ink); }
 
 .layout-main { stroke-width: 3; }
 
-.layout-box text { fill: var(--monitor-ink); font-size: 13px; font-weight: 600; text-anchor: middle; pointer-events: none; }
+.layout-box text { font-size: 13px; font-weight: 600; text-anchor: middle; pointer-events: none; }
+
+.layout-A .layout-box text { fill: var(--out-a-ink); }
+
+.layout-B .layout-box text { fill: var(--out-b-ink); }
+
+/* The monitor the title bar names: a ring, so the colours stay each their own. */
+.layout-selected .layout-monitor { stroke: var(--accent); stroke-width: 4; }
 
 .layout-box:focus-visible .layout-monitor { stroke: var(--accent); }
-
-#layout[data-selected="A"] .layout-A .layout-monitor,
-#layout[data-selected="B"] .layout-B .layout-monitor { fill: var(--accent); stroke: var(--accent); }
-
-#layout[data-selected="A"] .layout-A .layout-main,
-#layout[data-selected="B"] .layout-B .layout-main { stroke: var(--on-accent); }
-
-#layout[data-selected="A"] .layout-A text,
-#layout[data-selected="B"] .layout-B text { fill: var(--on-accent); }
-
-#layout[data-selected="A"] .layout-A .layout-handle rect,
-#layout[data-selected="B"] .layout-B .layout-handle rect { fill: var(--accent); }
 
 /* Segments: ink bands with well-coloured numbers, so both schemes stay in the one-accent palette. */
 .layout-band { stroke: var(--monitor-ink); stroke-width: 8; stroke-linecap: round; }
@@ -4098,6 +4126,7 @@ const I18N = (function () {
     "service:armReboot": "再点一次即重启",
     "service:armWipe": "再点一次即清除",
     "layout:main": "Main",
+    "layout:window": "窗口 ",
     "layout:monitorLayout": "显示器布局",
     "layout:releaseToApply": "松开即应用。",
     "layout:segmentsNotSet": "分段尚未设置。移动一块显示器即可设置。",
@@ -5097,18 +5126,53 @@ function renderLayout(layout) {
   const width = Math.max(...monitors.map(m => m.x))+1;
   const height = Math.max(...monitors.map(m => m.y))+1;
   const spareRow = height < 2 ? 1 : 0;
-  const canvasHeight = (height+2*spareRow)*100+20;
+  const head = 40;
+  const canvasHeight = (height+2*spareRow)*100+20+head;
   const groups = layout.outputs.map(o => {
-    const topY = Math.min(...o.monitors.map(m => m.y));
-    const row = o.monitors.filter(m => m.y === topY);
-    const left = Math.min(...row.map(m => m.x))*100+12, top = topY*100+12;
-    const right = Math.max(...row.map(m => m.x))*100+88;
-    return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)}: ${I18N.t('o:' + o.os, o.os)}"><g class="layout-handle"><rect x="${left}" y="${top}" width="${right-left}" height="18" rx="5"/><text x="${(left+right)/2}" y="${top+13}">${right-left > 76 ? 'Output ' : ''}${o.letter} · ${I18N.t('o:' + o.os, o.os)}</text></g>${o.monitors.map(m =>
+    return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)}: ${I18N.t('o:' + o.os, o.os)}">${o.monitors.map(m =>
       `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+36}" width="76" height="52" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+68}">${m.number === 1 ? I18N.t('layout:main', 'Main') : m.number}</text></g>`).join('')}</g>`;
   }).join('');
   const bands = layout.bands.map(s => `<g data-segment="${s.number}"><line class="layout-band" x1="${s.start[0]*100}" y1="${s.start[1]*100}" x2="${s.end[0]*100}" y2="${s.end[1]*100}"/><text class="layout-band-number" x="${(s.start[0]+s.end[0])*50}" y="${(s.start[1]+s.end[1])*50+5}">${s.number}</text></g>`).join('');
   const counts = layout.outputs.map(o => `<span>Output ${o.letter}: <button type="button" aria-label="Remove a monitor from Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:-1})">−</button> ${o.monitors.length} <button type="button" aria-label="Add a monitor to Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:1})">+</button></span>`).join('');
-  return `<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a></p>` : ''}`;
+  const legend = `<ul class="layout-legend">${layout.outputs.map(o =>
+    `<li><i class="layout-swatch layout-swatch-${o.letter.toLowerCase()}"></i>${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)} · ${I18N.t('o:' + o.os, o.os)}</li>`).join('')}</ul>`;
+  return `<div class="layout-view">${legend}<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-head-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg></div><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a></p>` : ''}`;
+}
+
+let layoutSelected = null;
+
+function layoutTitleText(letter, monitor) {
+  const name = monitor === 1 ? I18N.t('layout:main', 'Main') : I18N.t('layout:window', 'Window ') + monitor;
+  return I18N.t('desk:output' + letter, 'Output ' + letter) + ' · ' + name;
+}
+
+function paintLayoutTitle() {
+  const root = document.querySelector('#layout svg');
+  if (!root) return;
+  root.querySelectorAll('.layout-handle').forEach(el => el.remove());
+  root.querySelectorAll('.layout-box').forEach(b => b.classList.toggle('layout-selected',
+    !!layoutSelected && b.dataset.output === layoutSelected.output &&
+      Number(b.dataset.monitor) === layoutSelected.monitor));
+  const group = layoutSelected && root.querySelector('.layout-' + layoutSelected.output);
+  if (!group) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const left = 12, right = root.viewBox.baseVal.width - 22;
+  const bar = document.createElementNS(ns, 'g'), rect = document.createElementNS(ns, 'rect'),
+    text = document.createElementNS(ns, 'text');
+  bar.setAttribute('class', 'layout-handle');
+  rect.setAttribute('x', left); rect.setAttribute('y', -34);
+  rect.setAttribute('width', right - left); rect.setAttribute('height', 18);
+  rect.setAttribute('rx', 5);
+  text.setAttribute('x', (left + right) / 2); text.setAttribute('y', -21);
+  text.textContent = layoutTitleText(layoutSelected.output, layoutSelected.monitor);
+  bar.append(rect, text);
+  group.prepend(bar);
+}
+
+function selectLayoutMonitor(output, monitor) {
+  if (layoutSelected && layoutSelected.output === output && layoutSelected.monitor === monitor) return;
+  layoutSelected = {output, monitor};
+  paintLayoutTitle();
 }
 
 function readFields() {
@@ -5123,8 +5187,22 @@ function showLayoutStatus(message = '', ok = false) {
 
 function redrawLayout() {
   document.getElementById('layout').innerHTML = renderLayout(device && device.opened ? layoutFromFields(readFields()) : null);
+  paintLayoutTitle();
   showLayoutStatus();
 }
+
+document.getElementById('layout').addEventListener('pointerdown', event => {
+  const box = event.target.closest('.layout-box');
+  if (box) return selectLayoutMonitor(box.dataset.output, Number(box.dataset.monitor));
+  if (!event.target.closest('.layout-handle') && layoutSelected) {
+    layoutSelected = null;
+    paintLayoutTitle();
+  }
+});
+document.getElementById('layout').addEventListener('focusin', event => {
+  const box = event.target.closest('.layout-box');
+  if (box) selectLayoutMonitor(box.dataset.output, Number(box.dataset.monitor));
+});
 
 function applyGesture(gesture) {
   const result = moveMonitor(layoutFromFields(readFields()), gesture);
