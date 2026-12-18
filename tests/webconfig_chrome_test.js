@@ -171,6 +171,10 @@ html = html.replace('</body>', `<script>
     {bubbles:true, isPrimary:true, clientX:at[0], clientY:at[1], ...init}));
   const boxOf = (letter, n) => layout.querySelector('.layout-box[data-output="'+letter+'"][data-monitor="'+n+'"]');
   function press(letter, dx, dy, init, monitor) {
+    // The one title bar belongs to the selected monitor's computer, so a drag
+    // of a whole computer first selects one of its monitors the way a person
+    // would: by clicking its box.
+    if (!monitor && !layout.querySelector('[data-output="'+letter+'"] .layout-handle')) press(letter, 0, 0, {}, 1);
     const handle = monitor ? boxOf(letter, monitor) : layout.querySelector('[data-output="'+letter+'"] .layout-handle');
     const scale = handle.ownerSVGElement.getScreenCTM().a, box = handle.getBoundingClientRect();
     const from = [box.left+box.width/2, box.top+box.height/2], to = [from[0]+dx*100*scale, from[1]+dy*100*scale];
@@ -241,17 +245,16 @@ html = html.replace('</body>', `<script>
     throw Error('A drop did not show the unsaved count: "'+document.getElementById('unsaved').textContent+'" for '+pending().length);
   // A horizontal layout leaves a visible snapped row above and below for stacking.
   const horizontalSvg = layout.querySelector('svg').getBoundingClientRect();
-  const horizontalLabel = layout.querySelector('.layout-B .layout-handle');
-  const labelRect = horizontalLabel.getBoundingClientRect();
-  const labelY = labelRect.top+labelRect.height/2, rowHeight = 100*horizontalLabel.ownerSVGElement.getScreenCTM().a;
-  if (labelY-rowHeight < horizontalSvg.top || labelY+rowHeight > horizontalSvg.bottom)
+  const firstBox = boxOf('B', 1), firstRect = firstBox.getBoundingClientRect();
+  const rowHeight = 100*firstBox.ownerSVGElement.getScreenCTM().a;
+  if (firstRect.top-rowHeight < horizontalSvg.top || firstRect.bottom+rowHeight > horizontalSvg.bottom)
     throw Error('Horizontal Layout has no in-canvas row above and below');
   press('B', 0, -0.5);
   const offsetSvg = layout.querySelector('svg').getBoundingClientRect();
-  for (const handle of layout.querySelectorAll('.layout-handle')) {
-    const rect = handle.getBoundingClientRect(), y = rect.top+rect.height/2;
-    const row = 100*handle.ownerSVGElement.getScreenCTM().a;
-    if (y-row < offsetSvg.top || y+row > offsetSvg.bottom)
+  for (const box of layout.querySelectorAll('.layout-box')) {
+    const rect = box.getBoundingClientRect();
+    const row = 100*box.ownerSVGElement.getScreenCTM().a;
+    if (rect.top-row < offsetSvg.top || rect.bottom+row > offsetSvg.bottom)
       throw Error('Offset horizontal Layout has no in-canvas row above and below');
   }
   press('B', 0, 0.5);

@@ -57,6 +57,7 @@ const I18N = (function () {
     "service:armReboot": "再点一次即重启",
     "service:armWipe": "再点一次即清除",
     "layout:main": "Main",
+    "layout:window": "窗口 ",
     "layout:monitorLayout": "显示器布局",
     "layout:releaseToApply": "松开即应用。",
     "layout:segmentsNotSet": "分段尚未设置。移动一块显示器即可设置。",

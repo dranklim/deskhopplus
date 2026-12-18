@@ -15,6 +15,12 @@
   --monitor: #c7c7cc;
   --monitor-ink: #3a3a3c;
   --handle: #4a4a4e;
+  /* Each computer has its own colour in the desk picture, and the legend on the
+     left says which is which. */
+  --out-a: #c7c7cc;
+  --out-a-ink: #3a3a3c;
+  --out-b: #00a884;
+  --out-b-ink: #ffffff;
   --warn: #ffd60a;
   --warn-ink: #1d1d1f;
   --bad: #d70015;
@@ -35,6 +41,10 @@
     --monitor: #5a5a5f;
     --monitor-ink: #f2f2f7;
     --handle: #5a5a5f;
+    --out-a: #5a5a5f;
+    --out-a-ink: #f2f2f7;
+    --out-b: #2bb394;
+    --out-b-ink: #06231d;
     --warn: #ffd60a;
     --warn-ink: #1d1d1f;
     --bad: #ff6961;
@@ -372,34 +382,52 @@ pre {
 
 .layout-counts button { padding: 0 12px; line-height: 26px; font-size: 15px; }
 
+.layout-view { display: flex; align-items: center; gap: 16px; }
+
+/* Which colour is which computer, beside the picture where it cannot overlap
+   anything the picture draws. */
+.layout-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--ink-2); text-align: left; white-space: nowrap; }
+
+.layout-swatch { display: inline-block; width: 14px; height: 14px; margin-right: 6px; border-radius: 3px; vertical-align: -2px; }
+
+.layout-swatch-a { background: var(--out-a); }
+
+.layout-swatch-b { background: var(--out-b); }
+
 .layout-handle { cursor: grab; }
 
-.layout-handle rect { fill: var(--handle); }
+/* The one title bar wears the colour of the computer it names. */
+.layout-A .layout-handle rect { fill: var(--out-a); }
+
+.layout-B .layout-handle rect { fill: var(--out-b); }
 
 /* 10px regular: a one-monitor bar must still hold "B · Windows" in Linux Chrome's wider fonts (CI). */
-.layout-handle text { fill: #fff; font-size: 10px; text-anchor: middle; pointer-events: none; }
+.layout-handle text { font-size: 10px; text-anchor: middle; pointer-events: none; }
+
+.layout-A .layout-handle text { fill: var(--out-a-ink); }
+
+.layout-B .layout-handle text { fill: var(--out-b-ink); }
 
 .layout-box { cursor: grab; outline: none; }
 
-.layout-monitor { fill: var(--monitor); stroke: var(--monitor-ink); stroke-width: 1.5; transition: fill 120ms ease-out; }
+.layout-monitor { stroke-width: 1.5; transition: fill 120ms ease-out; }
+
+.layout-A .layout-monitor { fill: var(--out-a); stroke: var(--out-a-ink); }
+
+.layout-B .layout-monitor { fill: var(--out-b); stroke: var(--out-b-ink); }
 
 .layout-main { stroke-width: 3; }
 
-.layout-box text { fill: var(--monitor-ink); font-size: 13px; font-weight: 600; text-anchor: middle; pointer-events: none; }
+.layout-box text { font-size: 13px; font-weight: 600; text-anchor: middle; pointer-events: none; }
+
+.layout-A .layout-box text { fill: var(--out-a-ink); }
+
+.layout-B .layout-box text { fill: var(--out-b-ink); }
+
+/* The monitor the title bar names: a ring, so the colours stay each their own. */
+.layout-selected .layout-monitor { stroke: var(--accent); stroke-width: 4; }
 
 .layout-box:focus-visible .layout-monitor { stroke: var(--accent); }
-
-#layout[data-selected="A"] .layout-A .layout-monitor,
-#layout[data-selected="B"] .layout-B .layout-monitor { fill: var(--accent); stroke: var(--accent); }
-
-#layout[data-selected="A"] .layout-A .layout-main,
-#layout[data-selected="B"] .layout-B .layout-main { stroke: var(--on-accent); }
-
-#layout[data-selected="A"] .layout-A text,
-#layout[data-selected="B"] .layout-B text { fill: var(--on-accent); }
-
-#layout[data-selected="A"] .layout-A .layout-handle rect,
-#layout[data-selected="B"] .layout-B .layout-handle rect { fill: var(--accent); }
 
 /* Segments: ink bands with well-coloured numbers, so both schemes stay in the one-accent palette. */
 .layout-band { stroke: var(--monitor-ink); stroke-width: 8; stroke-linecap: round; }

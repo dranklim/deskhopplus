@@ -307,26 +307,64 @@ function renderLayout(layout) {
   const width = Math.max(...monitors.map(m => m.x))+1;
   const height = Math.max(...monitors.map(m => m.y))+1;
   const spareRow = height < 2 ? 1 : 0;
-  const canvasHeight = (height+2*spareRow)*100+20;
-  // Each cell is 100 units: the label bar sits in the top 18, then a gap, then
-  // the monitor box. The bar spans the block and is the handle that moves it;
-  // each box is a focusable handle of its own.
+  // Room above the boxes for the one title bar (drawn by paintLayoutTitle: it
+  // names the selected monitor and is the handle that moves its computer).
+  const head = 40;
+  const canvasHeight = (height+2*spareRow)*100+20+head;
+  // Each cell is 100 units: the monitor box, and a focusable handle of its own.
   const groups = layout.outputs.map(o => {
-    // The bar is the handle that moves the whole computer, so it spans only this
-    // output's own top row. An output can stand beside another on the same row —
-    // B's main under A's main with its second screen alongside A's — and a bar
-    // over the whole block then sits on top of its neighbour's, which reads as
-    // the two computers overlapping when the desk is fine.
-    const topY = Math.min(...o.monitors.map(m => m.y));
-    const row = o.monitors.filter(m => m.y === topY);
-    const left = Math.min(...row.map(m => m.x))*100+12, top = topY*100+12;
-    const right = Math.max(...row.map(m => m.x))*100+88;
-    return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)}: ${I18N.t('o:' + o.os, o.os)}"><g class="layout-handle"><rect x="${left}" y="${top}" width="${right-left}" height="18" rx="5"/><text x="${(left+right)/2}" y="${top+13}">${right-left > 76 ? 'Output ' : ''}${o.letter} · ${I18N.t('o:' + o.os, o.os)}</text></g>${o.monitors.map(m =>
+    return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)}: ${I18N.t('o:' + o.os, o.os)}">${o.monitors.map(m =>
       `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+36}" width="76" height="52" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+68}">${m.number === 1 ? I18N.t('layout:main', 'Main') : m.number}</text></g>`).join('')}</g>`;
   }).join('');
   const bands = layout.bands.map(s => `<g data-segment="${s.number}"><line class="layout-band" x1="${s.start[0]*100}" y1="${s.start[1]*100}" x2="${s.end[0]*100}" y2="${s.end[1]*100}"/><text class="layout-band-number" x="${(s.start[0]+s.end[0])*50}" y="${(s.start[1]+s.end[1])*50+5}">${s.number}</text></g>`).join('');
   const counts = layout.outputs.map(o => `<span>Output ${o.letter}: <button type="button" aria-label="Remove a monitor from Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:-1})">−</button> ${o.monitors.length} <button type="button" aria-label="Add a monitor to Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:1})">+</button></span>`).join('');
-  return `<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a></p>` : ''}`;
+  // Which colour is which computer, on the left where the picture cannot
+  // overlap it: the boxes of an output are painted in its colour.
+  const legend = `<ul class="layout-legend">${layout.outputs.map(o =>
+    `<li><i class="layout-swatch layout-swatch-${o.letter.toLowerCase()}"></i>${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)} · ${I18N.t('o:' + o.os, o.os)}</li>`).join('')}</ul>`;
+  return `<div class="layout-view">${legend}<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-head-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg></div><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a></p>` : ''}`;
+}
+
+// Which monitor is selected. The one title bar names it — "Output B · Window 2"
+// — and that bar is the handle that moves its whole computer, so the bar is
+// only there while a monitor is chosen.
+let layoutSelected = null;
+
+function layoutTitleText(letter, monitor) {
+  const name = monitor === 1 ? I18N.t('layout:main', 'Main') : I18N.t('layout:window', 'Window ') + monitor;
+  return I18N.t('desk:output' + letter, 'Output ' + letter) + ' · ' + name;
+}
+
+// Draws (or clears) that bar over the picture. It goes in the selected
+// output's group so the pointer glue still reads the computer off its parent,
+// and the box that is named wears the ring.
+function paintLayoutTitle() {
+  const root = document.querySelector('#layout svg');
+  if (!root) return;
+  root.querySelectorAll('.layout-handle').forEach(el => el.remove());
+  root.querySelectorAll('.layout-box').forEach(b => b.classList.toggle('layout-selected',
+    !!layoutSelected && b.dataset.output === layoutSelected.output &&
+      Number(b.dataset.monitor) === layoutSelected.monitor));
+  const group = layoutSelected && root.querySelector('.layout-' + layoutSelected.output);
+  if (!group) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const left = 12, right = root.viewBox.baseVal.width - 22;
+  const bar = document.createElementNS(ns, 'g'), rect = document.createElementNS(ns, 'rect'),
+    text = document.createElementNS(ns, 'text');
+  bar.setAttribute('class', 'layout-handle');
+  rect.setAttribute('x', left); rect.setAttribute('y', -34);
+  rect.setAttribute('width', right - left); rect.setAttribute('height', 18);
+  rect.setAttribute('rx', 5);
+  text.setAttribute('x', (left + right) / 2); text.setAttribute('y', -21);
+  text.textContent = layoutTitleText(layoutSelected.output, layoutSelected.monitor);
+  bar.append(rect, text);
+  group.prepend(bar);
+}
+
+function selectLayoutMonitor(output, monitor) {
+  if (layoutSelected && layoutSelected.output === output && layoutSelected.monitor === monitor) return;
+  layoutSelected = {output, monitor};
+  paintLayoutTitle();
 }
 
 function readFields() {
@@ -341,8 +379,25 @@ function showLayoutStatus(message = '', ok = false) {
 
 function redrawLayout() {
   document.getElementById('layout').innerHTML = renderLayout(device && device.opened ? layoutFromFields(readFields()) : null);
+  paintLayoutTitle();
   showLayoutStatus();
 }
+
+// A box that is pressed or focused is the selected monitor — the title bar says
+// which one. A press anywhere else on the picture lets go of it, and the bar
+// goes with it.
+document.getElementById('layout').addEventListener('pointerdown', event => {
+  const box = event.target.closest('.layout-box');
+  if (box) return selectLayoutMonitor(box.dataset.output, Number(box.dataset.monitor));
+  if (!event.target.closest('.layout-handle') && layoutSelected) {
+    layoutSelected = null;
+    paintLayoutTitle();
+  }
+});
+document.getElementById('layout').addEventListener('focusin', event => {
+  const box = event.target.closest('.layout-box');
+  if (box) selectLayoutMonitor(box.dataset.output, Number(box.dataset.monitor));
+});
 
 // Every gesture ends here. A valid one writes the derived values into the
 // Advanced fields, the same as picking them by hand: Save sends them to the
