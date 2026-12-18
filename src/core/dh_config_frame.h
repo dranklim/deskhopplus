@@ -43,6 +43,15 @@ extern "C" {
 #define DH_CFG_SERVICE_ACK_BODY_SIZE 1u
 #define DH_CFG_TRACE_BODY_SIZE 2u
 #define DH_CFG_TRACE_ACK_BODY_SIZE 8u
+/* The firmware image pushed over the session (0x1C / 0x1D). One kind byte, a
+   byte offset and, for data, whole flash pages behind them. */
+#define DH_CFG_IMAGE_BEGIN_BODY_SIZE 5u  /* kind:u8 total:u32 */
+#define DH_CFG_IMAGE_DATA_HEAD_SIZE 7u   /* kind:u8 offset:u32 len:u16 then the bytes */
+#define DH_CFG_IMAGE_KIND_BODY_SIZE 1u   /* kind:u8 (finish) */
+#define DH_CFG_IMAGE_ACK_BODY_SIZE 6u    /* kind:u8 offset:u32 status:u8 */
+/* The program granule of the board's flash: an image arrives a whole page at a
+   time, so a frame that carries half of one is refused rather than buffered. */
+#define DH_CFG_IMAGE_PAGE 256u
 
 /*
  * What a reply says besides its value. Zero is success and is the only value a
@@ -56,6 +65,15 @@ typedef enum {
     DH_CFG_ERR_READONLY = 2,
     DH_CFG_ERR_BAD_LENGTH = 3,
     DH_CFG_ERR_REFUSED = 4, /* this board will not store the config now */
+    /* The image frames (0x1C) name their own refusals: an offset that is not
+       where the image being received has reached, an image that did not add up
+       to the one in flash, a kind this firmware does not know, and a push for a
+       board that is busy receiving an image from somewhere else. */
+    DH_CFG_ERR_OUT_OF_ORDER = 5,  /* not the offset this image is at */
+    DH_CFG_ERR_CHECKSUM = 6,      /* what arrived is not what is in flash */
+    DH_CFG_ERR_UNKNOWN_KIND = 7,  /* no such image kind */
+    DH_CFG_ERR_BUSY = 8,          /* another transport is writing the image */
+    DH_CFG_ERR_NOT_PUSHING = 9,   /* no image is coming from this helper */
 } dh_cfg_status;
 
 /* CFG_GET on its way in, and CFG_SET: the id, and for a write the value. */
@@ -129,6 +147,44 @@ bool dh_cfg_trace_ack_encode(const uint8_t answer[DH_CFG_TRACE_ACK_BODY_SIZE], u
                              size_t cap);
 bool dh_cfg_trace_ack_decode(const uint8_t *body, size_t len,
                              uint8_t answer[DH_CFG_TRACE_ACK_BODY_SIZE]);
+
+/*
+ * The firmware image, pushed by the helper (docs/protocol.md 0x1C / 0x1D).
+ *
+ * The board already has two ways to be given an image: the pull, where it asks
+ * a newer peer board for it a word at a time over the inter-board link, and the
+ * UF2 drop, where the host writes blocks onto the config-mode disk. Both cost
+ * the user something — a peer already on the new image, or config mode and a
+ * mounted drive. This is the third: the helper streams the image it was handed
+ * over the session it already has, and the board writes it with the same page
+ * writer and the same end-to-end CRC the other two use.
+ *
+ *   BEGIN   total:u32              the whole image, which must be 256 KB
+ *   DATA    offset:u32 len:u16 b[] offset and len both whole pages
+ *   FINISH  (nothing)              compare the CRC, then reboot — or say why not
+ *
+ * The answer repeats the kind and the offset the board now expects, so the
+ * helper stays in step without a timeout of its own: the offset in an ACK is
+ * the address of the next page it should send.
+ */
+typedef enum {
+    DH_CFG_IMAGE_KIND_BEGIN = 1,
+    DH_CFG_IMAGE_KIND_DATA = 2,
+    DH_CFG_IMAGE_KIND_FINISH = 3,
+} dh_cfg_image_kind;
+
+bool dh_cfg_image_begin_encode(uint32_t total, uint8_t *out, size_t cap);
+bool dh_cfg_image_begin_decode(const uint8_t *body, size_t len, uint32_t *total);
+bool dh_cfg_image_data_encode(uint32_t offset, const uint8_t *data, uint32_t data_len,
+                              uint8_t *out, size_t cap);
+bool dh_cfg_image_data_decode(const uint8_t *body, size_t len, uint32_t *offset,
+                              const uint8_t **data, uint32_t *data_len);
+bool dh_cfg_image_kind_encode(uint8_t kind, uint8_t *out, size_t cap);
+bool dh_cfg_image_kind_decode(const uint8_t *body, size_t len, uint8_t *kind);
+bool dh_cfg_image_ack_encode(uint8_t kind, uint32_t offset, dh_cfg_status status, uint8_t *out,
+                             size_t cap);
+bool dh_cfg_image_ack_decode(const uint8_t *body, size_t len, uint8_t *kind, uint32_t *offset,
+                             dh_cfg_status *status);
 
 /*
  * The rules, over a plain block of memory the board hands in.

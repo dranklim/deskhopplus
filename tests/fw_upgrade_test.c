@@ -260,6 +260,25 @@ int main(void) {
                   "retrying never runs out while the peer board is there");
     }
 
+    /* A push from the helper is written by the host, over the session: there is
+       no peer board on the far end that could finish the image, so a peer that
+       is still there is not the repair it is for a pull. Stopping mid-image means
+       the board boots what it has — loud, whatever the peer is doing. */
+    {
+        fw_upgrade_state_t fw = {.upgrade_in_progress = true,
+                                 .source = FW_UPGRADE_SOURCE_HOST,
+                                 .image_dirty = true};
+
+        CHECK(fw_upgrade_must_recover(&fw, true), "push",
+              "a half-written push recovers even with the peer board there");
+
+        /* And one that has written nothing yet is still just a push that has not
+           started: nothing to repair, nothing to recover. */
+        fw.image_dirty = false;
+        CHECK(!fw_upgrade_must_recover(&fw, true), "push",
+              "a push that wrote nothing has nothing to recover from");
+    }
+
     /* Which only holds because one interval fits inside the other many times
        over. If these ever converge, the retry stops being a retry. */
     CHECK(FW_UPGRADE_REREQUEST_US * 10 < FW_UPGRADE_STALL_US, "backstop",

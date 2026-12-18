@@ -179,6 +179,84 @@ static void test_a_value_longer_than_the_slot_is_refused() {
     CHECK(wire.sent.empty(), "the refused write was still sent");
 }
 
+/* The firmware image: the frames carry an offset, the board answers with the
+   offset it wants next, and an ACK for another kind is a stale answer. */
+static void test_the_image_frames_carry_pages_and_read_the_board_s_offset() {
+    Wire wire;
+    struct { int called = 0; ConfigService::Answer answer; } got;
+    ConfigService config(sender_for(wire), logger(),
+                         [&](uint32_t, const ConfigService::Answer &answer) {
+                             got.called++;
+                             got.answer = answer;
+                         });
+
+    CHECK(config.image_begin(256u * 1024u, 0) != 0, "a begin was not sent");
+    CHECK(wire.sent.size() == 1 && wire.sent[0].first == DH_MSG_CFG_IMAGE,
+          "the begin did not go out as a CFG_IMAGE frame");
+    uint32_t total = 0;
+    CHECK(dh_cfg_image_begin_decode(wire.sent[0].second.data(), wire.sent[0].second.size(), &total) &&
+              total == 256u * 1024u,
+          "the begin does not name the 256 KB image");
+
+    /* The answer to a begin: the board is at zero. */
+    uint8_t ack[DH_CFG_IMAGE_ACK_BODY_SIZE] = {0};
+    dh_cfg_image_ack_encode(DH_CFG_IMAGE_KIND_BEGIN, 0, DH_CFG_OK, ack, sizeof ack);
+    CHECK(config.received(DH_MSG_CFG_IMAGE_ACK, ack, sizeof ack, 10), "an image ack was ignored");
+    CHECK(got.called == 1 && got.answer.ok, "the begin's answer was not delivered");
+    CHECK(ConfigService::image_kind_of(got.answer) == DH_CFG_IMAGE_KIND_BEGIN,
+          "the answer lost which kind it was for");
+    CHECK(ConfigService::image_offset_of(got.answer) == 0, "the board's offset was not read back");
+
+    /* A page: sixteen of them in one frame, and the answer says where the board
+       is now — the next page it wants. */
+    std::vector<uint8_t> page(16u * DH_CFG_IMAGE_PAGE, 0xab);
+    CHECK(config.image_data(0, page.data(), page.size(), 20) != 0, "a page frame was not sent");
+    CHECK(wire.sent.size() == 2 && wire.sent[1].first == DH_MSG_CFG_IMAGE,
+          "the page frame did not go out as CFG_IMAGE");
+    uint32_t offset = 0, len = 0;
+    const uint8_t *data = nullptr;
+    CHECK(dh_cfg_image_data_decode(wire.sent[1].second.data(), wire.sent[1].second.size(), &offset,
+                                   &data, &len) &&
+              offset == 0 && len == page.size() && data[0] == 0xab,
+          "the page frame does not carry its offset, length and bytes");
+
+    /* An ACK for the wrong kind is a late answer to something else: it must not
+       complete the page request in flight. */
+    got.called = 0;
+    dh_cfg_image_ack_encode(DH_CFG_IMAGE_KIND_BEGIN, 4096, DH_CFG_OK, ack, sizeof ack);
+    config.received(DH_MSG_CFG_IMAGE_ACK, ack, sizeof ack, 30);
+    CHECK(got.called == 0, "an ACK for another kind completed the request in flight");
+    CHECK(config.busy(), "the stale ACK cleared the request in flight");
+
+    dh_cfg_image_ack_encode(DH_CFG_IMAGE_KIND_DATA, 4096, DH_CFG_OK, ack, sizeof ack);
+    config.received(DH_MSG_CFG_IMAGE_ACK, ack, sizeof ack, 40);
+    CHECK(got.called == 1 && got.answer.ok, "the page's answer was not delivered");
+    CHECK(ConfigService::image_offset_of(got.answer) == 4096,
+          "the board's offset after a page was not read back");
+
+    /* A refusal is an answer too: the push stops on it rather than waiting. */
+    CHECK(config.image_finish(50) != 0, "a finish was not sent");
+    uint8_t kind = 0;
+    CHECK(dh_cfg_image_kind_decode(wire.sent.back().second.data(), wire.sent.back().second.size(),
+                                   &kind) &&
+              kind == DH_CFG_IMAGE_KIND_FINISH,
+          "the finish frame does not say it is the finish");
+    got.called = 0;
+    dh_cfg_image_ack_encode(DH_CFG_IMAGE_KIND_FINISH, 0, DH_CFG_ERR_CHECKSUM, ack, sizeof ack);
+    config.received(DH_MSG_CFG_IMAGE_ACK, ack, sizeof ack, 60);
+    CHECK(got.called == 1 && !got.answer.ok && got.answer.status == DH_CFG_ERR_CHECKSUM,
+          "the board's refusal of the finish was not delivered as one");
+}
+
+static void test_an_image_page_that_is_not_whole_pages_is_refused() {
+    Wire wire;
+    ConfigService config(sender_for(wire), logger(), nullptr);
+    std::vector<uint8_t> half(DH_CFG_IMAGE_PAGE / 2, 0);
+    CHECK(config.image_data(0, half.data(), half.size(), 0) == 0,
+          "a frame that is not whole pages was sent");
+    CHECK(wire.sent.empty(), "the refused page frame was still sent");
+}
+
 int main() {
     test_a_read_is_sent_and_its_value_comes_back_to_it();
     test_a_refusal_is_an_answer_too();
@@ -187,6 +265,8 @@ int main() {
     test_a_late_answer_is_dropped_and_the_window_ends_it();
     test_a_closed_session_refuses_and_ends_what_was_in_flight();
     test_a_value_longer_than_the_slot_is_refused();
+    test_the_image_frames_carry_pages_and_read_the_board_s_offset();
+    test_an_image_page_that_is_not_whole_pages_is_refused();
     if (failures) {
         std::printf("config_service_test: %d failure(s)\n", failures);
         return 1;

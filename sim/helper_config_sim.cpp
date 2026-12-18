@@ -28,6 +28,7 @@
 
 extern "C" {
 #include "sim_helper.h"
+#include "sim_hw.h"
 }
 
 namespace {
@@ -154,6 +155,45 @@ struct Board {
         return delivery;
     }
 
+    /* The firmware image, a frame at a time: the begin names the whole image,
+       the pages carry whole 256-byte pages from offset, and the finish asks the
+       board to check its CRC and restart into it. */
+    const Delivery &image_begin(uint32_t total) {
+        delivery.arrived = false;
+        reply_length = -1;
+        last_send_sent = false;
+        last_cookie = service.image_begin(total, now += 10);
+        const uint32_t cookie = last_cookie;
+        if (cookie == 0)
+            return unanswered();
+        deliver();
+        return delivery;
+    }
+
+    const Delivery &image_pages(uint32_t offset, const std::vector<uint8_t> &data) {
+        delivery.arrived = false;
+        reply_length = -1;
+        last_send_sent = false;
+        last_cookie = service.image_data(offset, data.data(), data.size(), now += 10);
+        const uint32_t cookie = last_cookie;
+        if (cookie == 0)
+            return unanswered();
+        deliver();
+        return delivery;
+    }
+
+    const Delivery &image_finish() {
+        delivery.arrived = false;
+        reply_length = -1;
+        last_send_sent = false;
+        last_cookie = service.image_finish(now += 10);
+        const uint32_t cookie = last_cookie;
+        if (cookie == 0)
+            return unanswered();
+        deliver();
+        return delivery;
+    }
+
     static const Delivery &unanswered() {
         static Delivery none;
         none.arrived = false;
@@ -191,6 +231,138 @@ uint16_t value_u16(const ConfigService::Answer &answer) {
     uint16_t out = 0;
     std::memcpy(&out, answer.value.data(), sizeof out);
     return out;
+}
+
+/* ====================================================================== *
+ *   The firmware image, pushed over the session (0x1C / 0x1D)
+ * ====================================================================== */
+
+constexpr uint32_t kImageSize = 256u * 1024u;
+constexpr uint32_t kImagePage = 256u;
+/* Fifteen: 3840 bytes plus the seven-byte head fits the session's 4 KB
+   payload limit, which is what the helper sends (main.cpp). */
+constexpr uint32_t kPagesPerFrame = 15u;
+
+/* A whole image the test can recognise byte for byte: every page differs from
+   every other, so a page written at the wrong offset is visible. */
+std::vector<uint8_t> test_image(uint8_t salt = 0) {
+    std::vector<uint8_t> image(kImageSize, 0);
+    for (uint32_t page = 0; page < kImageSize / kImagePage; ++page)
+        for (uint32_t i = 0; i < kImagePage; ++i)
+            image[page * kImagePage + i] = (uint8_t)((page * 7u + i * 3u + salt) & 0xff);
+    return image;
+}
+
+/* Sends the image from `from` on, page by page, and says how far the board
+   says it has got. */
+uint32_t push_all(Board &board, const std::vector<uint8_t> &image, uint32_t from = 0) {
+    const uint32_t chunk = kPagesPerFrame * kImagePage;
+    uint32_t at = from;
+    for (; at + chunk <= image.size(); at += chunk) {
+        const std::vector<uint8_t> frame(image.begin() + at, image.begin() + at + chunk);
+        const Delivery &answer = board.image_pages(at, frame);
+        if (!answer.arrived || !answer.answer.ok)
+            return 0xffffffffu;
+        /* The answer says where the board is now: the next page it wants. */
+        if (ConfigService::image_offset_of(answer.answer) != at + chunk)
+            return 0xfffffffeu;
+        if (answer.answer.ok && at + chunk == image.size())
+            return at + chunk;
+    }
+    /* A tail that is not a whole frame: sent as what is left, which for this
+       image is nothing — 256 KB is 64 whole frames of 4 KB. */
+    if (at < image.size()) {
+        const std::vector<uint8_t> frame(image.begin() + at, image.end());
+        const Delivery &answer = board.image_pages(at, frame);
+        if (!answer.arrived || !answer.answer.ok)
+            return 0xffffffffu;
+        return ConfigService::image_offset_of(answer.answer);
+    }
+    return at;
+}
+
+void run_image_push(Board &board) {
+    const std::vector<uint8_t> image = test_image();
+
+    /* The begin: the board takes the 256 KB it is told about and stands at 0. */
+    const Delivery &begun = board.image_begin(kImageSize);
+    check(begun.arrived && begun.answer.ok, "the board takes the begin for a whole image");
+    check(ConfigService::image_offset_of(begun.answer) == 0,
+          "after the begin the board is at offset 0");
+
+    /* A begin that names some other length is refused: the image the board holds
+       is one size, and half of another is not it. */
+    const Delivery &short_begin = board.image_begin(kImageSize / 2);
+    check(short_begin.arrived && !short_begin.answer.ok, "a begin for half an image is refused");
+
+    /* Pages: sixteen at a time, the answer carrying the offset the board wants
+       next — so the push is the board's own account of it, not a count here. */
+    check(board.image_begin(kImageSize).answer.ok, "the push begins again");
+    const uint32_t chunk = kPagesPerFrame * kImagePage;
+    const std::vector<uint8_t> first(image.begin(), image.begin() + chunk);
+    const Delivery &first_answer = board.image_pages(0, first);
+    check(first_answer.arrived && first_answer.answer.ok, "the first frame of pages is written");
+    check(ConfigService::image_offset_of(first_answer.answer) == chunk,
+          "and the board asks for the page after the last one it wrote");
+
+    /* A frame that skips ahead is refused, and the answer says where to carry
+       on from rather than leaving the helper to guess. */
+    const Delivery &skipped = board.image_pages(chunk * 3, first);
+    check(skipped.arrived && !skipped.answer.ok && skipped.answer.status == DH_CFG_ERR_OUT_OF_ORDER,
+          "a frame that skips pages is refused as out of order");
+    check(ConfigService::image_offset_of(skipped.answer) == chunk,
+          "and its answer repeats the offset the board is really at");
+
+    /* The rest of the image, and the finish: the board compares the CRC of what
+       arrived with the CRC of what it wrote, and restarts into it. */
+    check(push_all(board, image, chunk) == kImageSize, "the rest of the image goes in clean");
+    const Delivery &finished = board.image_finish();
+    check(finished.arrived && finished.answer.ok, "the finish is accepted for a whole image");
+    check(ConfigService::image_offset_of(finished.answer) == kImageSize,
+          "the finish reports the image as complete");
+    check(!sim_helper_image_dirty(), "and the image is no longer half-written");
+    check(sim_helper_reboot_requested(), "the board asks to restart into it");
+
+    /* The flash now holds the image, page for page, where the firmware's own
+       page writer put it. */
+    const uint8_t *flash = sim_flash();
+    bool same = std::memcmp(flash, image.data(), kImageSize) == 0;
+    check(same, "the flash holds the image that was pushed, byte for byte");
+
+    /* What arrived is not what ended up in flash → the finish says so, and the
+       board starts over rather than rebooting into an image it cannot vouch
+       for. The case is a write that did not take, so the byte is flipped in the
+       flash after the page went in. */
+    check(board.image_begin(kImageSize).answer.ok, "a second push begins");
+    check(push_all(board, image) == kImageSize, "the second push writes every page");
+    sim_flash()[1000] ^= 0xff;
+    const Delivery &mismatch = board.image_finish();
+    check(mismatch.arrived && !mismatch.answer.ok && mismatch.answer.status == DH_CFG_ERR_CHECKSUM,
+          "a finish whose CRC does not add up is refused");
+    check(ConfigService::image_offset_of(mismatch.answer) == 0,
+          "and the board is back at page 0, ready to be sent the image again");
+    check(sim_helper_image_dirty(), "the image is still half-written after a mismatch");
+
+    /* Sending it again works: the retry is the repair, as it is for a pull. */
+    check(board.image_begin(kImageSize).answer.ok, "the retry begins");
+    check(push_all(board, image) == kImageSize, "the good image goes in");
+    const Delivery &second = board.image_finish();
+    check(second.arrived && second.answer.ok, "and the retry's finish is accepted");
+    check(!sim_helper_image_dirty(), "the image is whole again");
+
+    /* A push that arrives while the peer board is being pulled, or while the
+       host is writing the disk, is refused: two writers on one image is what
+       #104 was. */
+    sim_helper_force_upgrade(1 /* FW_UPGRADE_SOURCE_PULL */);
+    const Delivery &busy = board.image_begin(kImageSize);
+    check(busy.arrived && !busy.answer.ok && busy.answer.status == DH_CFG_ERR_BUSY,
+          "a push is refused while another transport is writing the image");
+    sim_helper_clear_upgrade();
+
+    /* And a page that arrives with no push of ours running is not written. */
+    const Delivery &orphan = board.image_pages(0, first);
+    check(orphan.arrived && !orphan.answer.ok && orphan.answer.status == DH_CFG_ERR_NOT_PUSHING,
+          "a page with no push behind it is refused");
 }
 
 } // namespace
@@ -353,6 +525,12 @@ int helper_config_sim_checks(void) {
     check(jump_after.arrived && value_u16(jump_after.answer) == 1234,
           "and so is the setting the earlier firmware wrote — so the board read the "
           "flash the helper's Save wrote, not a default");
+
+    /* The firmware image, over the same session: the pages land in the
+       simulated flash where the board's own page writer puts them, and the CRC
+       it checks at the finish is the one it takes over the flash it just
+       wrote. */
+    run_image_push(board);
 
     /* The wipe last: it takes the pairing this session is keyed on, and the
        settings the checks above read back. */

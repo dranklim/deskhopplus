@@ -146,6 +146,88 @@ bool dh_cfg_trace_ack_decode(const uint8_t *body, size_t len,
     return true;
 }
 
+bool dh_cfg_image_begin_encode(uint32_t total, uint8_t *out, size_t cap) {
+    if (out == NULL || cap < DH_CFG_IMAGE_BEGIN_BODY_SIZE)
+        return false;
+    out[0] = (uint8_t)DH_CFG_IMAGE_KIND_BEGIN;
+    memcpy(out + 1, &total, sizeof total);
+    return true;
+}
+
+bool dh_cfg_image_begin_decode(const uint8_t *body, size_t len, uint32_t *total) {
+    if (body == NULL || total == NULL || len != DH_CFG_IMAGE_BEGIN_BODY_SIZE ||
+        body[0] != (uint8_t)DH_CFG_IMAGE_KIND_BEGIN)
+        return false;
+    memcpy(total, body + 1, sizeof *total);
+    return true;
+}
+
+bool dh_cfg_image_data_encode(uint32_t offset, const uint8_t *data, uint32_t data_len,
+                              uint8_t *out, size_t cap) {
+    if (out == NULL || (data == NULL && data_len != 0) ||
+        cap < DH_CFG_IMAGE_DATA_HEAD_SIZE + (size_t)data_len || data_len > 0xffffu)
+        return false;
+    out[0] = (uint8_t)DH_CFG_IMAGE_KIND_DATA;
+    memcpy(out + 1, &offset, sizeof offset);
+    const uint16_t len16 = (uint16_t)data_len;
+    memcpy(out + 5, &len16, sizeof len16);
+    if (data_len != 0)
+        memcpy(out + DH_CFG_IMAGE_DATA_HEAD_SIZE, data, (size_t)data_len);
+    return true;
+}
+
+bool dh_cfg_image_data_decode(const uint8_t *body, size_t len, uint32_t *offset,
+                              const uint8_t **data, uint32_t *data_len) {
+    if (body == NULL || offset == NULL || data == NULL || data_len == NULL ||
+        len < DH_CFG_IMAGE_DATA_HEAD_SIZE || body[0] != (uint8_t)DH_CFG_IMAGE_KIND_DATA)
+        return false;
+    memcpy(offset, body + 1, sizeof *offset);
+    uint16_t len16 = 0;
+    memcpy(&len16, body + 5, sizeof len16);
+    /* The length field is the body's own claim about itself: a frame whose last
+       page is short is a frame that does not say what it carries. */
+    if ((size_t)len16 != len - DH_CFG_IMAGE_DATA_HEAD_SIZE)
+        return false;
+    *data = body + DH_CFG_IMAGE_DATA_HEAD_SIZE;
+    *data_len = len16;
+    return true;
+}
+
+bool dh_cfg_image_kind_encode(uint8_t kind, uint8_t *out, size_t cap) {
+    if (out == NULL || cap < DH_CFG_IMAGE_KIND_BODY_SIZE)
+        return false;
+    out[0] = kind;
+    return true;
+}
+
+bool dh_cfg_image_kind_decode(const uint8_t *body, size_t len, uint8_t *kind) {
+    if (body == NULL || kind == NULL || len != DH_CFG_IMAGE_KIND_BODY_SIZE)
+        return false;
+    *kind = body[0];
+    return true;
+}
+
+bool dh_cfg_image_ack_encode(uint8_t kind, uint32_t offset, dh_cfg_status status, uint8_t *out,
+                             size_t cap) {
+    if (out == NULL || cap < DH_CFG_IMAGE_ACK_BODY_SIZE)
+        return false;
+    out[0] = kind;
+    memcpy(out + 1, &offset, sizeof offset);
+    out[5] = (uint8_t)status;
+    return true;
+}
+
+bool dh_cfg_image_ack_decode(const uint8_t *body, size_t len, uint8_t *kind, uint32_t *offset,
+                             dh_cfg_status *status) {
+    if (body == NULL || kind == NULL || offset == NULL || status == NULL ||
+        len != DH_CFG_IMAGE_ACK_BODY_SIZE)
+        return false;
+    *kind = body[0];
+    memcpy(offset, body + 1, sizeof *offset);
+    *status = (dh_cfg_status)body[5];
+    return true;
+}
+
 dh_cfg_status dh_cfg_read(uint8_t id, const dh_cfg_field *field, const uint8_t *base,
                           uint8_t value[DH_CFG_VALUE_SLOT]) {
     memset(value, 0, DH_CFG_VALUE_SLOT);

@@ -110,8 +110,107 @@ uint32_t ConfigService::trace(uint8_t index, uint8_t half, uint32_t now_ms) {
     return cookie_;
 }
 
+/* The three image verbs are one shape: build the body, send it, arm the answer
+   window. `kind` is what the board echoes back, and what a stale answer is told
+   apart by. */
+uint32_t ConfigService::image_begin(uint32_t total, uint32_t now_ms) {
+    if (in_flight_) return 0;
+    std::vector<uint8_t> body(DH_CFG_IMAGE_BEGIN_BODY_SIZE, 0);
+    if (!dh_cfg_image_begin_encode(total, body.data(), body.size()) ||
+        !send_(DH_MSG_CFG_IMAGE, body)) {
+        log_("firmware image begin could not be sent");
+        return 0;
+    }
+    cookie_ = next_cookie_++;
+    if (next_cookie_ == 0) next_cookie_ = 1;
+    in_flight_ = true;
+    verb_ = Verb::Image;
+    kind_ = DH_CFG_IMAGE_KIND_BEGIN;
+    id_ = 0;
+    deadline_ = now_ms + kAnswerWindowMs;
+    return cookie_;
+}
+
+uint32_t ConfigService::image_data(uint32_t offset, const uint8_t *data, size_t len,
+                                   uint32_t now_ms) {
+    if (in_flight_) return 0;
+    if (data == nullptr || len == 0 || (len % DH_CFG_IMAGE_PAGE) != 0) return 0;
+    /* A frame the core would refuse to build is refused here, where there is a
+       sentence to log, rather than at the send with nothing to say. */
+    if (DH_CFG_IMAGE_DATA_HEAD_SIZE + len > DH_FRAME_MAX_PAYLOAD) {
+        log_("firmware image page does not fit one frame: " + std::to_string(len) + " bytes");
+        return 0;
+    }
+    std::vector<uint8_t> body(DH_CFG_IMAGE_DATA_HEAD_SIZE + len, 0);
+    if (!dh_cfg_image_data_encode(offset, data, (uint32_t)len, body.data(), body.size()) ||
+        !send_(DH_MSG_CFG_IMAGE, body)) {
+        log_("firmware image page could not be sent: offset " + std::to_string(offset));
+        return 0;
+    }
+    cookie_ = next_cookie_++;
+    if (next_cookie_ == 0) next_cookie_ = 1;
+    in_flight_ = true;
+    verb_ = Verb::Image;
+    kind_ = DH_CFG_IMAGE_KIND_DATA;
+    id_ = 0;
+    deadline_ = now_ms + kAnswerWindowMs;
+    return cookie_;
+}
+
+uint32_t ConfigService::image_finish(uint32_t now_ms) {
+    if (in_flight_) return 0;
+    std::vector<uint8_t> body(DH_CFG_IMAGE_KIND_BODY_SIZE, 0);
+    if (!dh_cfg_image_kind_encode(DH_CFG_IMAGE_KIND_FINISH, body.data(), body.size()) ||
+        !send_(DH_MSG_CFG_IMAGE, body)) {
+        log_("firmware image finish could not be sent");
+        return 0;
+    }
+    cookie_ = next_cookie_++;
+    if (next_cookie_ == 0) next_cookie_ = 1;
+    in_flight_ = true;
+    verb_ = Verb::Image;
+    kind_ = DH_CFG_IMAGE_KIND_FINISH;
+    id_ = 0;
+    deadline_ = now_ms + kAnswerWindowMs;
+    return cookie_;
+}
+
+uint32_t ConfigService::image_offset_of(const Answer &answer) {
+    /* value[0] is the kind, 1..4 the offset, 5 the status — the ACK's bytes, kept
+       as they arrived so a caller can read where the board stands. */
+    return (uint32_t)answer.value[1] | ((uint32_t)answer.value[2] << 8) |
+           ((uint32_t)answer.value[3] << 16) | ((uint32_t)answer.value[4] << 24);
+}
+
+uint8_t ConfigService::image_kind_of(const Answer &answer) { return answer.value[0]; }
+
 bool ConfigService::received(uint8_t type, const uint8_t *body, size_t len, uint32_t now_ms) {
     (void)now_ms;
+    if (type == DH_MSG_CFG_IMAGE_ACK) {
+        uint8_t kind = 0;
+        uint32_t offset = 0;
+        dh_cfg_status status = DH_CFG_ERR_REFUSED;
+        if (!dh_cfg_image_ack_decode(body, len, &kind, &offset, &status)) return true;
+        /* No correlation id on these frames either: the kind is what says the
+           answer belongs to the request in flight. An ACK for a page that
+           already timed out must not be read as the answer to the next one — it
+           would put the board's offset into a frame that has not been sent. */
+        if (!in_flight_ || verb_ != Verb::Image || kind != kind_) {
+            log_("stale firmware image ack for kind " + std::to_string(kind) + " ignored");
+            return true;
+        }
+        Answer answer;
+        answer.ok = status == DH_CFG_OK;
+        answer.status = status;
+        answer.value[0] = kind;
+        answer.value[1] = (uint8_t)(offset & 0xff);
+        answer.value[2] = (uint8_t)((offset >> 8) & 0xff);
+        answer.value[3] = (uint8_t)((offset >> 16) & 0xff);
+        answer.value[4] = (uint8_t)((offset >> 24) & 0xff);
+        answer.value[5] = (uint8_t)status;
+        finish(answer);
+        return true;
+    }
     if (type == DH_MSG_CFG_VALUE) {
         uint8_t id = 0;
         dh_cfg_status status = DH_CFG_ERR_REFUSED;

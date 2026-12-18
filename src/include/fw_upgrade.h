@@ -95,6 +95,7 @@ typedef enum {
     FW_UPGRADE_SOURCE_NONE = 0, // Nothing is being received
     FW_UPGRADE_SOURCE_PULL,     // Word by word from the peer board over UART
     FW_UPGRADE_SOURCE_DROP,     // UF2 blocks from the host over mass storage
+    FW_UPGRADE_SOURCE_HOST,     // Pages pushed by the helper on its own session
 } fw_upgrade_source_t;
 
 typedef struct {
