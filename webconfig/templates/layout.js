@@ -309,12 +309,12 @@ function renderLayout(layout) {
   const spareRow = height < 2 ? 1 : 0;
   // Room above the boxes for the one title bar (drawn by paintLayoutTitle: it
   // names the selected monitor and is the handle that moves its computer).
-  const head = 40;
+  const head = 30;
   const canvasHeight = (height+2*spareRow)*100+20+head;
   // Each cell is 100 units: the monitor box, and a focusable handle of its own.
   const groups = layout.outputs.map(o => {
     return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)}: ${I18N.t('o:' + o.os, o.os)}">${o.monitors.map(m =>
-      `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+36}" width="76" height="52" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+68}">${m.number === 1 ? I18N.t('layout:main', 'Main') : m.number}</text></g>`).join('')}</g>`;
+      `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+14}" width="76" height="72" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+55}">${m.number === 1 ? I18N.t('layout:main', 'Main') : m.number}</text></g>`).join('')}</g>`;
   }).join('');
   const bands = layout.bands.map(s => `<g data-segment="${s.number}"><line class="layout-band" x1="${s.start[0]*100}" y1="${s.start[1]*100}" x2="${s.end[0]*100}" y2="${s.end[1]*100}"/><text class="layout-band-number" x="${(s.start[0]+s.end[0])*50}" y="${(s.start[1]+s.end[1])*50+5}">${s.number}</text></g>`).join('');
   const counts = layout.outputs.map(o => `<span>Output ${o.letter}: <button type="button" aria-label="Remove a monitor from Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:-1})">−</button> ${o.monitors.length} <button type="button" aria-label="Add a monitor to Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:1})">+</button></span>`).join('');
@@ -352,10 +352,10 @@ function paintLayoutTitle() {
   const bar = document.createElementNS(ns, 'g'), rect = document.createElementNS(ns, 'rect'),
     text = document.createElementNS(ns, 'text');
   bar.setAttribute('class', 'layout-handle');
-  rect.setAttribute('x', left); rect.setAttribute('y', -34);
+  rect.setAttribute('x', left); rect.setAttribute('y', -26);
   rect.setAttribute('width', right - left); rect.setAttribute('height', 18);
   rect.setAttribute('rx', 5);
-  text.setAttribute('x', (left + right) / 2); text.setAttribute('y', -21);
+  text.setAttribute('x', (left + right) / 2); text.setAttribute('y', -13);
   text.textContent = layoutTitleText(layoutSelected.output, layoutSelected.monitor);
   bar.append(rect, text);
   group.prepend(bar);
