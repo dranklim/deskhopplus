@@ -539,12 +539,14 @@ function pageDom(width, dark) {
   return new Promise((resolve, reject) => {
     const child = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--no-first-run',
       '--no-default-browser-check', '--user-data-dir='+path.join(dir,'profile-'+width+(dark ? '-dark' : '')),
-      // --window-size is the viewport only where scrollbars take no room (Linux
-      // headless). On Windows a vertical scrollbar is 16 px of it, so the page
-      // laid out 16 px narrower than asked and the breakpoint checks were reading
-      // the wrong layout (CI's Windows job caught it). No scrollbars, no 16 px.
+      // The window size is only a hint: on Windows a --window-size=1209 window
+      // has a 1193px viewport (16 px of frame), so the page laid out at a width
+      // the checks never asked for and the 801/800 breakpoints were read at the
+      // wrong size (CI's Windows job caught it). So the page starts on
+      // about:blank, the viewport is set to the width itself, and only then is
+      // the file navigated to — the same numbers on every platform.
       '--hide-scrollbars', '--window-size='+width+',1000', ...(dark ? ['--force-dark-mode'] : []),
-      '--remote-debugging-pipe', url], {stdio:['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
+      '--remote-debugging-pipe', 'about:blank'], {stdio:['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
     // stage names the last step reached, so a timeout says where it stopped.
     running = child;
     let stderr = '', incoming = '', id = 0, stage = 'waiting for the page target';
@@ -576,12 +578,18 @@ function pageDom(width, dark) {
     child.stderr.on('data', data => {stderr += data;});
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     (async () => {
-      // Attach only once the tab shows our file. Before that it is the blank
-      // start page, and the move to the file drops a command sent to it.
+      // Attach to the blank start page, then set the viewport and navigate: a
+      // command sent while the tab is still moving is dropped, so the file is
+      // only asked for once there is a page to attach to.
       let page;
-      while (!(page = (await send('Target.getTargets')).targetInfos.find(target => target.type === 'page' && target.url === url))) await pause(50);
+      while (!(page = (await send('Target.getTargets')).targetInfos.find(target => target.type === 'page'))) await pause(50);
       stage = 'attaching to the page';
       const {sessionId} = await send('Target.attachToTarget', {targetId:page.targetId, flatten:true});
+      stage = 'setting the viewport to '+width+'px';
+      await send('Emulation.setDeviceMetricsOverride',
+                 {width, height:1000, deviceScaleFactor:1, mobile:false}, sessionId);
+      stage = 'navigating to the page';
+      await send('Page.navigate', {url}, sessionId);
       for (let polls = 1; ; polls++) {
         stage = 'poll '+polls+' sent, no reply';
         const {result} = await send('Runtime.evaluate', {expression:
