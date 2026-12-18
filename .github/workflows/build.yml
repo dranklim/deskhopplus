@@ -5,6 +5,11 @@ on:
   push:
     branches:
       - main
+      # The fork's own lines. They are pushed to constantly and nothing used to
+      # run on them, so their test suites were only ever run by hand (and the
+      # v1.2 release went out with a red page test because of it).
+      - zh-cn
+      - helper-config
     # A v* tag runs the same three builds and then the release job (#203).
     tags:
       - 'v*'
