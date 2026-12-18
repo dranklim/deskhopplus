@@ -5099,8 +5099,10 @@ function renderLayout(layout) {
   const spareRow = height < 2 ? 1 : 0;
   const canvasHeight = (height+2*spareRow)*100+20;
   const groups = layout.outputs.map(o => {
-    const left = Math.min(...o.monitors.map(m => m.x))*100+12, top = Math.min(...o.monitors.map(m => m.y))*100+12;
-    const right = Math.max(...o.monitors.map(m => m.x))*100+88;
+    const topY = Math.min(...o.monitors.map(m => m.y));
+    const row = o.monitors.filter(m => m.y === topY);
+    const left = Math.min(...row.map(m => m.x))*100+12, top = topY*100+12;
+    const right = Math.max(...row.map(m => m.x))*100+88;
     return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)}: ${I18N.t('o:' + o.os, o.os)}"><g class="layout-handle"><rect x="${left}" y="${top}" width="${right-left}" height="18" rx="5"/><text x="${(left+right)/2}" y="${top+13}">${right-left > 76 ? 'Output ' : ''}${o.letter} · ${I18N.t('o:' + o.os, o.os)}</text></g>${o.monitors.map(m =>
       `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+36}" width="76" height="52" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+68}">${m.number === 1 ? I18N.t('layout:main', 'Main') : m.number}</text></g>`).join('')}</g>`;
   }).join('');

@@ -175,8 +175,15 @@ function renderLayout(layout) {
   // the monitor box. The bar spans the block and is the handle that moves it;
   // each box is a focusable handle of its own.
   const groups = layout.outputs.map(o => {
-    const left = Math.min(...o.monitors.map(m => m.x))*100+12, top = Math.min(...o.monitors.map(m => m.y))*100+12;
-    const right = Math.max(...o.monitors.map(m => m.x))*100+88;
+    // The bar is the handle that moves the whole computer, so it spans only this
+    // output's own top row. An output can stand beside another on the same row —
+    // B's main under A's main with its second screen alongside A's — and a bar
+    // over the whole block then sits on top of its neighbour's, which reads as
+    // the two computers overlapping when the desk is fine.
+    const topY = Math.min(...o.monitors.map(m => m.y));
+    const row = o.monitors.filter(m => m.y === topY);
+    const left = Math.min(...row.map(m => m.x))*100+12, top = topY*100+12;
+    const right = Math.max(...row.map(m => m.x))*100+88;
     return `<g class="layout-${o.letter}" data-output="${o.letter}" aria-label="${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)}: ${I18N.t('o:' + o.os, o.os)}"><g class="layout-handle"><rect x="${left}" y="${top}" width="${right-left}" height="18" rx="5"/><text x="${(left+right)/2}" y="${top+13}">${right-left > 76 ? 'Output ' : ''}${o.letter} · ${I18N.t('o:' + o.os, o.os)}</text></g>${o.monitors.map(m =>
       `<g class="layout-box" data-output="${o.letter}" data-monitor="${m.number}" tabindex="0" aria-label="Output ${o.letter} ${m.number === 1 ? 'main monitor' : 'monitor '+m.number}"><rect class="layout-monitor${m.number === 1 ? ' layout-main' : ''}" x="${m.x*100+12}" y="${m.y*100+36}" width="76" height="52" rx="5"/><text x="${m.x*100+50}" y="${m.y*100+68}">${m.number === 1 ? I18N.t('layout:main', 'Main') : m.number}</text></g>`).join('')}</g>`;
   }).join('');
