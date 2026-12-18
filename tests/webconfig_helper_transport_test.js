@@ -145,12 +145,25 @@ function check(condition, message) {
   await context.api.sendReport(context.api.packetType.saveConfigMsg, []);
   check(requests.length === 1 && requests[0].path === '/api/save', 'a save did not go out as /api/save');
 
-  // A report the helper cannot carry: no request, no throw.
+  // The service buttons: one frame each, asked for by the page's own handlers
+  // so which service each button is comes from the page and not from this test.
+  requests.length = 0;
+  await vm.runInContext('blinkHandler()', context);
+  await vm.runInContext('blinkBothHandler()', context);
+  await vm.runInContext('enterBootloaderHandler()', context);
+  await vm.runInContext('wipeConfigHandler()', context);
+  check(requests.length === 4 && requests.every(r => r.path === '/api/service'),
+    `the service buttons went out as ${requests.map(r => r.path).join(',')}, not /api/service`);
+  check(requests.map(r => Number(r.params.cmd)).join(',') === '1,2,3,4',
+    `the service buttons asked for ${requests.map(r => r.params.cmd).join(',')}`);
+  check(!vm.runInContext('helperUnsupported.join(",")', context).includes('blinkHandler'),
+    'a service button the board now answers is still hidden');
+
+  // Exit is config mode's, and this page was never in one; a reboot report on
+  // the session still goes nowhere.
   requests.length = 0;
   await context.api.sendReport(context.api.packetType.rebootMsg, []);
-  await context.api.sendReport(context.api.packetType.wipeConfigMsg, []);
-  await context.api.sendReport(context.api.packetType.flashLedMsg, []);
-  check(requests.length === 0, 'an unsupported report was sent anyway');
+  check(requests.length === 0, 'a reboot report was sent over the helper session');
 
   // With no session the page must not claim to be connected, and must not read
   // fields it cannot be given: it asks the helper's state and stops.

@@ -442,6 +442,48 @@ void channel_lifecycle_config_frame(void *context, uint8_t type, const uint8_t *
             config_reply(DH_MSG_CFG_SAVE_ACK, reply, 1);
         return;
     }
+
+    if (type == DH_MSG_CFG_SERVICE) {
+        /* The four service buttons are vendor packets, and the board only takes
+           those in config mode — which a helper session is not in. The same four
+           over the session the page is already on, asked by a byte and answered
+           with the status word the field frames use. */
+        uint8_t service = 0;
+        dh_cfg_status status = DH_CFG_ERR_BAD_LENGTH;
+        if (dh_cfg_service_decode(body, len, &service)) {
+            const uint8_t none = 0;
+            status = DH_CFG_OK;
+            switch (service) {
+            case DH_CFG_SERVICE_BLINK:
+                blink_led(state);
+                break;
+            case DH_CFG_SERVICE_BLINK_BOTH:
+                blink_led(state);
+                (void)queue_packet(&none, FLASH_LED_MSG, 0);
+                break;
+            case DH_CFG_SERVICE_BOOTSEL:
+                /* Both boards enter the bootloader, the way the drive's page
+                   does it with its proxy packet: the pair is flashed one after
+                   the other, and one board in BOOTSEL is a pair half-flashed. */
+                request_bootsel(state);
+                (void)queue_packet(&none, FIRMWARE_UPGRADE_MSG, 0);
+                break;
+            case DH_CFG_SERVICE_WIPE:
+                /* Answered first: the erase takes the registration this session
+                   is keyed on, so there is nothing left to answer with after. */
+                if (dh_cfg_service_ack_encode(DH_CFG_OK, reply, sizeof reply))
+                    config_reply(DH_MSG_CFG_SERVICE_ACK, reply, 1);
+                wipe_config_from_host(state);
+                return;
+            default:
+                status = DH_CFG_ERR_UNKNOWN_FIELD;
+                break;
+            }
+        }
+        if (dh_cfg_service_ack_encode(status, reply, sizeof reply))
+            config_reply(DH_MSG_CFG_SERVICE_ACK, reply, 1);
+        return;
+    }
 }
 
 /* An authenticated position response, applied to this board's cursor state. */

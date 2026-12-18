@@ -46,7 +46,7 @@ add_library(dhcore STATIC
   ${CORE}/dh_pair.c
   ${CORE}/dh_frame.c
   ${CORE}/dh_place.c
-  # Config over the session: the field frames the helper asks with (0x12-0x17).
+  # Config over the session: the frames the helper asks with (0x12-0x19).
   ${CORE}/dh_config_frame.c
   ${CORE}/dh_auth.c
   ${CORE}/dh_sha256.c

@@ -269,7 +269,7 @@ class Helper : public HelperEffects {
     std::unique_ptr<ClipService> clipboard_service_;
     std::unique_ptr<CursorPlacement> cursor_placement_;
     /* One config field per frame on the session the helper already has, and
-       the page that asks over 127.0.0.1 (docs/protocol.md 0x12-0x17). */
+       the page that asks over 127.0.0.1 (docs/protocol.md 0x12-0x19). */
     std::unique_ptr<ConfigService> config_service_;
     std::unique_ptr<ConfigHttp> config_http_;
     std::mutex config_mutex_;
@@ -528,7 +528,7 @@ bool Helper::start(HINSTANCE instance) {
             return;
         }
         if (dispatch_.peer_status(type, body, len)) return;
-        /* A config field asked, written or stored over the session (0x12-0x17). */
+        /* A config field asked, written or stored over the session (0x12-0x19). */
         if (config_service_ && config_service_->received(type, body, len, now_ms())) return;
         if (cursor_placement_->received(type, body, len, now_ms())) {
             /* The cursor has come here, so the user is here and a paste is
@@ -844,6 +844,8 @@ void Helper::begin_config_request(const ApiRequest &request, ConfigHttp::Reply r
         cookie = config_service_->write(action.id, action.value.data(), action.value.size(), now);
     else if (action.kind == ApiAction::Kind::Save)
         cookie = config_service_->save(now);
+    else if (action.kind == ApiAction::Kind::Service)
+        cookie = config_service_->service(action.id, now);
 
     if (cookie == 0) {
         /* Nothing went out: no session, a request already in flight, or a value

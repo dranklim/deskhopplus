@@ -10,13 +10,15 @@
  * The page the helper serves is the config page itself (webconfig: the same
  * page the config drive carries, with helper_transport.js in place of WebHID),
  * and this is the whole of the translation from its requests to the CFG_* frames
- * the board answers (docs/protocol.md 0x12-0x17):
+ * the board answers (docs/protocol.md 0x12-0x19):
  *
  *   GET  /                    the page
  *   GET  /api/state           whether the helper has its board, in JSON
  *   POST /api/field?id=N      one field's value
  *   POST /api/field?id=N&value=B0,B1,...   write one field
  *   POST /api/save            write the config to flash
+ *   POST /api/service?cmd=N   one of DH_CFG_SERVICE_*: the service buttons the
+ *                             drive's page sends as vendor packets
  *
  * Query parameters rather than a JSON body: the request side is then splitting
  * on '&' and '=', which cannot be half-parsed, and the answer side is the only
@@ -39,7 +41,7 @@ struct ApiRequest {
 };
 
 struct ApiAction {
-    enum class Kind { Page, State, Read, Write, Save, NotFound, BadRequest };
+    enum class Kind { Page, State, Read, Write, Save, Service, NotFound, BadRequest };
 
     Kind kind = Kind::NotFound;
     uint8_t id = 0;

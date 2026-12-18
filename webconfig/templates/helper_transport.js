@@ -3,17 +3,32 @@
 // a 12-byte management report and still reads the board's answer as one, and
 // this file is the only thing that knows the report went out as an HTTP request
 // the helper carries as a CFG_* frame on the helper session (docs/protocol.md
-// 0x12-0x17).
+// 0x12-0x19).
 //
 // So a field read is one round trip per field: the board answers a Read All
-// with one report per field, and so does this. What cannot be expressed as a
-// field is not here at all — the service buttons that reboot, wipe or open the
-// bootloader stay on the drive's page, where the board itself answers them.
+// with one report per field, and so does this. The four service buttons are
+// here too, as one frame each with a byte in it (0x18/0x19) — they are vendor
+// packets on the drive's page, and the board only takes those in config mode,
+// which a helper session is not in. What is still the drive's alone is what has
+// no frame: the cursor trace, and Exit, which means leaving a config mode this
+// page was never in.
 
-const helperUnsupported = [
-  'blinkHandler', 'blinkBothHandler', 'enterBootloaderHandler', 'wipeConfigHandler',
-  'readCursorTraceHandler',
-];
+const helperUnsupported = ['readCursorTraceHandler', 'rebootHandler'];
+
+/* The report type whose proxy packet was just carried as a service command. */
+let helperServiceProxied = 0;
+
+/* The service buttons, by the report the page sends for each. "Both" is the
+   page's proxy packet — the same command either way, the board does both. */
+function helperServiceOf(type, proxied) {
+  if (type === packetType.flashLedMsg)
+    return proxied ? 2 : 1;
+  if (type === packetType.firmwareUpgradeMsg)
+    return 3;
+  if (type === packetType.wipeConfigMsg)
+    return 4;
+  return 0;
+}
 
 function helperHideUnsupported() {
   for (const name of helperUnsupported)
@@ -66,6 +81,25 @@ async function helperSend(report) {
     const answer = await helperPost('/api/save');
     if (answer.status !== 0)
       console.warn('the board refused the save', answer.status);
+    return;
+  }
+  const proxied = type === packetType.proxyPacketMsg;
+  const service = helperServiceOf(proxied ? key : type, proxied);
+  if (service !== 0) {
+    /* A button that means both boards sends its proxy report and then the same
+       command for this board alone. The service command already means both
+       boards, so the second report is the one the first just asked for. */
+    if (proxied)
+      helperServiceProxied = key;
+    else if (type === helperServiceProxied)
+      return;
+    const answer = await helperPost(`/api/service?cmd=${service}`);
+    if (answer.status === 4)
+      /* 4 is the helper's own refusal, and a board that dropped a frame it does
+         not know — firmware without the service frame — lands here too. */
+      throw new Error('the board did not answer');
+    if (answer.status !== 0)
+      console.warn('the board refused the service', service, answer.status);
     return;
   }
   /* Everything else is the drive's page: the helper's session has no frame for

@@ -78,6 +78,12 @@ bool sim_helper_reply(uint8_t *type, uint8_t *body, size_t capacity, size_t *len
 static dh_hotkey_t saved_hotkeys[DH_HOTKEY_ACTION_COUNT];
 static bool hotkeys_broken;
 
+bool sim_helper_blinked(void) { return global_state.blinks_left > 0; }
+
+bool sim_helper_bootsel_requested(void) { return global_state.bootsel_requested; }
+
+bool sim_helper_paired(void) { return global_state.config.channel_paired; }
+
 void sim_helper_break_hotkeys(bool broken) {
     if (broken) {
         if (!hotkeys_broken)

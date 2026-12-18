@@ -33,6 +33,9 @@ void screenlock_hotkey_handler(device_t *, hid_keyboard_report_t *);
 void switchlock_hotkey_handler(device_t *, hid_keyboard_report_t *);
 void toggle_gaming_mode_handler(device_t *, hid_keyboard_report_t *);
 void wipe_config_hotkey_handler(device_t *, hid_keyboard_report_t *);
+/* The erase itself, for a caller that is not a hotkey: the config page's
+   Wipe and the helper's service frame both go through here. */
+void wipe_config_from_host(device_t *);
 void pair_hotkey_handler(device_t *, hid_keyboard_report_t *);
 
 /*==============================================================================

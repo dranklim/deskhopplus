@@ -551,7 +551,10 @@ async function rebootHandler() {
 }
 
 async function enterBootloaderHandler() {
-  await sendReport(packetType.firmwareUpgradeMsg, true, true);
+  /* An empty payload, not `true`: makeReport spreads it into the report, and
+     spreading a boolean threw before anything was sent — the button did nothing
+     on the drive's page either. */
+  await sendReport(packetType.firmwareUpgradeMsg, [], true);
 }
 
 async function valueChangedHandler(element) {

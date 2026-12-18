@@ -76,6 +76,23 @@ uint32_t ConfigService::save(uint32_t now_ms) {
     return cookie_;
 }
 
+uint32_t ConfigService::service(uint8_t service, uint32_t now_ms) {
+    if (in_flight_) return 0;
+    std::vector<uint8_t> body(DH_CFG_SERVICE_BODY_SIZE, 0);
+    if (!dh_cfg_service_encode(service, body.data(), body.size()) ||
+        !send_(DH_MSG_CFG_SERVICE, body)) {
+        log_("config service could not be sent: " + std::to_string(service));
+        return 0;
+    }
+    cookie_ = next_cookie_++;
+    if (next_cookie_ == 0) next_cookie_ = 1;
+    in_flight_ = true;
+    verb_ = Verb::Service;
+    id_ = 0;
+    deadline_ = now_ms + kAnswerWindowMs;
+    return cookie_;
+}
+
 bool ConfigService::received(uint8_t type, const uint8_t *body, size_t len, uint32_t now_ms) {
     (void)now_ms;
     if (type == DH_MSG_CFG_VALUE) {
@@ -100,6 +117,19 @@ bool ConfigService::received(uint8_t type, const uint8_t *body, size_t len, uint
         if (!dh_cfg_ack_decode(body, len, &id, &status)) return true;
         if (!in_flight_ || verb_ != Verb::Write || id != id_) {
             log_("stale config write ack for field " + std::to_string(id) + " ignored");
+            return true;
+        }
+        Answer answer;
+        answer.ok = status == DH_CFG_OK;
+        answer.status = status;
+        finish(answer);
+        return true;
+    }
+    if (type == DH_MSG_CFG_SERVICE_ACK) {
+        dh_cfg_status status = DH_CFG_ERR_REFUSED;
+        if (!dh_cfg_service_ack_decode(body, len, &status)) return true;
+        if (!in_flight_ || verb_ != Verb::Service) {
+            log_("stale config service ack ignored");
             return true;
         }
         Answer answer;

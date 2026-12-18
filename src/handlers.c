@@ -133,10 +133,18 @@ static void _wipe_local_config(device_t *state) {
     channel_config_wiped();
 }
 
-/* When pressed, erases stored config in flash and loads defaults on both boards */
-void wipe_config_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
+/* Erases stored config in flash, loads defaults, and tells the peer to do the
+   same — the whole of a wipe on the pair. Both the chord and the host's Wipe
+   come through here, so neither can forget the other board. */
+void wipe_config_from_host(device_t *state) {
     _wipe_local_config(state);
     (void)send_value(ENABLE, WIPE_CONFIG_MSG);
+}
+
+/* When pressed, erases stored config in flash and loads defaults on both boards */
+void wipe_config_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
+    (void)report;
+    wipe_config_from_host(state);
 }
 
 /* When pressed, opens a pairing window on this board and on its peer, so the

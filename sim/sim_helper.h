@@ -36,6 +36,13 @@ bool sim_helper_reply(uint8_t *type, uint8_t *body, size_t capacity, size_t *len
    the field map — what the board's state is, independent of any frame. */
 bool sim_helper_state(uint8_t id, uint8_t *value, uint8_t *length);
 
+/* What a service frame did, read out of the board's own state: the LED's
+   blink queue, the BOOTSEL request, and whether the pairing survived (a wipe
+   takes it). */
+bool sim_helper_blinked(void);
+bool sim_helper_bootsel_requested(void);
+bool sim_helper_paired(void);
+
 /* Break the running board's hotkey table (a Save is refused while it cannot be
    read), and put it back as it was. */
 void sim_helper_break_hotkeys(bool broken);

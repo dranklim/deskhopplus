@@ -68,6 +68,29 @@ ApiAction config_api_parse(const ApiRequest &request) {
         action.kind = ApiAction::Kind::Save;
         return action;
     }
+    if (path == "/api/service") {
+        const auto cmd_text = query_parameter(query, "cmd");
+        if (!cmd_text || cmd_text->empty()) {
+            action.kind = ApiAction::Kind::BadRequest;
+            action.detail = "no service";
+            return action;
+        }
+        for (const char c : *cmd_text)
+            if (c < '0' || c > '9') {
+                action.kind = ApiAction::Kind::BadRequest;
+                action.detail = "the service is not a number";
+                return action;
+            }
+        const unsigned long cmd = std::strtoul(cmd_text->c_str(), nullptr, 10);
+        if (cmd == 0 || cmd > 255) {
+            action.kind = ApiAction::Kind::BadRequest;
+            action.detail = "the service does not fit in a byte";
+            return action;
+        }
+        action.kind = ApiAction::Kind::Service;
+        action.id = static_cast<uint8_t>(cmd);
+        return action;
+    }
     if (path != "/api/field") {
         action.kind = ApiAction::Kind::NotFound;
         return action;

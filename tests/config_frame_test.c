@@ -81,6 +81,28 @@ int main(void) {
           "CFG_SAVE_ACK did not round-trip");
     CHECK(!dh_cfg_save_ack_decode(save_ack, 0, &got_status), "empty CFG_SAVE_ACK was accepted");
 
+    /* CFG_SERVICE and its ack: one byte in, one status out. The service is not a
+       field, so an id past the enum must not be read as a service the board
+       knows — the decode says the bytes are a service and the board says which
+       ones it takes. */
+    uint8_t service_body[DH_CFG_SERVICE_BODY_SIZE] = {0};
+    CHECK(dh_cfg_service_encode(DH_CFG_SERVICE_WIPE, service_body, sizeof service_body),
+          "CFG_SERVICE did not encode");
+    uint8_t got_service = 0;
+    CHECK(dh_cfg_service_decode(service_body, sizeof service_body, &got_service) &&
+              got_service == DH_CFG_SERVICE_WIPE,
+          "CFG_SERVICE did not round-trip");
+    CHECK(!dh_cfg_service_decode(service_body, 0, &got_service), "empty CFG_SERVICE was accepted");
+    CHECK(!dh_cfg_service_decode(service_body, sizeof service_body + 1, &got_service),
+          "an over-long CFG_SERVICE was accepted");
+    uint8_t service_ack[DH_CFG_SERVICE_ACK_BODY_SIZE] = {0};
+    CHECK(dh_cfg_service_ack_encode(DH_CFG_ERR_UNKNOWN_FIELD, service_ack, sizeof service_ack),
+          "CFG_SERVICE_ACK did not encode");
+    CHECK(dh_cfg_service_ack_decode(service_ack, sizeof service_ack, &got_status) &&
+              got_status == DH_CFG_ERR_UNKNOWN_FIELD,
+          "CFG_SERVICE_ACK did not round-trip");
+    CHECK(!dh_cfg_service_ack_decode(service_ack, 0, &got_status), "empty CFG_SERVICE_ACK was accepted");
+
     /* The rules over a block of memory, standing in for global_state. */
     uint8_t block[16];
     for (size_t i = 0; i < sizeof block; i++)
