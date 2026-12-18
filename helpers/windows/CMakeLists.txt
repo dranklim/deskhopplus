@@ -135,6 +135,14 @@ if(MSVC)
 endif()
 add_test(NAME config_api COMMAND config_api_test)
 
+add_executable(fw_push_test tests/fw_push_test.cpp src/fw_push.cpp src/fw_image.cpp)
+target_link_libraries(fw_push_test PRIVATE dhcore)
+target_include_directories(fw_push_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+  target_compile_options(fw_push_test PRIVATE /WX)
+endif()
+add_test(NAME fw_push COMMAND fw_push_test)
+
 add_executable(fw_image_test tests/fw_image_test.cpp src/fw_image.cpp)
 target_link_libraries(fw_image_test PRIVATE dhcore)
 target_include_directories(fw_image_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -291,8 +299,9 @@ if(WIN32)
     src/file_store.cpp
     src/cursor_placement.cpp
     # The firmware image a push carries: the .uf2 the user picked, as the pages
-    # the board's flash holds.
+    # the board's flash holds, and the push's own arithmetic beside it.
     src/fw_image.cpp
+    src/fw_push.cpp
     # Config over the session, and the page that asks for it on 127.0.0.1.
     src/config_service.cpp
     src/config_api.cpp
