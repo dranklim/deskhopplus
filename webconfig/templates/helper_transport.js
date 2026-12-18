@@ -13,7 +13,7 @@
 // no frame: the cursor trace, and Exit, which means leaving a config mode this
 // page was never in.
 
-const helperUnsupported = ['readCursorTraceHandler', 'rebootHandler'];
+const helperUnsupported = ['rebootHandler'];
 
 /* The report type whose proxy packet was just carried as a service command. */
 let helperServiceProxied = 0;
@@ -43,6 +43,29 @@ async function helperPost(target) {
   if (!response.ok)
     throw new Error((await response.text()) || `HTTP ${response.status}`);
   return await response.json();
+}
+
+/* The board's answer to a trace question: the page reads it as a report of its
+   own type, the eight bytes the board sent sitting where the vendor reply puts
+   them — index, the count or the half, then six bytes. */
+async function helperDeliverTrace(answer) {
+  const report = new Uint8Array(12);
+  report[0] = 0xaa;
+  report[1] = 0x55;
+  report[2] = packetType.cursorTraceMsg;
+  report.set(answer.slice(0, 8), 3);
+  await handleInputReport({data: new DataView(report.buffer)});
+}
+
+/* A command the board did not answer (firmware without the service or trace
+   frames) used to be nothing at all on the page: the buttons looked dead. It is
+   said in the connection line, where the page already says what it cannot do. */
+function helperNoAnswer() {
+  const words = document.getElementById('connection');
+  words.dataset.on = '';
+  words.textContent = helperWords(
+    '板子没有回答这条指令：固件可能还没有这些帧（要刷带服务帧的固件）。',
+    'The board did not answer this command: its firmware may not have these frames yet.');
 }
 
 /* The board's answer to a get: the key in byte 3, the value in bytes 4-11. */
@@ -83,6 +106,14 @@ async function helperSend(report) {
       console.warn('the board refused the save', answer.status);
     return;
   }
+  if (type === packetType.getCursorTraceMsg) {
+    const answer = await helperPost(`/api/trace?index=${key}&half=${report[4]}`);
+    if (answer.status === 0)
+      await helperDeliverTrace(answer.value);
+    else if (answer.status === 4)
+      helperNoAnswer();
+    return;
+  }
   const proxied = type === packetType.proxyPacketMsg;
   const service = helperServiceOf(proxied ? key : type, proxied);
   if (service !== 0) {
@@ -97,7 +128,7 @@ async function helperSend(report) {
     if (answer.status === 4)
       /* 4 is the helper's own refusal, and a board that dropped a frame it does
          not know — firmware without the service frame — lands here too. */
-      throw new Error('the board did not answer');
+      helperNoAnswer();
     if (answer.status !== 0)
       console.warn('the board refused the service', service, answer.status);
     return;

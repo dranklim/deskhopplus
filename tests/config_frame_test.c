@@ -103,6 +103,26 @@ int main(void) {
           "CFG_SERVICE_ACK did not round-trip");
     CHECK(!dh_cfg_service_ack_decode(service_ack, 0, &got_status), "empty CFG_SERVICE_ACK was accepted");
 
+    /* CFG_TRACE: two bytes in (the record, which half), eight bytes back in the
+       page's own shape. A body of any other length is not a trace question. */
+    uint8_t trace_body[DH_CFG_TRACE_BODY_SIZE] = {0};
+    CHECK(dh_cfg_trace_encode(0xff, 0, trace_body, sizeof trace_body), "CFG_TRACE did not encode");
+    uint8_t got_index = 0, got_half = 0;
+    CHECK(dh_cfg_trace_decode(trace_body, sizeof trace_body, &got_index, &got_half) &&
+              got_index == 0xff && got_half == 0,
+          "CFG_TRACE did not round-trip");
+    CHECK(!dh_cfg_trace_decode(trace_body, 1, &got_index, &got_half), "short CFG_TRACE was accepted");
+    const uint8_t trace_answer_in[DH_CFG_TRACE_ACK_BODY_SIZE] = {0xff, 3, 32, 12, 0, 0, 0, 0};
+    uint8_t trace_answer[DH_CFG_TRACE_ACK_BODY_SIZE] = {0};
+    CHECK(dh_cfg_trace_ack_encode(trace_answer_in, trace_answer, sizeof trace_answer),
+          "CFG_TRACE_ACK did not encode");
+    uint8_t trace_answer_out[DH_CFG_TRACE_ACK_BODY_SIZE] = {0};
+    CHECK(dh_cfg_trace_ack_decode(trace_answer, sizeof trace_answer, trace_answer_out) &&
+              memcmp(trace_answer_out, trace_answer_in, sizeof trace_answer_in) == 0,
+          "CFG_TRACE_ACK did not round-trip");
+    CHECK(!dh_cfg_trace_ack_decode(trace_answer, 4, trace_answer_out),
+          "a cut-off CFG_TRACE_ACK was accepted");
+
     /* The rules over a block of memory, standing in for global_state. */
     uint8_t block[16];
     for (size_t i = 0; i < sizeof block; i++)

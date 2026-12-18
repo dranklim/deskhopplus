@@ -58,6 +58,9 @@ class ConfigService {
     /* One of DH_CFG_SERVICE_*: the service buttons the drive's page sends as
        vendor packets, which the board only takes in config mode. */
     uint32_t service(uint8_t service, uint32_t now_ms);
+    /* One cursor-trace half (or the metadata, index 0xff). The answer is the
+       page's own eight bytes in `value`. */
+    uint32_t trace(uint8_t index, uint8_t half, uint32_t now_ms);
 
     /* A frame from the board. True when it was a config reply — answered or
        stale — so the caller stops looking at it. */
@@ -72,7 +75,7 @@ class ConfigService {
     bool busy() const { return in_flight_; }
 
   private:
-    enum class Verb { Read, Write, Save, Service };
+    enum class Verb { Read, Write, Save, Service, Trace };
 
     void finish(const Answer &answer);
     void send_failure(uint32_t cookie, const std::string &why);

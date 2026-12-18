@@ -19,6 +19,7 @@
  *   POST /api/save            write the config to flash
  *   POST /api/service?cmd=N   one of DH_CFG_SERVICE_*: the service buttons the
  *                             drive's page sends as vendor packets
+ *   POST /api/trace?index=N&half=H   one cursor-trace half (index 255 = metadata)
  *
  * Query parameters rather than a JSON body: the request side is then splitting
  * on '&' and '=', which cannot be half-parsed, and the answer side is the only
@@ -41,10 +42,12 @@ struct ApiRequest {
 };
 
 struct ApiAction {
-    enum class Kind { Page, State, Read, Write, Save, Service, NotFound, BadRequest };
+    enum class Kind { Page, State, Read, Write, Save, Service, Trace, NotFound, BadRequest };
 
     Kind kind = Kind::NotFound;
     uint8_t id = 0;
+    /* The cursor trace's second byte: which half of the record. */
+    uint8_t half = 0;
     std::vector<uint8_t> value;
     /* Why a request was refused, for the log and for the page. */
     std::string detail;

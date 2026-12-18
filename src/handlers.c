@@ -522,24 +522,35 @@ void handle_api_read_all_step(device_t *state) {
         config_read_all_sent(&state->config_read_all, index);
 }
 
+/* The answer to one trace question: index 0xff for the metadata (how many
+   records, the capacity, the record size), anything else for one six-byte half
+   of that record. Eight bytes in the page's own shape — index, the count or
+   the half, six bytes — so both readers rebuild a report with no translation.
+   False when there is nothing to answer with: a half past the first, or an
+   index the trace never reached. */
+bool cursor_trace_answer(uint8_t index, uint8_t half, uint8_t out[8]) {
+    memset(out, 0, 8);
+    out[0] = index;
+    if (index == UINT8_MAX) {
+        out[1] = (uint8_t)cursor_trace_count();
+        out[2] = DH_CURSOR_TRACE_CAPACITY;
+        out[3] = sizeof(dh_cursor_trace_record_t);
+        return true;
+    }
+    dh_cursor_trace_record_t record;
+    if (half > 1 || !cursor_trace_read(index, &record))
+        return false;
+    out[1] = half;
+    memcpy(&out[2], ((const uint8_t *)&record) + half * 6u, 6u);
+    return true;
+}
+
 /* Return metadata (index 0xff) or one six-byte half of a chronological trace
    record. Keeping this outside api_field_map avoids overflowing the HID queue. */
 void handle_cursor_trace_msg(uart_packet_t *packet, device_t *state) {
     uart_packet_t response = {.type = CURSOR_TRACE_MSG};
-    const uint8_t index = packet->data[0];
-    response.data[0] = index;
-    if (index == UINT8_MAX) {
-        response.data[1] = (uint8_t)cursor_trace_count();
-        response.data[2] = DH_CURSOR_TRACE_CAPACITY;
-        response.data[3] = sizeof(dh_cursor_trace_record_t);
-    } else {
-        const uint8_t half = packet->data[1];
-        dh_cursor_trace_record_t record;
-        if (half > 1 || !cursor_trace_read(index, &record))
-            return;
-        response.data[1] = half;
-        memcpy(&response.data[2], ((const uint8_t *)&record) + half * 6u, 6u);
-    }
+    if (!cursor_trace_answer(packet->data[0], packet->data[1], response.data))
+        return;
     queue_cfg_packet(&response, state);
     reset_config_timer(state);
 }

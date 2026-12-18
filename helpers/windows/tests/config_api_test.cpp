@@ -42,6 +42,9 @@ int main() {
     CHECK(parse("POST", "/api/service?cmd=1").kind == ApiAction::Kind::Service,
           "a service is not a service");
     CHECK(parse("POST", "/api/service?cmd=4").id == 4, "the service lost its command");
+    const ApiAction trace = parse("POST", "/api/trace?index=255&half=1");
+    CHECK(trace.kind == ApiAction::Kind::Trace, "a trace question is not a trace question");
+    CHECK(trace.id == 255 && trace.half == 1, "the trace question lost its record or its half");
     CHECK(parse("GET", "/api/state").kind == ApiAction::Kind::State, "the state is not the state");
     CHECK(deskhop::config_api_state(true) == "{\"connected\":1}", "the state is not what the page reads");
     CHECK(deskhop::config_api_state(false) == "{\"connected\":0}", "a missing board is not reported");
@@ -57,6 +60,16 @@ int main() {
           "a service command of zero was answered");
     CHECK(parse("POST", "/api/service?cmd=300").kind == ApiAction::Kind::BadRequest,
           "a service command over 255 was answered");
+    CHECK(parse("POST", "/api/trace?index=1").kind == ApiAction::Kind::BadRequest,
+          "a trace question with no half was answered");
+    CHECK(parse("POST", "/api/trace?half=1").kind == ApiAction::Kind::BadRequest,
+          "a trace question with no record was answered");
+    CHECK(parse("POST", "/api/trace?index=x&half=0").kind == ApiAction::Kind::BadRequest,
+          "a trace record that is not a number was answered");
+    CHECK(parse("POST", "/api/trace?index=1&half=x").kind == ApiAction::Kind::BadRequest,
+          "a trace half that is not a number was answered");
+    CHECK(parse("POST", "/api/trace?index=300&half=0").kind == ApiAction::Kind::BadRequest,
+          "a trace record over 255 was answered");
     CHECK(parse("POST", "/api/field?id=x").kind == ApiAction::Kind::BadRequest, "a field id that is not a number was answered");
     CHECK(parse("POST", "/api/field?id=300").kind == ApiAction::Kind::BadRequest, "a field id over 255 was answered");
     CHECK(parse("POST", "/api/field?id=1&value=1,x").kind == ApiAction::Kind::BadRequest,

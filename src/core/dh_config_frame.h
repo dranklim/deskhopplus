@@ -41,6 +41,8 @@ extern "C" {
 #define DH_CFG_SAVE_ACK_BODY_SIZE 1u
 #define DH_CFG_SERVICE_BODY_SIZE 1u
 #define DH_CFG_SERVICE_ACK_BODY_SIZE 1u
+#define DH_CFG_TRACE_BODY_SIZE 2u
+#define DH_CFG_TRACE_ACK_BODY_SIZE 8u
 
 /*
  * What a reply says besides its value. Zero is success and is the only value a
@@ -113,6 +115,20 @@ bool dh_cfg_service_encode(uint8_t service, uint8_t *out, size_t cap);
 bool dh_cfg_service_decode(const uint8_t *body, size_t len, uint8_t *service);
 bool dh_cfg_service_ack_encode(dh_cfg_status status, uint8_t *out, size_t cap);
 bool dh_cfg_service_ack_decode(const uint8_t *body, size_t len, dh_cfg_status *status);
+
+/*
+ * The cursor trace, which the drive's page reads through the vendor slot as one
+ * six-byte half of a record at a time (index 0xff asks for the metadata: how
+ * many records, the capacity, the record size). Eight bytes each way, and the
+ * answer keeps the page's own shape byte for byte — index, then the count or
+ * the half, then the six bytes — so a page needs no translation at all.
+ */
+bool dh_cfg_trace_encode(uint8_t index, uint8_t half, uint8_t *out, size_t cap);
+bool dh_cfg_trace_decode(const uint8_t *body, size_t len, uint8_t *index, uint8_t *half);
+bool dh_cfg_trace_ack_encode(const uint8_t answer[DH_CFG_TRACE_ACK_BODY_SIZE], uint8_t *out,
+                             size_t cap);
+bool dh_cfg_trace_ack_decode(const uint8_t *body, size_t len,
+                             uint8_t answer[DH_CFG_TRACE_ACK_BODY_SIZE]);
 
 /*
  * The rules, over a plain block of memory the board hands in.

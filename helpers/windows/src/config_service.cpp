@@ -93,6 +93,23 @@ uint32_t ConfigService::service(uint8_t service, uint32_t now_ms) {
     return cookie_;
 }
 
+uint32_t ConfigService::trace(uint8_t index, uint8_t half, uint32_t now_ms) {
+    if (in_flight_) return 0;
+    std::vector<uint8_t> body(DH_CFG_TRACE_BODY_SIZE, 0);
+    if (!dh_cfg_trace_encode(index, half, body.data(), body.size()) ||
+        !send_(DH_MSG_CFG_TRACE, body)) {
+        log_("config trace could not be sent: record " + std::to_string(index));
+        return 0;
+    }
+    cookie_ = next_cookie_++;
+    if (next_cookie_ == 0) next_cookie_ = 1;
+    in_flight_ = true;
+    verb_ = Verb::Trace;
+    id_ = index;
+    deadline_ = now_ms + kAnswerWindowMs;
+    return cookie_;
+}
+
 bool ConfigService::received(uint8_t type, const uint8_t *body, size_t len, uint32_t now_ms) {
     (void)now_ms;
     if (type == DH_MSG_CFG_VALUE) {
@@ -123,6 +140,23 @@ bool ConfigService::received(uint8_t type, const uint8_t *body, size_t len, uint
         answer.ok = status == DH_CFG_OK;
         answer.status = status;
         finish(answer);
+        return true;
+    }
+    if (type == DH_MSG_CFG_TRACE_ACK) {
+        std::array<uint8_t, DH_CFG_TRACE_ACK_BODY_SIZE> answer{};
+        if (!dh_cfg_trace_ack_decode(body, len, answer.data())) return true;
+        /* The index the board answered for is the one this asked about: the
+           frames carry no correlation id, so a mismatched index is a late
+           answer to a request that already timed out. */
+        if (!in_flight_ || verb_ != Verb::Trace || answer[0] != id_) {
+            log_("stale config trace answer ignored");
+            return true;
+        }
+        Answer done;
+        done.ok = true;
+        done.status = DH_CFG_OK;
+        std::copy(answer.begin(), answer.end(), done.value.begin());
+        finish(done);
         return true;
     }
     if (type == DH_MSG_CFG_SERVICE_ACK) {

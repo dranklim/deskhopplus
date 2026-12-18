@@ -846,6 +846,8 @@ void Helper::begin_config_request(const ApiRequest &request, ConfigHttp::Reply r
         cookie = config_service_->save(now);
     else if (action.kind == ApiAction::Kind::Service)
         cookie = config_service_->service(action.id, now);
+    else if (action.kind == ApiAction::Kind::Trace)
+        cookie = config_service_->trace(action.id, action.half, now);
 
     if (cookie == 0) {
         /* Nothing went out: no session, a request already in flight, or a value

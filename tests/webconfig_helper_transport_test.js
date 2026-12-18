@@ -65,6 +65,9 @@ const context = {
       .map(pair => pair.split('=')));
     const request = {path, params};
     requests.push(request);
+    if (path === '/api/trace')
+      return {ok: true, json: async () => ({status: 0,
+        value: [Number(params.index), Number(params.half), 1, 2, 3, 4, 5, 6]})};
     if (path === '/api/field' && params.value === undefined) {
       if (silent) return {ok: true, json: async () => ({status: 4, value: []})};
       const field = fields.find(f => f.key === Number(params.id));
@@ -158,6 +161,23 @@ function check(condition, message) {
     `the service buttons asked for ${requests.map(r => r.params.cmd).join(',')}`);
   check(!vm.runInContext('helperUnsupported.join(",")', context).includes('blinkHandler'),
     'a service button the board now answers is still hidden');
+
+  // The cursor trace: the page asks for the metadata and then a half per
+  // record, and the board's eight bytes come back as a report of the trace's own
+  // type — the page's own reader has to see it unchanged.
+  requests.length = 0;
+  vm.runInContext('cursorTraceParts && cursorTraceParts.clear()', context);
+  await vm.runInContext('readCursorTraceHandler()', context);
+  check(requests.length === 1 && requests[0].path === '/api/trace',
+    'the trace button did not go out as /api/trace');
+  check(requests[0].params.index === '255' && requests[0].params.half === '0',
+    "the trace button did not ask for the metadata of record 255");
+  check(requests.every(r => r.params.index !== undefined && r.params.half !== undefined),
+    'a trace question lost its record or its half');
+  check(!vm.runInContext('helperUnsupported.join(",")', context).includes('readCursorTraceHandler'),
+    'the trace button is still hidden');
+  const traced = context.api.delivered.filter(d => d.type === context.api.packetType.cursorTraceMsg);
+  check(traced.length >= 1, 'the board\'s trace answer did not reach the page');
 
   // Exit is config mode's, and this page was never in one; a reboot report on
   // the session still goes nowhere.

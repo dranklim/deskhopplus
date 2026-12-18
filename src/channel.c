@@ -484,6 +484,21 @@ void channel_lifecycle_config_frame(void *context, uint8_t type, const uint8_t *
             config_reply(DH_MSG_CFG_SERVICE_ACK, reply, 1);
         return;
     }
+
+    if (type == DH_MSG_CFG_TRACE) {
+        /* The cursor trace, which the drive's page reads one six-byte half at a
+           time through the vendor slot. Nothing to answer (an index past the
+           trace, a half past the first) is dropped, the way a GET with no id is. */
+        uint8_t index = 0, half = 0;
+        if (!dh_cfg_trace_decode(body, len, &index, &half))
+            return;
+        uint8_t answer[DH_CFG_TRACE_ACK_BODY_SIZE];
+        if (!cursor_trace_answer(index, half, answer))
+            return;
+        if (dh_cfg_trace_ack_encode(answer, reply, sizeof reply))
+            config_reply(DH_MSG_CFG_TRACE_ACK, reply, DH_CFG_TRACE_ACK_BODY_SIZE);
+        return;
+    }
 }
 
 /* An authenticated position response, applied to this board's cursor state. */
