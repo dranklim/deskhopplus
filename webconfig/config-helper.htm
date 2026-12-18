@@ -7779,9 +7779,29 @@ async function connectHandler() {
   await readHandler();
 }
 
+/* The helper serves this page only while it is being used: its socket is opened
+   when the menu asks for the page and put away once the page goes quiet. So the
+   page keeps it alive while the tab is here, and says when the tab is gone. */
+const helperBeatMs = 5000;
+
+async function helperBeat() {
+  let on = false;
+  try {
+    on = await helperConnected();
+  } catch (error) {
+    on = false;
+  }
+  if (on !== connected()) setConnected(on);
+}
+
 window.addEventListener('load', () => {
   helperHideUnsupported();
   connectHandler().catch(error => console.error('helper transport', error));
+  setInterval(helperBeat, helperBeatMs);
+});
+
+window.addEventListener('pagehide', () => {
+  navigator.sendBeacon('/api/close');
 });
   </script>
 </body>

@@ -64,6 +64,10 @@ ApiAction config_api_parse(const ApiRequest &request) {
         action.kind = ApiAction::Kind::NotFound;
         return action;
     }
+    if (path == "/api/close") {
+        action.kind = ApiAction::Kind::Close;
+        return action;
+    }
     if (path == "/api/save") {
         action.kind = ApiAction::Kind::Save;
         return action;

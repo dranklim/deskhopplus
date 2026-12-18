@@ -51,6 +51,14 @@ class ConfigHttp {
     void stop();
     uint16_t port() const { return port_; }
 
+    /* The helper serves the page only while it is being used: these two are how
+       the main loop knows to put the socket away. `idle_for` is measured from
+       the last request (or from the moment the socket was opened, so a server
+       no browser ever reached does not sit there either). Both are written on
+       the HTTP thread and read on the main loop. */
+    bool idle_for(uint64_t milliseconds) const;
+    bool close_asked() const { return close_asked_.load(); }
+
   private:
     void serve();
     void answer_client(uintptr_t client);
@@ -65,6 +73,8 @@ class ConfigHttp {
     uintptr_t listener_;
     uint16_t port_ = 0;
     std::atomic<bool> running_{false};
+    std::atomic<uint64_t> last_request_ms_{0};
+    std::atomic<bool> close_asked_{false};
     std::thread thread_;
 };
 

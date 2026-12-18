@@ -205,6 +205,18 @@ function check(condition, message) {
   check(context.api.connectedOn === 0, 'a silent board left the page looking connected');
   silent = false;
 
+  // The helper serves the page only while it is being used, so the page has to
+  // keep that socket alive while its tab is here, and say when the tab goes.
+  const transport = scripts.join('\n');
+  check(/setInterval\(helperBeat, helperBeatMs\)/.test(transport),
+    'the page does not keep the helper\'s socket alive while its tab is open');
+  check(/sendBeacon\('\/api\/close'\)/.test(transport),
+    'the page does not say goodbye when its tab closes');
+  check(/helperBeatMs = \d+/.test(transport) &&
+      Number(transport.match(/helperBeatMs = (\d+)/)[1]) < 60000,
+    'the beat is slower than a minute, so a background tab (browsers clamp its timers to ' +
+      'once a minute) would outlast the helper\'s idle window and lose the socket');
+
   if (failures) {
     console.error(`webconfig_helper_transport_test: ${failures} failure(s)`);
     process.exit(1);

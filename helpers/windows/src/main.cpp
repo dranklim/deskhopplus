@@ -98,6 +98,12 @@ constexpr UINT kConfigJobsMessage = WM_APP + 3;
 /* Tried first; a taken port falls back to whatever the system gives, and the
    URL is logged either way. */
 constexpr uint16_t kConfigPort = 47821;
+/* How long the page may be quiet before the socket goes away again. The page
+   itself asks for a state every five seconds while its tab is open, and says
+   goodbye when it closes, so this is only reached by a browser that never
+   arrived or one that died without a word. Two minutes, not thirty seconds:
+   a background tab has its timers clamped to once a minute. */
+constexpr uint64_t kConfigIdleMs = 120000;
 
 /* How often to re-sweep while no channel has been found (#157). Long enough
    that an absent device costs one SetupAPI enumeration a second and nothing
@@ -608,7 +614,8 @@ bool Helper::start(HINSTANCE instance) {
     /* Runs for the life of the window, so that every modal loop is covered and
        not just the tray menu (#161). */
     SetTimer(window_, kBeatTimerId, kTickMs, nullptr);
-    start_config_page();
+    /* No config socket at startup: the page is served only while it is being
+       used, and the tray's "Open config page" is what opens it. */
     log("deskhop helper started; waiting for the channel");
     transport_.start(window_, std::move(events));
     return true;
@@ -692,6 +699,15 @@ void Helper::tick(uint32_t now, bool nested) {
     /* The same test a CFG_* frame goes through, so the page is never told it
        has a board that would then refuse every field. */
     config_connected_.store(session_->can_send_bulk());
+    /* The page is served only while it is being used: a tab that was closed, or
+       a browser that never reached the socket, and it goes away again instead of
+       listening on 127.0.0.1 for the rest of the session. */
+    if (config_http_ &&
+        (config_http_->close_asked() || config_http_->idle_for(kConfigIdleMs))) {
+        config_http_->stop();
+        config_http_.reset();
+        log("config page: stopped; the tray menu opens it again");
+    }
     /* A chance to push the next credit-gated batch. On the tick as well
        as on arriving frames, so a transfer whose last credit grant was
        lost still finishes rather than sitting still. */
@@ -797,6 +813,10 @@ void Helper::abandon_prefetched_image() {
  * helper_transport.js in place of WebHID), and what it asks becomes CFG_* frames
  * on the session this helper already has — so a setting no longer costs the
  * chord, a reboot, a mounted volume and a Chromium browser.
+ *
+ * The socket exists only while the page is being used: opened here, from the
+ * tray menu, and put back down by tick() once the page has said goodbye or gone
+ * quiet. Nothing listens on 127.0.0.1 in between.
  */
 void Helper::start_config_page() {
     config_http_ = std::make_unique<ConfigHttp>(
@@ -813,6 +833,7 @@ void Helper::start_config_page() {
 }
 
 void Helper::open_config_page() {
+    if (!config_http_ || config_http_->port() == 0) start_config_page();
     if (!config_http_ || config_http_->port() == 0) return;
     const std::wstring url = L"http://127.0.0.1:" + std::to_wstring(config_http_->port()) + L"/";
     if (reinterpret_cast<intptr_t>(ShellExecuteW(window_, L"open", url.c_str(), nullptr, nullptr,
