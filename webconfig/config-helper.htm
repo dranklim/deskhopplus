@@ -5546,10 +5546,18 @@ function helperFieldIds() {
   const keys = new Set();
   document.querySelectorAll('[data-key]')
     .forEach(element => keys.add(Number(element.getAttribute('data-key'))));
-  /* Hotkeys are not .api rows: the board's own sweep fills them from the two
-     field ids each action has. */
+  /* Hotkeys are not .api rows, and only half of one is in the DOM: an input
+     carries the first of the two field ids its action has, and the second is
+     the next id up (the page reads a binding as two chunks, six bytes and
+     three). Asking for the even id alone leaves the mask at 1 and the input
+     empty — the board's Read All sent both, which is why the drive's page never
+     had to know. */
   document.querySelectorAll('[data-hotkey-key]')
-    .forEach(element => keys.add(Number(element.getAttribute('data-hotkey-key'))));
+    .forEach(element => {
+      const key = Number(element.getAttribute('data-hotkey-key'));
+      keys.add(key);
+      keys.add(key + 1);
+    });
   /* And the keymap is a run of chunks per output, whose bases the page holds
      as constants rather than as elements. */
   if (typeof keymapProfiles !== 'undefined')

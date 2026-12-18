@@ -16,9 +16,10 @@ if (scripts.length < 2) throw new Error('the helper page has no transport script
 const fields = [{key: 17, value: [5, 0, 0, 0, 0, 0, 0, 0]}, {key: 207, value: [2, 5, 1, 1, 0, 0, 0, 0]},
                 {key: 110, value: [3, 4, 5, 6, 7, 8, 1, 0]}];
 /* The two families the board's Read All fills and a .api row does not: the
-   hotkeys are inputs carrying their own field ids, and the keymap is a run of
+   hotkeys are inputs carrying one field id each (the second chunk of an action
+   is the next id up, and is not in the DOM at all), and the keymap is a run of
    chunks whose bases are constants on the page. */
-const hotkeyKeys = [110, 111, 112, 113];
+const hotkeyKeys = [110, 112];
 let connected = 1;
 let silent = false;
 const inert = {addEventListener() {}, style: {}, dataset: {}, hidden: false, disabled: false};
@@ -106,7 +107,10 @@ function check(condition, message) {
      own constants, so the count is not a number this test invents. */
   const keymap = vm.runInContext(
     '({bases: keymapProfiles.map(p => p.base), count: keymapChunkCount})', context);
-  const expected = new Set([...fields.map(f => f.key), ...hotkeyKeys]);
+  const expected = new Set([...fields.map(f => f.key)]);
+  /* Each hotkey input is one of two ids; the transport has to ask for both or
+     the page never gets a whole binding. */
+  for (const key of hotkeyKeys) { expected.add(key); expected.add(key + 1); }
   for (const base of keymap.bases)
     for (let part = 0; part < keymap.count; ++part) expected.add(base + part);
   check(requests.length === expected.size,
@@ -114,8 +118,9 @@ function check(condition, message) {
   check(requests.every(r => r.path === '/api/field'), 'a read did not go out as /api/field');
   check([...expected].every(id => requests.some(r => Number(r.params.id) === id)),
     'a field the page shows was not read');
-  check(requests.some(r => hotkeyKeys.includes(Number(r.params.id))),
-    'the hotkeys are not read: that page comes up empty');
+  check(hotkeyKeys.every(key => requests.some(r => Number(r.params.id) === key)) &&
+          hotkeyKeys.every(key => requests.some(r => Number(r.params.id) === key + 1)),
+    'both chunks of a hotkey are not read: that page comes up empty');
   check(requests.some(r => Number(r.params.id) === keymap.bases[0]),
     'the keymap is not read: that page comes up empty');
   check(context.api.delivered.length === fields.length,
