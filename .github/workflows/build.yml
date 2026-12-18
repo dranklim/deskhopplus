@@ -239,7 +239,13 @@ jobs:
   # break the binding without touching a line of Swift — which is the seam
   # this is here to watch. Minutes are free on a public repository, so the
   # only argument for filtering does not apply.
+  # The Mac app is built and released from upstream. On a fork the macOS
+  # runner is scarce enough that this job sat queued the whole 15 minutes and
+  # came back "The job was not acquired by Runner of type hosted even after
+  # multiple attempts", failing an otherwise green run — and a fork ships the
+  # firmware and the Windows helper, not the Mac one.
   helper:
+    if: github.repository == 'myn/deskhopplus'
     runs-on: macos-latest
     steps:
 
