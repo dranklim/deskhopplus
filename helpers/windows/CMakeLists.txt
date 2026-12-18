@@ -135,6 +135,14 @@ if(MSVC)
 endif()
 add_test(NAME config_api COMMAND config_api_test)
 
+add_executable(fw_image_test tests/fw_image_test.cpp src/fw_image.cpp)
+target_link_libraries(fw_image_test PRIVATE dhcore)
+target_include_directories(fw_image_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+  target_compile_options(fw_image_test PRIVATE /WX)
+endif()
+add_test(NAME fw_image COMMAND fw_image_test)
+
 add_executable(config_service_test tests/config_service_test.cpp src/config_service.cpp)
 target_link_libraries(config_service_test PRIVATE dhcore)
 target_include_directories(config_service_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -282,6 +290,9 @@ if(WIN32)
     # Where files that arrive are written, emptied at start (#56).
     src/file_store.cpp
     src/cursor_placement.cpp
+    # The firmware image a push carries: the .uf2 the user picked, as the pages
+    # the board's flash holds.
+    src/fw_image.cpp
     # Config over the session, and the page that asks for it on 127.0.0.1.
     src/config_service.cpp
     src/config_api.cpp
@@ -303,7 +314,8 @@ if(WIN32)
     # BCryptGenRandom, the documented system RNG; it ships with Windows like
     # the rest and so is governed by the same rule.
     # ws2_32 for the config page's loopback listener.
-    user32 shell32 ole32 setupapi hid cfgmgr32 crypt32 bcrypt gdiplus ws2_32)
+    # comdlg32 for the file picker the firmware update opens.
+    user32 shell32 ole32 setupapi hid cfgmgr32 crypt32 bcrypt gdiplus ws2_32 comdlg32)
 
   if(MSVC)
     target_compile_options(deskhop-helper PRIVATE /WX)

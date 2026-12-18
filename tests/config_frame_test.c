@@ -123,6 +123,63 @@ int main(void) {
     CHECK(!dh_cfg_trace_ack_decode(trace_answer, 4, trace_answer_out),
           "a cut-off CFG_TRACE_ACK was accepted");
 
+    /* CFG_IMAGE: the kinds the helper pushes an image with, and the ack that
+       says where the board's image stands. The data frame's own length field is
+       checked against the bytes that came with it — a frame that does not say
+       what it carries is not one to write a page from. */
+    uint8_t begin_body[DH_CFG_IMAGE_BEGIN_BODY_SIZE] = {0};
+    CHECK(dh_cfg_image_begin_encode(256u * 1024u, begin_body, sizeof begin_body),
+          "CFG_IMAGE begin did not encode");
+    uint32_t got_total = 0;
+    CHECK(dh_cfg_image_begin_decode(begin_body, sizeof begin_body, &got_total) &&
+              got_total == 256u * 1024u,
+          "CFG_IMAGE begin did not round-trip");
+    CHECK(!dh_cfg_image_begin_decode(begin_body, sizeof begin_body - 1, &got_total),
+          "a cut-off CFG_IMAGE begin was accepted");
+
+    uint8_t pages[DH_CFG_IMAGE_DATA_HEAD_SIZE + 2 * DH_CFG_IMAGE_PAGE];
+    for (size_t i = 0; i < sizeof pages; i++)
+        pages[i] = 0;
+    uint8_t payload[2 * DH_CFG_IMAGE_PAGE];
+    for (size_t i = 0; i < sizeof payload; i++)
+        payload[i] = (uint8_t)(i * 3u);
+    CHECK(dh_cfg_image_data_encode(4096, payload, sizeof payload, pages, sizeof pages),
+          "CFG_IMAGE data did not encode");
+    uint32_t got_offset = 0, got_len = 0;
+    const uint8_t *got_data = NULL;
+    CHECK(dh_cfg_image_data_decode(pages, sizeof pages, &got_offset, &got_data, &got_len) &&
+              got_offset == 4096 && got_len == sizeof payload &&
+              memcmp(got_data, payload, sizeof payload) == 0,
+          "CFG_IMAGE data did not round-trip");
+    CHECK(!dh_cfg_image_data_decode(pages, sizeof pages - 1, &got_offset, &got_data, &got_len),
+          "a CFG_IMAGE data frame whose length field disagreed with its bytes was accepted");
+    CHECK(!dh_cfg_image_data_decode(pages, DH_CFG_IMAGE_DATA_HEAD_SIZE - 1, &got_offset, &got_data,
+                                    &got_len),
+          "a CFG_IMAGE data frame with no head was accepted");
+
+    uint8_t finish_body[DH_CFG_IMAGE_KIND_BODY_SIZE] = {0};
+    CHECK(dh_cfg_image_kind_encode(DH_CFG_IMAGE_KIND_FINISH, finish_body, sizeof finish_body),
+          "CFG_IMAGE finish did not encode");
+    uint8_t got_kind = 0;
+    CHECK(dh_cfg_image_kind_decode(finish_body, sizeof finish_body, &got_kind) &&
+              got_kind == DH_CFG_IMAGE_KIND_FINISH,
+          "CFG_IMAGE finish did not round-trip");
+
+    uint8_t image_ack[DH_CFG_IMAGE_ACK_BODY_SIZE] = {0};
+    CHECK(dh_cfg_image_ack_encode(DH_CFG_IMAGE_KIND_DATA, 262144, DH_CFG_ERR_CHECKSUM, image_ack,
+                                  sizeof image_ack),
+          "CFG_IMAGE_ACK did not encode");
+    uint8_t got_ack_kind = 0;
+    uint32_t got_ack_offset = 0;
+    dh_cfg_status got_ack_status = DH_CFG_OK;
+    CHECK(dh_cfg_image_ack_decode(image_ack, sizeof image_ack, &got_ack_kind, &got_ack_offset,
+                                  &got_ack_status) &&
+              got_ack_kind == DH_CFG_IMAGE_KIND_DATA && got_ack_offset == 262144 &&
+              got_ack_status == DH_CFG_ERR_CHECKSUM,
+          "CFG_IMAGE_ACK did not round-trip");
+    CHECK(!dh_cfg_image_ack_decode(image_ack, 4, &got_ack_kind, &got_ack_offset, &got_ack_status),
+          "a cut-off CFG_IMAGE_ACK was accepted");
+
     /* The rules over a block of memory, standing in for global_state. */
     uint8_t block[16];
     for (size_t i = 0; i < sizeof block; i++)

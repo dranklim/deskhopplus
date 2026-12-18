@@ -29,11 +29,13 @@
 
 #include <windows.h>
 
+#include <commdlg.h>
 #include <dbt.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
 #include <share.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -57,6 +59,7 @@
 #include "debug_logging.h"
 #include "dh_p256.h"
 #include "file_store.h"
+#include "fw_image.h"
 #include "helper_session.h"
 #include "hid_transport.h"
 #include "host_sleep.h"
@@ -241,6 +244,18 @@ class Helper : public HelperEffects {
     /* The config page on 127.0.0.1: start it, and answer what it asks. */
     void start_config_page();
     void open_config_page();
+    /*
+     * Updating the firmware over the same session (docs/protocol.md 0x1C):
+     * pick a .uf2, hand the board its image a few pages at a time, and let the
+     * board's own ACK say where it has got to. No bootloader, no drive, no
+     * config mode — the board writes the image it is running and restarts into
+     * it, and the peer board copies it over the inter-board link as it always
+     * does when the two disagree.
+     */
+    void start_firmware_update();
+    void send_firmware_pages();
+    void firmware_push_failed(const std::string &why);
+    void on_firmware_answer(uint32_t cookie, const ConfigService::Answer &answer);
     void drain_config_jobs();
     void begin_config_request(const ApiRequest &request, ConfigHttp::Reply reply);
     void tick(uint32_t now, bool nested);
@@ -278,6 +293,14 @@ class Helper : public HelperEffects {
        the page that asks over 127.0.0.1 (docs/protocol.md 0x12-0x19). */
     std::unique_ptr<ConfigService> config_service_;
     std::unique_ptr<ConfigHttp> config_http_;
+    /* Where the firmware push has got to, and the image it is sending. Idle is
+       the ordinary state; Rebooting is the one where the session going away is
+       the expected thing rather than a failure. */
+    enum class FirmwarePush { Idle, Beginning, Sending, Finishing, Rebooting };
+    FirmwarePush firmware_push_ = FirmwarePush::Idle;
+    std::vector<uint8_t> firmware_image_;
+    uint32_t firmware_sent_ = 0;
+    uint32_t firmware_cookie_ = 0;
     std::mutex config_mutex_;
     std::deque<std::function<void()>> config_jobs_;
     /* What the config page is told about the connection: written on the main
@@ -516,6 +539,10 @@ bool Helper::start(HINSTANCE instance) {
         },
         [this](const std::string &message) { log(message); },
         [this](uint32_t cookie, const ConfigService::Answer &answer) {
+            /* The push's own answers, before the page's: both ride the same
+               service and the same one-request-in-flight rule. */
+            if (firmware_push_ != FirmwarePush::Idle && cookie == firmware_cookie_)
+                return on_firmware_answer(cookie, answer);
             const auto pending = config_replies_.find(cookie);
             if (pending == config_replies_.end()) return;
             ConfigHttp::Reply reply = std::move(pending->second);
@@ -790,8 +817,20 @@ void Helper::feed(const std::vector<Output> &outputs) {
         dispatch_.emit(clipboard_service_->session_ended());
         /* Whatever the config page was waiting for can never be answered now. */
         if (config_service_) config_service_->session_ended();
+        /* A push in flight goes with it. One that had already finished is the
+           board rebooting, which is what it was asked to do. */
+        if (firmware_push_ == FirmwarePush::Rebooting)
+            log("firmware: the board went down to restart into the new image");
+        else if (firmware_push_ != FirmwarePush::Idle)
+            firmware_push_failed("the session ended partway through");
     }
     if (!bulk_was_allowed_ && live)
+        if (firmware_push_ == FirmwarePush::Rebooting) {
+            firmware_push_ = FirmwarePush::Idle;
+            firmware_image_.clear();
+            log("firmware: the board is back");
+            tray_.balloon("Firmware updated: the board is on the new image.", false);
+        }
         if (const auto awake = host_sleep_.session_started()) send_host_sleep(*awake);
     if (const auto presence = words::session_edge_presence(session_->state(),
                                                            transport_.mode() == Mode::Config,
@@ -840,6 +879,138 @@ void Helper::open_config_page() {
                                                  SW_SHOWNORMAL)) <= 32)
         log("could not open the config page in a browser; it is at 127.0.0.1:" +
             std::to_string(config_http_->port()));
+}
+
+/* Fifteen pages a frame: 3840 bytes plus the seven-byte head is inside the
+   session's 4 KB payload limit, and it is what the board writes in one pass, so
+   a push of the whole 256 KB image is 69 round trips rather than a thousand.
+   Sixteen would not fit: 4096 + 7 is a frame the core refuses to build. */
+constexpr uint32_t kFirmwarePagesPerFrame = 15u;
+
+void Helper::start_firmware_update() {
+    if (firmware_push_ != FirmwarePush::Idle) {
+        log("firmware: a push is already running");
+        return;
+    }
+
+    wchar_t path[MAX_PATH] = L"";
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = window_;
+    ofn.lpstrFilter = L"Firmware image (*.uf2)\0*.uf2\0All files (*.*)\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"Choose the firmware image to send";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameW(&ofn)) {
+        log("firmware: no file chosen");
+        return;
+    }
+
+    const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        firmware_push_failed("the file could not be opened (error " +
+                             std::to_string(GetLastError()) + ")");
+        return;
+    }
+    LARGE_INTEGER size{};
+    std::vector<uint8_t> bytes;
+    /* A .uf2 is half a megabyte for this board; anything past a few megabytes is
+       not one, and reading it into memory first is how this stays simple. */
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= 4 * 1024 * 1024) {
+        bytes.resize(static_cast<size_t>(size.QuadPart));
+        DWORD got = 0;
+        if (!ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) ||
+            got != bytes.size())
+            bytes.clear();
+    }
+    CloseHandle(file);
+    if (bytes.empty()) {
+        firmware_push_failed("the file could not be read");
+        return;
+    }
+
+    std::vector<uint8_t> image;
+    std::string why;
+    if (!fw_image_load(bytes, &image, &why)) {
+        firmware_push_failed(why);
+        return;
+    }
+    if (!session_->can_send_bulk()) {
+        firmware_push_failed("the helper has no session with the board");
+        return;
+    }
+
+    firmware_image_ = std::move(image);
+    firmware_sent_ = 0;
+    firmware_push_ = FirmwarePush::Beginning;
+    char crc[16];
+    std::snprintf(crc, sizeof crc, "%08x", fw_image_crc32(firmware_image_));
+    log("firmware: " + std::to_string(firmware_image_.size()) + " bytes, crc 0x" + crc +
+        " — sending");
+    firmware_cookie_ = config_service_->image_begin(static_cast<uint32_t>(firmware_image_.size()),
+                                                    now_ms());
+    if (firmware_cookie_ == 0) firmware_push_failed("the begin frame could not be sent");
+}
+
+void Helper::send_firmware_pages() {
+    const uint32_t total = static_cast<uint32_t>(firmware_image_.size());
+    const uint32_t chunk = kFirmwarePagesPerFrame * DH_CFG_IMAGE_PAGE;
+    if (firmware_sent_ >= total) {
+        firmware_push_ = FirmwarePush::Finishing;
+        firmware_cookie_ = config_service_->image_finish(now_ms());
+        if (firmware_cookie_ == 0) firmware_push_failed("the finish frame could not be sent");
+        return;
+    }
+    const uint32_t len = std::min(chunk, total - firmware_sent_);
+    firmware_push_ = FirmwarePush::Sending;
+    firmware_cookie_ = config_service_->image_data(firmware_sent_,
+                                                   firmware_image_.data() + firmware_sent_, len,
+                                                   now_ms());
+    if (firmware_cookie_ == 0) {
+        firmware_push_failed("a page frame could not be sent at offset " +
+                             std::to_string(firmware_sent_));
+        return;
+    }
+    /* Every eighth of the image, so the log says the push is alive without a
+       line for each of the sixty-four frames. */
+    if ((firmware_sent_ / chunk) % 8 == 0)
+        log("firmware: " + std::to_string(firmware_sent_) + " of " + std::to_string(total));
+}
+
+void Helper::on_firmware_answer(uint32_t cookie, const ConfigService::Answer &answer) {
+    if (cookie != firmware_cookie_ || firmware_push_ == FirmwarePush::Idle) return;
+    if (!answer.ok) {
+        const uint8_t kind = ConfigService::image_kind_of(answer);
+        const char *what = kind == DH_CFG_IMAGE_KIND_BEGIN  ? "the begin"
+                           : kind == DH_CFG_IMAGE_KIND_DATA ? "a page"
+                                                            : "the finish";
+        firmware_push_failed("the board refused " + std::string(what) + " (status " +
+                             std::to_string(static_cast<int>(answer.status)) + ")");
+        return;
+    }
+
+    /* The board's own account of where its image stands: the offset of the page
+       it wants next. Taken from the answer rather than counted here, so a frame
+       that was lost and answered late cannot move the push on without it. */
+    firmware_sent_ = ConfigService::image_offset_of(answer);
+    if (firmware_push_ == FirmwarePush::Finishing) {
+        firmware_push_ = FirmwarePush::Rebooting;
+        log("firmware: written and verified; the board is restarting into it");
+        tray_.balloon("Firmware sent. The board is restarting into it — the other board copies "
+                      "the image over by itself.",
+                      false);
+        return;
+    }
+    send_firmware_pages();
+}
+
+void Helper::firmware_push_failed(const std::string &why) {
+    firmware_push_ = FirmwarePush::Idle;
+    firmware_image_.clear();
+    log("firmware: " + why);
+    tray_.balloon("Firmware update failed: " + why);
 }
 
 void Helper::drain_config_jobs() {
@@ -900,6 +1071,7 @@ Tray::Callbacks Helper::tray_callbacks() {
         [this] { return debug_logging_; },
         [this] { set_debug_logging(!debug_logging_); },
         [this] { open_config_page(); },
+        [this] { start_firmware_update(); },
     };
 }
 

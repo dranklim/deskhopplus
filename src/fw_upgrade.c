@@ -41,7 +41,17 @@ bool fw_upgrade_request_lost(const fw_upgrade_state_t *fw, uint32_t now_us) {
 }
 
 bool fw_upgrade_must_recover(const fw_upgrade_state_t *fw, bool peer_present) {
-    return fw->image_dirty && !peer_present;
+    if (!fw->image_dirty)
+        return false;
+
+    /* A push is written by the host, over the session, on purpose: there is no
+       second writer anywhere that could finish the image, so a peer board still
+       being there is not the repair it is for a pull. Stopping mid-image means
+       the board boots what it has, and the only way back is the ROM. */
+    if (fw->source == FW_UPGRADE_SOURCE_HOST)
+        return true;
+
+    return !peer_present;
 }
 
 bool fw_upgrade_should_pull(const fw_upgrade_state_t *fw,

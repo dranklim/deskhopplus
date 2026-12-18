@@ -86,6 +86,10 @@ class Tray {
            because that is where the user already is: the URL is otherwise only
            in the log. */
         std::function<void()> open_config_page;
+        /* Picks a .uf2 and pushes it to the board over the session, so updating
+           the pair is a menu click and a file rather than the chord, a reboot,
+           a mounted drive and a browser. Last for the same reason as above. */
+        std::function<void()> update_firmware;
     };
 
     ~Tray();

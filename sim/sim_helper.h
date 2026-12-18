@@ -51,6 +51,16 @@ void sim_helper_break_hotkeys(bool broken);
    that was refused wrote anything. */
 uint32_t sim_helper_flash_checksum(void);
 
+/* The image push's own state: whether a page of the running image has been
+   written over it, and a way to stand a pull or a UF2 drop in the board's shoes
+   so a push that arrives under one is refused. */
+bool sim_helper_image_dirty(void);
+/* The board's own restart request: sim_reboot_requested() is the harness's flag
+   for reset_usb_boot, and this is global_state.reboot_requested. */
+bool sim_helper_reboot_requested(void);
+void sim_helper_force_upgrade(uint8_t source);
+void sim_helper_clear_upgrade(void);
+
 /* How many checks the C++ half ran. */
 void sim_helper_note_check(void);
 int sim_helper_check_count(void);

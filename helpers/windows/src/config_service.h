@@ -62,6 +62,24 @@ class ConfigService {
        page's own eight bytes in `value`. */
     uint32_t trace(uint8_t index, uint8_t half, uint32_t now_ms);
 
+    /*
+     * The firmware image (0x1C / 0x1D): the helper hands the board the image it
+     * was given, a run of whole pages per frame, and the board writes it over
+     * the image it is running with the page writer and the CRC the other two
+     * transports use. `len` must be a whole number of 256-byte pages.
+     *
+     * The answer to every one of these carries the offset the board is now at —
+     * the address of the next page it wants — so a helper never has to guess
+     * what was written: `image_offset_of` reads it back out.
+     */
+    uint32_t image_begin(uint32_t total, uint32_t now_ms);
+    uint32_t image_data(uint32_t offset, const uint8_t *data, size_t len, uint32_t now_ms);
+    uint32_t image_finish(uint32_t now_ms);
+
+    /* Where the board's image stands after an answer, and which kind it was for. */
+    static uint32_t image_offset_of(const Answer &answer);
+    static uint8_t image_kind_of(const Answer &answer);
+
     /* A frame from the board. True when it was a config reply — answered or
        stale — so the caller stops looking at it. */
     bool received(uint8_t type, const uint8_t *body, size_t len, uint32_t now_ms);
@@ -75,7 +93,7 @@ class ConfigService {
     bool busy() const { return in_flight_; }
 
   private:
-    enum class Verb { Read, Write, Save, Service, Trace };
+    enum class Verb { Read, Write, Save, Service, Trace, Image };
 
     void finish(const Answer &answer);
     void send_failure(uint32_t cookie, const std::string &why);
@@ -88,6 +106,9 @@ class ConfigService {
     uint32_t cookie_ = 0;
     uint32_t next_cookie_ = 1;
     Verb verb_ = Verb::Read;
+    /* Which image kind is in flight: the answer echoes it, so that is what a
+       late answer to an earlier kind has to match. */
+    uint8_t kind_ = 0;
     uint8_t id_ = 0;
     uint32_t deadline_ = 0;
 };

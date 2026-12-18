@@ -98,6 +98,23 @@ void sim_helper_break_hotkeys(bool broken) {
     hotkeys_broken = broken;
 }
 
+bool sim_helper_image_dirty(void) { return global_state.fw.image_dirty; }
+
+bool sim_helper_reboot_requested(void) { return global_state.reboot_requested; }
+
+/* Stand another transport in the board: the source the firmware records for a
+   pull or a UF2 drop, with the flag that says one is running. */
+void sim_helper_force_upgrade(uint8_t source) {
+    global_state.fw.upgrade_in_progress = true;
+    global_state.fw.source = (fw_upgrade_source_t)source;
+}
+
+void sim_helper_clear_upgrade(void) {
+    global_state.fw.upgrade_in_progress = false;
+    global_state.fw.source = FW_UPGRADE_SOURCE_NONE;
+    global_state.fw.image_dirty = false;
+}
+
 uint32_t sim_helper_flash_checksum(void) {
     return dh_crc32(sim_flash() + FLASH_LAYOUT_CONFIG_OFFSET, FLASH_LAYOUT_CONFIG_LEN);
 }

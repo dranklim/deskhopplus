@@ -13,6 +13,7 @@
 
 #include "channel_lifecycle.h"
 #include "dh_config_frame.h"
+#include "host_image.h"
 #include "dh_inq.h"
 #include "dh_outq.h"
 #include "dh_pair.h"
@@ -482,6 +483,17 @@ void channel_lifecycle_config_frame(void *context, uint8_t type, const uint8_t *
         }
         if (dh_cfg_service_ack_encode(status, reply, sizeof reply))
             config_reply(DH_MSG_CFG_SERVICE_ACK, reply, 1);
+        return;
+    }
+
+    if (type == DH_MSG_CFG_IMAGE) {
+        /* The image the helper was handed, page by page (0x1C / 0x1D). The
+           answer carries the offset the board is now at, so the helper stays in
+           step without a timeout of its own. */
+        host_image_answer answer;
+        host_image_frame(state, body, len, &answer);
+        if (dh_cfg_image_ack_encode(answer.kind, answer.offset, answer.status, reply, sizeof reply))
+            config_reply(DH_MSG_CFG_IMAGE_ACK, reply, DH_CFG_IMAGE_ACK_BODY_SIZE);
         return;
     }
 
