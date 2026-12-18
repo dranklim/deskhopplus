@@ -201,7 +201,7 @@ static void on_frame(channel_lifecycle *c, const dh_frame_view *frame, uint32_t 
                peer board, which is why they are in the session band and not
                above the bulk base. A helper sending a reply type back is not a
                question, and is dropped rather than answered. */
-            if (type == DH_MSG_CFG_GET || type == DH_MSG_CFG_SET || type == DH_MSG_CFG_SAVE)
+            if (dh_msg_is_config_request(type))
                 channel_lifecycle_config_frame(context, type, body, body_len);
         }
         return;

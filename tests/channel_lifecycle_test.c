@@ -859,6 +859,19 @@ static void test_config_frames_reach_the_board_only_over_the_session(void) {
     CHECK(config_frame_seen == 1 && config_frame_type == DH_MSG_CFG_SAVE);
     CHECK(config_frame_len == 0);
 
+    /* The service frames and the cursor trace ask with the same band and must
+       reach the handler too: the handler knowing them is not enough, the
+       dispatcher is what drops a request type it does not list. */
+    config_frame_seen = 0;
+    helper_says_type(DH_MSG_CFG_SERVICE, 7, (const uint8_t[]){DH_CFG_SERVICE_BLINK}, 1, false);
+    CHECK(config_frame_seen == 1 && config_frame_type == DH_MSG_CFG_SERVICE);
+    CHECK(config_frame_len == 1 && config_frame_body[0] == DH_CFG_SERVICE_BLINK);
+
+    config_frame_seen = 0;
+    helper_says_type(DH_MSG_CFG_TRACE, 8, (const uint8_t[]){0xff, 0}, 2, false);
+    CHECK(config_frame_seen == 1 && config_frame_type == DH_MSG_CFG_TRACE);
+    CHECK(config_frame_len == 2 && config_frame_body[0] == 0xff);
+
     /* No tag, or the wrong one: nothing reaches the handler. */
     config_frame_seen = 0;
     helper_says_type(DH_MSG_CFG_SET, 3, set_body, sizeof set_body, true);
@@ -870,6 +883,8 @@ static void test_config_frames_reach_the_board_only_over_the_session(void) {
     helper_says_type(DH_MSG_CFG_VALUE, 4, value_body, sizeof value_body, false);
     helper_says_type(DH_MSG_CFG_SET_ACK, 5, (const uint8_t[]){17, 0}, 2, false);
     helper_says_type(DH_MSG_CFG_SAVE_ACK, 6, (const uint8_t[]){0}, 1, false);
+    helper_says_type(DH_MSG_CFG_SERVICE_ACK, 9, (const uint8_t[]){0}, 1, false);
+    helper_says_type(DH_MSG_CFG_TRACE_ACK, 10, (const uint8_t[]){0, 0, 0, 0, 0, 0, 0, 0}, 8, false);
     CHECK(config_frame_seen == 0);
 }
 
