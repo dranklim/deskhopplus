@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
 #pragma once
 #include <stdint.h>
 typedef struct { volatile uint32_t scratch[8]; } watchdog_hw_t;

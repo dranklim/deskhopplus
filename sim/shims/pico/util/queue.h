@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
 #pragma once
 /* The Pico SDK queue, replaced with a plain ring buffer so the firmware's
    queues run unchanged on a host. */

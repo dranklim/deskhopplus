@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
 /*
  * The capture at channel_lifecycle_emit_config, and the bridges the C++ side
  * needs to reach the board's own code.

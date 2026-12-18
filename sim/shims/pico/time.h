@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
 #pragma once
 /* Host stand-in for the Pico SDK clock: a clock the harness moves by hand. */
 #include <stdint.h>

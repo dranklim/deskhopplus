@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
 /*
  * The firmware, run on a host: the configuration the config page writes goes
  * through the board's own handler, the board's own save, a real flash image,

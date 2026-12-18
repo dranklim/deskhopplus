@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
 /*
  * Running the firmware on a host: what the harness may do to the machine the
  * firmware thinks it is on.

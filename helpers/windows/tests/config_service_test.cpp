@@ -79,7 +79,10 @@ static void test_a_read_is_sent_and_its_value_comes_back_to_it() {
 static void test_a_refusal_is_an_answer_too() {
     Wire wire;
     ConfigService config(sender_for(wire), logger(), nullptr);
-    CHECK(config.write(17, (const uint8_t[]){5}, 1, 0) != 0, "a write was refused before it was sent");
+    /* A named array, not a C compound literal: (const uint8_t[]){5} is a GCC
+       extension, and MSVC refuses it (C4576) — CI runs this suite under MSVC. */
+    const uint8_t five[1] = {5};
+    CHECK(config.write(17, five, sizeof five, 0) != 0, "a write was refused before it was sent");
     CHECK(wire.sent.size() == 1 && wire.sent[0].first == DH_MSG_CFG_SET, "a write did not go out as CFG_SET");
     CHECK(wire.sent[0].second.size() == DH_CFG_SET_BODY_SIZE && wire.sent[0].second[0] == 17 &&
               wire.sent[0].second[1] == 5,

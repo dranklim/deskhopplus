@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
 #pragma once
 #include <stdint.h>
 enum gpio_override { GPIO_OVERRIDE_NORMAL = 0, GPIO_OVERRIDE_LOW = 1 };

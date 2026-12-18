@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Derek Reynolds */
+
 #pragma once
 /* Flash, backed by a file: erase sets 0xff, program can only clear bits, the
    same two rules the real part follows. */
