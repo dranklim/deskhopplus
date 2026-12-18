@@ -207,9 +207,10 @@ static void test_the_image_frames_carry_pages_and_read_the_board_s_offset() {
           "the answer lost which kind it was for");
     CHECK(ConfigService::image_offset_of(got.answer) == 0, "the board's offset was not read back");
 
-    /* A page: sixteen of them in one frame, and the answer says where the board
-       is now — the next page it wants. */
-    std::vector<uint8_t> page(16u * DH_CFG_IMAGE_PAGE, 0xab);
+    /* A page: fifteen of them in one frame — 3840 bytes, which with the
+       seven-byte head is inside the session's 4 KB payload — and the answer says
+       where the board is now, the next page it wants. */
+    std::vector<uint8_t> page(15u * DH_CFG_IMAGE_PAGE, 0xab);
     CHECK(config.image_data(0, page.data(), page.size(), 20) != 0, "a page frame was not sent");
     CHECK(wire.sent.size() == 2 && wire.sent[1].first == DH_MSG_CFG_IMAGE,
           "the page frame did not go out as CFG_IMAGE");
@@ -254,6 +255,12 @@ static void test_an_image_page_that_is_not_whole_pages_is_refused() {
     std::vector<uint8_t> half(DH_CFG_IMAGE_PAGE / 2, 0);
     CHECK(config.image_data(0, half.data(), half.size(), 0) == 0,
           "a frame that is not whole pages was sent");
+    /* Sixteen pages is 4096 bytes of data and 4103 with the head: a frame the
+       core refuses to build, so it is refused here where there is something to
+       log, and nothing goes out. */
+    std::vector<uint8_t> too_long(DH_FRAME_MAX_PAYLOAD, 0);
+    CHECK(config.image_data(0, too_long.data(), too_long.size(), 0) == 0,
+          "a page frame longer than one frame of the session was sent");
     CHECK(wire.sent.empty(), "the refused page frame was still sent");
 }
 
