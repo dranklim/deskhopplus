@@ -5537,12 +5537,32 @@ function helperSilent() {
 /* One report per field the page shows, the way the drive's page gets one per
    field from the board. A board that stays silent ends it at the first field
    rather than at the hundred-and-fortieth. */
-async function readHandler() {
-  if (!device || !device.opened)
-    await connectHandler();
+/* Every field the page shows. The board answers a Read All with one report
+   per field of its map, so the drive's page gets the plain fields, the hotkeys
+   and the keymap chunks without naming any of them. Here each one is a
+   request, so the three families have to be named — and a family nobody named
+   is a page that comes up empty: the hotkeys were. */
+function helperFieldIds() {
   const keys = new Set();
   document.querySelectorAll('[data-key]')
     .forEach(element => keys.add(Number(element.getAttribute('data-key'))));
+  /* Hotkeys are not .api rows: the board's own sweep fills them from the two
+     field ids each action has. */
+  document.querySelectorAll('[data-hotkey-key]')
+    .forEach(element => keys.add(Number(element.getAttribute('data-hotkey-key'))));
+  /* And the keymap is a run of chunks per output, whose bases the page holds
+     as constants rather than as elements. */
+  if (typeof keymapProfiles !== 'undefined')
+    for (const profile of keymapProfiles)
+      for (let part = 0; part < keymapChunkCount; ++part)
+        keys.add(profile.base + part);
+  return keys;
+}
+
+async function readHandler() {
+  if (!device || !device.opened)
+    await connectHandler();
+  const keys = helperFieldIds();
   for (const key of keys) {
     try {
       await sendReport(packetType.getValMsg, [key]);

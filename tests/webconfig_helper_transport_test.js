@@ -13,7 +13,12 @@ const html = fs.readFileSync(process.argv[2], 'utf8');
 const scripts = [...html.matchAll(/<script>\s*([\s\S]*?)\s*<\/script>/g)].map(m => m[1]);
 if (scripts.length < 2) throw new Error('the helper page has no transport script');
 
-const fields = [{key: 17, value: [5, 0, 0, 0, 0, 0, 0, 0]}, {key: 207, value: [2, 5, 1, 1, 0, 0, 0, 0]}];
+const fields = [{key: 17, value: [5, 0, 0, 0, 0, 0, 0, 0]}, {key: 207, value: [2, 5, 1, 1, 0, 0, 0, 0]},
+                {key: 110, value: [3, 4, 5, 6, 7, 8, 1, 0]}];
+/* The two families the board's Read All fills and a .api row does not: the
+   hotkeys are inputs carrying their own field ids, and the keymap is a run of
+   chunks whose bases are constants on the page. */
+const hotkeyKeys = [110, 111, 112, 113];
 let connected = 1;
 let silent = false;
 const inert = {addEventListener() {}, style: {}, dataset: {}, hidden: false, disabled: false};
@@ -40,7 +45,11 @@ const context = {
     querySelector() { return null; },
     querySelectorAll(selector) {
       if (selector === '[data-key]')
-        return fields.map(f => ({getAttribute: name => (name === 'data-key' ? String(f.key) : null)}));
+        return fields.filter(f => f.key !== 110)
+          .map(f => ({getAttribute: name => (name === 'data-key' ? String(f.key) : null)}));
+      if (selector === '[data-hotkey-key]')
+        return hotkeyKeys.map(k =>
+          ({getAttribute: name => (name === 'data-hotkey-key' ? String(k) : null)}));
       return [];
     },
   },
@@ -92,12 +101,27 @@ function check(condition, message) {
 (async () => {
   await context.api.connectHandler();
 
-  check(requests.length === fields.length, `connect asked for ${requests.length} fields, not ${fields.length}`);
+  /* Three families of field ids, and every one of them has to be asked for:
+     the plain rows, the hotkeys, and the keymap chunks. Named by the page's
+     own constants, so the count is not a number this test invents. */
+  const keymap = vm.runInContext(
+    '({bases: keymapProfiles.map(p => p.base), count: keymapChunkCount})', context);
+  const expected = new Set([...fields.map(f => f.key), ...hotkeyKeys]);
+  for (const base of keymap.bases)
+    for (let part = 0; part < keymap.count; ++part) expected.add(base + part);
+  check(requests.length === expected.size,
+    `connect asked for ${requests.length} fields, not ${expected.size}`);
   check(requests.every(r => r.path === '/api/field'), 'a read did not go out as /api/field');
-  check(fields.every(f => requests.some(r => Number(r.params.id) === f.key)),
+  check([...expected].every(id => requests.some(r => Number(r.params.id) === id)),
     'a field the page shows was not read');
+  check(requests.some(r => hotkeyKeys.includes(Number(r.params.id))),
+    'the hotkeys are not read: that page comes up empty');
+  check(requests.some(r => Number(r.params.id) === keymap.bases[0]),
+    'the keymap is not read: that page comes up empty');
   check(context.api.delivered.length === fields.length,
     `the page was handed ${context.api.delivered.length} reports, not ${fields.length}`);
+  check(context.api.delivered.some(d => d.key === 110),
+    'a hotkey the board answered did not reach the page');
   const report = context.api.delivered.find(d => d.key === 207);
   check(report && report.type === context.api.packetType.getValMsg,
     'a delivered report is not the shape the page reads');
@@ -137,16 +161,17 @@ function check(condition, message) {
   await context.api.connectHandler();
   check(context.api.connectedOn === 1, 'a page with a session did not connect');
 
-  // A board that does not answer (firmware before v1.4 has no config frames on
-  // the session) must end the read at the first field and say so, rather than
-  // time out once per field and leave the page looking connected and empty.
+  // A board that does not answer (firmware without the config frames on the
+  // session — the two halves are not the same build) must end the read at the
+  // first field and say so, rather than time out once per field and leave the
+  // page looking connected and empty.
   silent = true;
   connected = 1;
   vm.runInContext('device = null;', context);
   requests.length = 0;
   await context.api.connectHandler();
   check(requests.length === 1, `a silent board was read ${requests.length} times`);
-  check(inert.textContent.includes('v1.4'), 'a silent board was not explained');
+  check(inert.textContent.includes('同一版'), 'a silent board was not explained');
   check(context.api.connectedOn === 0, 'a silent board left the page looking connected');
   silent = false;
 
