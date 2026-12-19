@@ -4,10 +4,14 @@
 
 > **中文配置页（本仓库默认分支 `zh-cn`）**
 >
-> 在 DeskHopPlus v1.2 之上加了中文界面（默认中文、工具栏 EN / 中文 一键切换、语言记在 `localStorage`），v1.3 起再改一处固件配置：**每个输出可以按屏填各自的显示器分辨率**（`monitor_size[7]`）。2D 布局、helper 协议、剪贴板行为仍是上游原样。
+> 在 DeskHopPlus v1.2 之上加了中文界面（默认中文、工具栏 EN / 中文 一键切换、语言记在 `localStorage`），v1.3 起再改一处固件配置：**每个输出可以按屏填各自的显示器分辨率**（`monitor_size[7]`）。2D 布局与剪贴板行为仍是上游原样；helper 协议在上游之上多了一段配置/固件帧（`docs/protocol.md` 0x12–0x1D），老固件会把它们丢掉，所以**两边要一起换**。
 >
-> - 已编译：**v1.7（测试版，未发布）** —— `deskhop.uf2`（单镜像，A/B 角色自动识别）+ `deskhopplus-helper-windows.exe`（Windows helper）。1.6 先证明了「固件经 helper 会话更新」这条路走得通；**1.7 的固件与 1.6 一字不改**，改的是 helper：推送**进度**（托盘 tooltip + 菜单里一行「Sending firmware — 37%, 96 of 256 KB」）和**结果**（推完问板子 config 字段 78 报的版本，对上才说 "Firmware updated: the board is running v1.7 (1107)"，对不上报警）。已发布的正式版仍是 [v1.4-zh-cn](https://github.com/dranklim/deskhopplus/releases/tag/v1.4-zh-cn)
-> - **v1.5 = 固件经 helper 会话更新**（`docs/protocol.md` 0x1C / 0x1D，托盘菜单「Update firmware…」）：版本 1.5（1105）。新帧只有 helper 会发，板子那边**配置结构没动、仍是 `CURRENT_CONFIG_VERSION` 18、不迁移**，1.4 的设置照旧；升版是为了让 1.4 的板子能识别出"这不认识的新帧"（不认识的帧是被丢掉而不是答一个拒绝）。
+> - 已编译：**v1.8-zh-cn（正式版）** —— `deskhop.uf2`（单镜像，A/B 角色自动识别，版本 1.8 / 1108）+ `deskhopplus-helper-windows.exe`（Windows helper，含本地配置页与「Update firmware…」）；Release 见 [v1.8-zh-cn](https://github.com/dranklim/deskhopplus/releases/tag/v1.8-zh-cn)，上一个正式版见 [v1.4-zh-cn](https://github.com/dranklim/deskhopplus/releases/tag/v1.4-zh-cn)
+> - **v1.8-zh-cn 相对 v1.4 的新东西只有一件：固件经 helper 会话更新，并且看得见进度和结果**（`docs/protocol.md` 0x1C / 0x1D，托盘菜单「Update firmware…」）。配置结构**没动**、仍是 `CURRENT_CONFIG_VERSION` 18、不迁移，1.4 的设置照旧。
+>   * 推送期间**进度**进托盘 tooltip 与菜单行（`Sending firmware — 37%, 96 of 256 KB`，菜单里的「Update firmware…」同时变灰），失败与结果都留在 tooltip 里直到下一次推送 —— 不再只靠一声会被错过（或根本被系统吞掉）的气球；
+>   * **成功以板子自报为准**：写完之后等板子重启回来，读 config **字段 78**（板子运行的镜像版本）与镜像最后一个 4 KB 扇区元数据页里的版本比对（`fw_image_version`，magic `0xf00d`）—— 对上才说 `Firmware updated: the board is running v1.8 (1108)`，对不上报警（`the update did not take`），半分钟没回来也报警；`fw_verdict()` 把这条判定做成纯函数并有单测；
+>   * **成对板上不能降级**：板子重启进旧镜像后会看到对端还是新版，按 `fw_upgrade_should_pull`（`peers.version > ours.version ⇒ pull`）自己把新版拉回来 —— 要回退得**两块都刷**；helper 在版本比镜像新时会把这句原因直接写进提示。
+>   * 版本号在 1.5–1.8 之间只为「让两边认得出对方」而步进（编码没有 patch 位，`100 + major*1000 + minor`）；1.6/1.7/1.8 的固件代码与 1.5 逐字节相同，只有镜像最后 4 KB 扇区里的版本记录不同，所以 uf2 之间只差 1 个字节、`crc 0x59ef6e43` 相同。
 > - **helper 侧的配置页（Windows helper，v1.4-zh-cn 起）—— 改设置不再需要配置模式**：
 >   helper 托盘菜单的「Open config page」在 `127.0.0.1` 上起一份页面（`config-helper.htm`：同一份配置页 + `helper_transport.js`），页面发出的请求变成**已有配对会话上**的 CFG 帧（`docs/protocol.md` 0x12–0x17）：`CFG_GET` / `CFG_SET` 读写字段、`CFG_SAVE` 写 flash 并让对端板存自己那份。维护区那四个按钮（闪本板 LED、双板闪灯、进 bootloader、清配置）走 0x18 / 0x19，状态页的「光标跳转追踪」走 0x1A / 0x1B —— 这四样在驱动页上是 vendor 包，而板子只在配置模式下才收 vendor 包（`queue_cfg_packet`），所以它们同样被搬到会话上。于是整条路径**不按热键、不重启、不挂 `DESKHOP` 盘、没有 5 分钟倒计时**，改完点 Save 立刻生效（固件运行期就读 `global_state.config`），键鼠照常用。驱动页（`config.htm` + WebHID）原样保留，两条路并存。
 >   * **HTTP 服务只在用时开**：托盘点了才 bind 127.0.0.1:47821；页面关掉时 `pagehide` 发 `POST /api/close`，helper 下一个 tick 里就 `stop()`；没人来则 2 分钟空闲自动收摊（页面每 5 秒打一次 `/api/state` 保活，2 分钟而不是 30 秒是因为后台标签的定时器被浏览器压到每分钟一次）。工具栏最多一个「退出配置」按钮 = 立刻停服务并提示可以关标签。
