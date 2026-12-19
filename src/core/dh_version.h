@@ -18,5 +18,10 @@
  * one (fw_upgrade.h). Started at 1.0 rather than reset to 0.1 for exactly
  * that reason (#21).
  */
+/* helper-config branch: 1.3 adds the two config-channel frames a helper pushes
+   a firmware image with (0x1C / 0x1D) — a bump so the pair can tell a board
+   that knows them from one that does not, since an unknown frame is dropped
+   rather than answered. The stored configuration is unchanged, so a 1.2 pair
+   keeps its settings and nothing migrates. */
 #define DH_VERSION_MAJOR 1
-#define DH_VERSION_MINOR 2
+#define DH_VERSION_MINOR 3
