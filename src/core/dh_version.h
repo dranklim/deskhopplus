@@ -27,6 +27,12 @@
    with (0x1C / 0x1D) — a bump so the pair can tell a board that knows them
    from one that does not, since an unknown frame is dropped rather than
    answered. The stored configuration is unchanged: still version 18, no
-   migration, and a 1.4 pair keeps its settings. */
+   migration, and a 1.4 pair keeps its settings.
+
+   1.6 is a test build with nothing else in it: the image a 1.5 pair is handed
+   through the helper, so the version on the board visibly moves (1.5 → 1.6)
+   and the push is proved rather than believed. The version encoding has no
+   patch digit — 100 + major*1000 + minor — so 1.6 is the next thing a build can
+   be called. */
 #define DH_VERSION_MAJOR 1
-#define DH_VERSION_MINOR 5
+#define DH_VERSION_MINOR 6
