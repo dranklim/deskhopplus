@@ -21,6 +21,12 @@
 /* zh-cn branch: 1.4 stores two seams an output and the crossing direction of
    each seam range (config version 18), so a 1.3 board keeps its old config
    and the pair cannot share one; the config migration carries the settings
-   over on the boot after the flash. */
+   over on the boot after the flash.
+
+   1.5 adds the two config-channel frames a helper pushes a firmware image
+   with (0x1C / 0x1D) — a bump so the pair can tell a board that knows them
+   from one that does not, since an unknown frame is dropped rather than
+   answered. The stored configuration is unchanged: still version 18, no
+   migration, and a 1.4 pair keeps its settings. */
 #define DH_VERSION_MAJOR 1
-#define DH_VERSION_MINOR 4
+#define DH_VERSION_MINOR 5

@@ -59,16 +59,16 @@ int main(int argc, char **argv) {
 
     check_string(block, "FileDescription", "DeskHopPlus Helper");
     check_string(block, "ProductName", "DeskHopPlus");
-    check_string(block, "FileVersion", "1.4");
-    check_string(block, "ProductVersion", "1.4");
+    check_string(block, "FileVersion", "1.5");
+    check_string(block, "ProductVersion", "1.5");
 
-    /* The numeric versions, 1.4.0.0; Explorer shows the file one. */
+    /* The numeric versions, 1.5.0.0; Explorer shows the file one. */
     VS_FIXEDFILEINFO *fixed = nullptr;
     UINT length = 0;
     if (!VerQueryValueA(block.data(), "\\", reinterpret_cast<void **>(&fixed), &length) ||
-        fixed->dwFileVersionMS != MAKELONG(4, 1) || fixed->dwFileVersionLS != 0 ||
-        fixed->dwProductVersionMS != MAKELONG(4, 1) || fixed->dwProductVersionLS != 0) {
-        std::fprintf(stderr, "FAIL: the fixed versions are not 1.4.0.0\n");
+        fixed->dwFileVersionMS != MAKELONG(5, 1) || fixed->dwFileVersionLS != 0 ||
+        fixed->dwProductVersionMS != MAKELONG(5, 1) || fixed->dwProductVersionLS != 0) {
+        std::fprintf(stderr, "FAIL: the fixed versions are not 1.5.0.0\n");
         ++failures;
     }
 
