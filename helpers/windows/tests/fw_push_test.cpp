@@ -23,6 +23,8 @@
 #include "fw_push.h"
 
 using deskhop::FwPush;
+using deskhop::FwVerdict;
+using deskhop::fw_verdict;
 
 static int failures = 0;
 
@@ -291,6 +293,25 @@ void test_the_push_says_how_far_in_it_is_and_what_version_it_carries() {
           "an image with no metadata page claimed a version");
 }
 
+/* The verdict, which is where the push was reported as success while the board
+   was still on the old image. Branches, not arithmetic — and therefore exactly
+   the kind of thing that has to be written down as a test. */
+void test_the_verdict_says_whether_the_board_is_running_the_image() {
+    CHECK(fw_verdict(true, 1107, true, 1107) == FwVerdict::Updated,
+          "the board reporting the version that was sent is not a success");
+    CHECK(fw_verdict(true, 1106, true, 1107) == FwVerdict::DidNotTake,
+          "a board on an older version than the image was called a success");
+    CHECK(fw_verdict(true, 1108, true, 1107) == FwVerdict::DidNotTake,
+          "a board on a newer version than the image was called a success");
+    CHECK(fw_verdict(true, 1107, false, 0) == FwVerdict::UpdatedUnnamed,
+          "an image that named no version cannot be a success or a failure");
+    CHECK(fw_verdict(false, 1107, true, 1107) == FwVerdict::NotAnswered,
+          "a board that said nothing was counted as answering");
+    /* The case the hardware hit: 1.6 sent, 1.7 reported back. */
+    CHECK(fw_verdict(true, 1107, true, 1106) == FwVerdict::DidNotTake,
+          "a board that came back on the version it was replacing was called updated");
+}
+
 void test_a_failed_push_can_be_started_again() {
     FwPush push;
     std::string why;
@@ -324,6 +345,7 @@ int main() {
     test_a_finish_that_reports_a_short_image_stops_the_push();
     test_a_file_that_is_not_an_image_never_starts();
     test_the_push_says_how_far_in_it_is_and_what_version_it_carries();
+    test_the_verdict_says_whether_the_board_is_running_the_image();
     test_a_failed_push_can_be_started_again();
 
     if (failures == 0)

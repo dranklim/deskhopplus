@@ -33,10 +33,14 @@
    the version on the board visibly moved (1.5 → 1.6) and the push was proved
    rather than believed.
 
-   1.7 moves only so the pair can tell 1.6 from the build whose helper says how
-   far a push has got and which version the board is running afterwards — the
-   firmware itself is unchanged, and the reporter is the helper. The version
+   1.7 was that helper's first cut. On hardware it reported a downgrade
+   (1.7 → 1.6) as an update, because the version was asked before the board had
+   restarted: the answer came from the image being replaced. The question is now
+   only put once the board has been down and is back.
+
+   1.8 is the same firmware again, one minor on, so the pair can tell the build
+   whose helper asks at the right moment from the one that did not. The version
    encoding has no patch digit (100 + major*1000 + minor), which is why these
    test builds step the minor. */
 #define DH_VERSION_MAJOR 1
-#define DH_VERSION_MINOR 7
+#define DH_VERSION_MINOR 8

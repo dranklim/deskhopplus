@@ -116,6 +116,13 @@ bool FwPush::answered(uint32_t length, uint32_t offset, uint8_t status) {
     return true;
 }
 
+FwVerdict fw_verdict(bool board_answered, uint16_t reported, bool expected_known,
+                     uint16_t expected) {
+    if (!board_answered) return FwVerdict::NotAnswered;
+    if (!expected_known) return FwVerdict::UpdatedUnnamed;
+    return reported == expected ? FwVerdict::Updated : FwVerdict::DidNotTake;
+}
+
 void FwPush::fail(const std::string &why) {
     phase_ = Phase::Failed;
     failure_ = why;

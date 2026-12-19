@@ -100,4 +100,28 @@ class FwPush {
     std::string failure_;
 };
 
+/*
+ * What the board's answer to "which version are you running" means.
+ *
+ * A push is only proved by this: the finish says the image the board holds has
+ * the right checksum, and this says the board is *running* it. Kept out of
+ * main.cpp so the branches are testable — the one that went wrong on hardware
+ * was a branch order, not arithmetic: the question was put while the old image
+ * was still up, and the answer ("v1.7", when 1.6 had just been sent) was
+ * reported as success.
+ */
+enum class FwVerdict {
+    /* The board would not say. */
+    NotAnswered,
+    /* It reports the version the image carried. */
+    Updated,
+    /* It reports a version, the image named none to compare against. */
+    UpdatedUnnamed,
+    /* It came back on something else: the push did not take, or a newer peer
+       board pulled it straight back up. */
+    DidNotTake,
+};
+
+FwVerdict fw_verdict(bool board_answered, uint16_t reported, bool expected_known, uint16_t expected);
+
 }  // namespace deskhop
