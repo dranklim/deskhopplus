@@ -29,10 +29,14 @@
    answered. The stored configuration is unchanged: still version 18, no
    migration, and a 1.4 pair keeps its settings.
 
-   1.6 is a test build with nothing else in it: the image a 1.5 pair is handed
-   through the helper, so the version on the board visibly moves (1.5 → 1.6)
-   and the push is proved rather than believed. The version encoding has no
-   patch digit — 100 + major*1000 + minor — so 1.6 is the next thing a build can
-   be called. */
+   1.6 was the first image handed over by the helper: nothing else in it, so
+   the version on the board visibly moved (1.5 → 1.6) and the push was proved
+   rather than believed.
+
+   1.7 moves only so the pair can tell 1.6 from the build whose helper says how
+   far a push has got and which version the board is running afterwards — the
+   firmware itself is unchanged, and the reporter is the helper. The version
+   encoding has no patch digit (100 + major*1000 + minor), which is why these
+   test builds step the minor. */
 #define DH_VERSION_MAJOR 1
-#define DH_VERSION_MINOR 6
+#define DH_VERSION_MINOR 7

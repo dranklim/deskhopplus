@@ -87,6 +87,16 @@ bool fw_image_load(const std::vector<uint8_t> &uf2, std::vector<uint8_t> *image,
     return true;
 }
 
+FwImageVersion fw_image_version(const std::vector<uint8_t> &image) {
+    FwImageVersion found;
+    if (image.size() < kFwImageSize) return found;
+    const uint8_t *at = image.data() + kFwImageMetadataOffset;
+    if (read_u32(at) != kFwImageMetadataMagic) return found;
+    found.found = true;
+    found.version = (uint16_t)((uint16_t)at[4] | ((uint16_t)at[5] << 8));
+    return found;
+}
+
 uint32_t fw_image_crc32(const std::vector<uint8_t> &image) {
     /* Everything but the last 4 KB sector — the range calculate_firmware_crc32
        takes on the board (src/utils.c). */

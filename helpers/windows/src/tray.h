@@ -123,9 +123,23 @@ class Tray {
     void ask_about_files(const deskhop::FileOffer &offer);
     void withdraw_file_question(uint32_t id);
 
-    /* How far the arriving transfer has got. `total` of zero means nothing is
+    /* How far the arriving transfer has got. `total` of zero means nothing
        arriving. */
     void show_progress(uint64_t received, uint64_t total);
+
+    /*
+     * How far the firmware push has got; `total` zero means it is not running.
+     *
+     * The balloon alone was what said anything about a push, and a balloon is
+     * the one thing a user can miss entirely: it is a toast, it is gone, and
+     * Windows may not even show it. The progress and the outcome therefore live
+     * in the tooltip and the menu too — the two places this icon always has.
+     */
+    void show_firmware(uint32_t sent, uint32_t total);
+
+    /* The outcome, as a sentence: shown on the icon's tooltip and the menu
+       until the next push starts, and ballooned with `warning` for its icon. */
+    void note_firmware(const std::string &note, bool warning = false);
 
     /* What the user is being asked to agree to: how many files, how big, and
        how long it will take. The duration is the point — a size alone does not
@@ -154,6 +168,9 @@ class Tray {
        and the send — every path that changes one of those ends here. */
     void update();
     HICON icon_for(words::Look look);
+    /* What the tooltip and the menu say about the push: its progress while it
+       runs, the last outcome once it has one. */
+    std::string firmware_line() const;
     HICON digits(unsigned percent);
     void promote();
     void show_menu();
@@ -182,6 +199,10 @@ class Tray {
     deskhop::FileOffer question_;
     uint64_t progress_received_{0};
     uint64_t progress_total_{0};
+    /* The firmware push: where it has got to, and what became of the last one. */
+    uint32_t fw_sent_{0};
+    uint32_t fw_total_{0};
+    std::string fw_note_;
     /* The menu while TrackPopupMenu has it open, so its progress row can be
        rewritten under the user (#262); null otherwise. */
     HMENU open_menu_{nullptr};

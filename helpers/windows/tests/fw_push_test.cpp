@@ -13,6 +13,7 @@
  */
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -243,6 +244,53 @@ void test_a_file_that_is_not_an_image_never_starts() {
     CHECK(push.next().kind == FwPush::Frame::Kind::None, "a frame was offered with no image");
 }
 
+/* What the tray shows while a push runs, and what it quotes about the image:
+   both come out of here, so both are checked here. */
+void test_the_push_says_how_far_in_it_is_and_what_version_it_carries() {
+    FwPush push;
+    std::string why;
+    std::vector<uint8_t> file = whole_uf2();
+    /* The metadata page, stamped the way the build stamps it: every page's bytes
+       are its own number in whole_uf2(), so the last page has to be rewritten
+       rather than patched. */
+    const uint32_t page = deskhop::kFwImageMetadataOffset / deskhop::kFwImagePage;
+    uint8_t *payload = file.data() + (size_t)page * 512 + 32;
+    std::memset(payload, 0, deskhop::kFwImagePage);
+    payload[0] = 0x0d;
+    payload[1] = 0xf0; /* magic 0xf00d */
+    payload[4] = 0x52;
+    payload[5] = 0x04; /* version 1106, the same number the board reports */
+
+    CHECK(push.load(file, &why), "a whole .uf2 would not load");
+    CHECK(push.has_version() && push.version() == 1106,
+          "the version in the image was not picked up ready to be quoted back");
+    CHECK(push.percent() == 0, "a push that has not begun reads as nothing sent");
+
+    push.begin();
+    const FwPush::Frame begin = push.next();
+    CHECK(push.answered(begin.length, 0, DH_CFG_OK), "the begin's answer stopped the push");
+    CHECK(push.percent() == 0, "the begin moved the percent without a page landing");
+
+    const FwPush::Frame page_frame = push.next();
+    CHECK(push.answered(page_frame.length, page_frame.offset + page_frame.length, DH_CFG_OK),
+          "the first page was refused");
+    CHECK(push.percent() == page_frame.length * 100u / deskhop::kFwImageSize,
+          "the percent did not follow the pages that landed");
+
+    Board board;
+    run(push, board);
+    CHECK(push.phase() == FwPush::Phase::Rebooting, "the push did not reach the reboot");
+    CHECK(push.percent() == 100, "a push that is rebooting does not read 100%");
+    CHECK(push.version() == 1106, "the version changed while the push ran");
+
+    /* A file with no metadata page is still pushable: it just has no version to
+       quote, which is the caller's cue to say so rather than guess one. */
+    FwPush bare;
+    CHECK(bare.load(whole_uf2(), &why), "a .uf2 with no metadata page would not load");
+    CHECK(!bare.has_version() && bare.version() == 0,
+          "an image with no metadata page claimed a version");
+}
+
 void test_a_failed_push_can_be_started_again() {
     FwPush push;
     std::string why;
@@ -275,6 +323,7 @@ int main() {
     test_a_refusal_stops_the_push_and_names_its_reason();
     test_a_finish_that_reports_a_short_image_stops_the_push();
     test_a_file_that_is_not_an_image_never_starts();
+    test_the_push_says_how_far_in_it_is_and_what_version_it_carries();
     test_a_failed_push_can_be_started_again();
 
     if (failures == 0)

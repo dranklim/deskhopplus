@@ -108,6 +108,15 @@ constexpr uint16_t kConfigPort = 47821;
    arrived or one that died without a word. Two minutes, not thirty seconds:
    a background tab has its timers clamped to once a minute. */
 constexpr uint64_t kConfigIdleMs = 120000;
+/* Config field 78 is the version the board says it is running (protocol.c:70,
+   the running image's own metadata page). Read after a push, it is the
+   difference between "the frame was answered OK" and "the board is on the new
+   image" — which is the only thing the user actually asked about. */
+constexpr uint8_t kFirmwareVersionField = 78;
+/* How long to wait for that answer before saying so. The board restarts into
+   the new image in a second or two and its USB comes back a few seconds later;
+   half a minute is an outage someone would already have noticed. */
+constexpr uint32_t kFirmwareVersionWaitMs = 30000;
 
 /* How often to re-sweep while no channel has been found (#157). Long enough
    that an absent device costs one SetupAPI enumeration a second and nothing
@@ -257,6 +266,9 @@ class Helper : public HelperEffects {
     void pump_firmware();
     void firmware_push_failed(const std::string &why);
     void on_firmware_answer(uint32_t cookie, const ConfigService::Answer &answer);
+    /* Asks the board which version it came back on, and says what that means. */
+    void ask_firmware_version(uint32_t now);
+    void on_firmware_version(const ConfigService::Answer &answer);
     void drain_config_jobs();
     void begin_config_request(const ApiRequest &request, ConfigHttp::Reply reply);
     void tick(uint32_t now, bool nested);
@@ -300,6 +312,13 @@ class Helper : public HelperEffects {
     FwPush firmware_push_;
     uint32_t firmware_frame_length_ = 0;
     uint32_t firmware_cookie_ = 0;
+    /* The version the board reports once it is back, against the version the
+       image said it was when it went. Both are needed: a push that wrote every
+       page and was answered OK still has to be checked by asking the board. */
+    uint32_t firmware_version_cookie_ = 0;
+    uint32_t firmware_version_from_ = 0;
+    uint16_t firmware_expected_version_ = 0;
+    bool firmware_expects_version_ = false;
     std::mutex config_mutex_;
     std::deque<std::function<void()>> config_jobs_;
     /* What the config page is told about the connection: written on the main
@@ -542,6 +561,10 @@ bool Helper::start(HINSTANCE instance) {
                service and the same one-request-in-flight rule. */
             if (firmware_cookie_ != 0 && cookie == firmware_cookie_)
                 return on_firmware_answer(cookie, answer);
+            if (firmware_version_cookie_ != 0 && cookie == firmware_version_cookie_) {
+                firmware_version_cookie_ = 0;
+                return on_firmware_version(answer);
+            }
             const auto pending = config_replies_.find(cookie);
             if (pending == config_replies_.end()) return;
             ConfigHttp::Reply reply = std::move(pending->second);
@@ -780,6 +803,19 @@ void Helper::tick(uint32_t now, bool nested) {
         shown_sending_ = sending;
         tray_.show_sending(sending);
     }
+    /* The push's last step, on the beat: ask the board which version it is
+       running, come back to it while the config service is busy, and after half
+       a minute say nothing came instead of waiting on a dead board for ever. */
+    if (firmware_push_.phase() == FwPush::Phase::Rebooting) {
+        ask_firmware_version(now);
+        if (firmware_version_cookie_ == 0 && now - firmware_version_from_ > kFirmwareVersionWaitMs) {
+            log("firmware: the board has not said which version it is running");
+            firmware_push_ = FwPush{};
+            tray_.note_firmware(
+                "The board did not come back within 30 seconds of the push \xe2\x80\x94 see the log",
+                true);
+        }
+    }
     in_tick_ = false;
 }
 
@@ -826,9 +862,14 @@ void Helper::feed(const std::vector<Output> &outputs) {
     }
     if (!bulk_was_allowed_ && live)
         if (firmware_push_.phase() == FwPush::Phase::Rebooting) {
-            firmware_push_ = FwPush{};
-            log("firmware: the board is back");
-            tray_.balloon("Firmware updated: the board is on the new image.", false);
+            /* Back. "It restarted" is not the same as "it is on the new image",
+               and the board can be asked which version it is — so it is asked,
+               and the answer is what the user is told. */
+            log("firmware: the board is back; asking which version it is running");
+            firmware_expected_version_ = firmware_push_.version();
+            firmware_expects_version_ = firmware_push_.has_version();
+            firmware_version_from_ = now_ms();
+            ask_firmware_version(firmware_version_from_);
         }
         if (const auto awake = host_sleep_.session_started()) send_host_sleep(*awake);
     if (const auto presence = words::session_edge_presence(session_->state(),
@@ -941,6 +982,13 @@ void Helper::start_firmware_update() {
     std::snprintf(crc, sizeof crc, "%08x", fw_image_crc32(firmware_push_.image()));
     log("firmware: " + std::to_string(firmware_push_.total()) + " bytes, crc 0x" + crc +
         " — sending");
+    tray_.show_firmware(0, firmware_push_.total());
+    tray_.balloon("Sending firmware " +
+                      (firmware_push_.has_version()
+                           ? words::version_text(firmware_push_.version()) + " "
+                           : std::string()) +
+                      "to the board. The tray icon shows how far it has got.",
+                  false);
     firmware_push_.begin();
     pump_firmware();
 }
@@ -992,12 +1040,15 @@ void Helper::on_firmware_answer(uint32_t cookie, const ConfigService::Answer &an
         firmware_push_failed(firmware_push_.failure());
         return;
     }
+    /* Progress, every frame: the tray's tooltip and menu say how far in the
+       push is, in words and in percent, without anyone reading a log. */
+    tray_.show_firmware(firmware_push_.sent(), firmware_push_.total());
     if (firmware_push_.phase() == FwPush::Phase::Rebooting) {
         firmware_cookie_ = 0;
         log("firmware: written and verified; the board is restarting into it");
-        tray_.balloon("Firmware sent. The board is restarting into it — the other board copies "
-                      "the image over by itself.",
-                      false);
+        tray_.show_firmware(0, 0);
+        tray_.note_firmware("Firmware written \xe2\x80\x94 waiting for the board to restart");
+        firmware_version_from_ = now_ms();
         return;
     }
     pump_firmware();
@@ -1008,7 +1059,56 @@ void Helper::firmware_push_failed(const std::string &why) {
     firmware_frame_length_ = 0;
     if (firmware_push_.phase() != FwPush::Phase::Failed) firmware_push_.fail(why);
     log("firmware: " + why);
-    tray_.balloon("Firmware update failed: " + why);
+    tray_.show_firmware(0, 0);
+    tray_.note_firmware("Firmware update failed: " + why, true);
+}
+
+/*
+ * Which version has the board come back on?
+ *
+ * This is the answer to "did it work", and the frame carrying it is an ordinary
+ * CFG_VALUE read of field 78 — so it rides the same one-request-at-a-time
+ * service as the page and the push did. When that service is busy the read
+ * returns 0, and tick() comes back to it: nothing here waits or blocks.
+ */
+void Helper::ask_firmware_version(uint32_t now) {
+    if (!config_service_ || firmware_version_cookie_ != 0) return;
+    if (!session_->can_send_bulk() || config_service_->busy()) return;
+    firmware_version_cookie_ = config_service_->read(kFirmwareVersionField, now);
+    if (firmware_version_cookie_ != 0)
+        log("firmware: asked the board which version it is running");
+}
+
+void Helper::on_firmware_version(const ConfigService::Answer &answer) {
+    const uint16_t reported =
+        static_cast<uint16_t>(answer.value[0] | (static_cast<uint16_t>(answer.value[1]) << 8));
+    const bool expected_known = firmware_expects_version_;
+    const uint16_t expected = firmware_expected_version_;
+    firmware_push_ = FwPush{};
+    if (!answer.ok) {
+        log("firmware: the board would not say which version it is running");
+        tray_.note_firmware(
+            "The board is back, but it would not say which firmware it is running", true);
+        return;
+    }
+    const std::string running = words::version_text(reported);
+    if (!expected_known) {
+        /* The image carried no metadata page to compare against; the board's own
+           answer is still the only evidence there is. */
+        log("firmware: the board is back on " + running + "; the image named no version");
+        tray_.note_firmware("Firmware updated: the board restarted into the new image, " + running);
+        return;
+    }
+    if (reported == expected) {
+        log("firmware: the board is running " + running + ", as sent");
+        tray_.note_firmware("Firmware updated: the board is running " + running);
+        return;
+    }
+    log("firmware: the board is running " + running + " but the image said " +
+        words::version_text(expected));
+    tray_.note_firmware("The update did not take: the board came back on " + running + ", not " +
+                            words::version_text(expected),
+                        true);
 }
 
 void Helper::drain_config_jobs() {

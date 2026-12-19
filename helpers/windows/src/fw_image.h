@@ -52,4 +52,27 @@ bool fw_image_load(const std::vector<uint8_t> &uf2, std::vector<uint8_t> *image,
  */
 uint32_t fw_image_crc32(const std::vector<uint8_t> &image);
 
+/*
+ * What the image says it is.
+ *
+ * The post-build step stamps ten bytes into the last 4 KB sector of the image
+ * (src/include/flash.h, misc/crc32.py): magic 0xf00d, the u16 version the board
+ * reports on config field 78, and the checksum it takes over the rest. That is
+ * the only place a version is written down, and it is *inside* the image the
+ * push sends — which is what makes "did the update take" answerable: the helper
+ * knows what it sent, and asks the board what it is running afterwards.
+ *
+ * `found` false when the last sector holds no such record: an image without one
+ * is pushable but its version cannot be quoted.
+ */
+struct FwImageVersion {
+    bool found = false;
+    uint16_t version = 0;
+};
+
+constexpr uint32_t kFwImageMetadataOffset = kFwImageSize - 4096u;
+constexpr uint32_t kFwImageMetadataMagic = 0xf00du;
+
+FwImageVersion fw_image_version(const std::vector<uint8_t> &image);
+
 }  // namespace deskhop

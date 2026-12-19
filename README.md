@@ -6,7 +6,7 @@
 >
 > 在 DeskHopPlus v1.2 之上加了中文界面（默认中文、工具栏 EN / 中文 一键切换、语言记在 `localStorage`），v1.3 起再改一处固件配置：**每个输出可以按屏填各自的显示器分辨率**（`monitor_size[7]`）。2D 布局、helper 协议、剪贴板行为仍是上游原样。
 >
-> - 已编译：**v1.6（测试版，未发布）** —— `deskhop.uf2`（单镜像，A/B 角色自动识别）+ `deskhopplus-helper-windows.exe`（Windows helper）。1.6 相对 1.5 **只有版本号**（1106），用途是让「固件经 helper 会话更新」这条链**看得见地**验一次：板子在 1.5 上，把 1.6 的 uf2 推过去，版本报数从 1105 变成 1106。已发布的正式版仍是 [v1.4-zh-cn](https://github.com/dranklim/deskhopplus/releases/tag/v1.4-zh-cn)
+> - 已编译：**v1.7（测试版，未发布）** —— `deskhop.uf2`（单镜像，A/B 角色自动识别）+ `deskhopplus-helper-windows.exe`（Windows helper）。1.6 先证明了「固件经 helper 会话更新」这条路走得通；**1.7 的固件与 1.6 一字不改**，改的是 helper：推送**进度**（托盘 tooltip + 菜单里一行「Sending firmware — 37%, 96 of 256 KB」）和**结果**（推完问板子 config 字段 78 报的版本，对上才说 "Firmware updated: the board is running v1.7 (1107)"，对不上报警）。已发布的正式版仍是 [v1.4-zh-cn](https://github.com/dranklim/deskhopplus/releases/tag/v1.4-zh-cn)
 > - **v1.5 = 固件经 helper 会话更新**（`docs/protocol.md` 0x1C / 0x1D，托盘菜单「Update firmware…」）：版本 1.5（1105）。新帧只有 helper 会发，板子那边**配置结构没动、仍是 `CURRENT_CONFIG_VERSION` 18、不迁移**，1.4 的设置照旧；升版是为了让 1.4 的板子能识别出"这不认识的新帧"（不认识的帧是被丢掉而不是答一个拒绝）。
 > - **helper 侧的配置页（Windows helper，v1.4-zh-cn 起）—— 改设置不再需要配置模式**：
 >   helper 托盘菜单的「Open config page」在 `127.0.0.1` 上起一份页面（`config-helper.htm`：同一份配置页 + `helper_transport.js`），页面发出的请求变成**已有配对会话上**的 CFG 帧（`docs/protocol.md` 0x12–0x17）：`CFG_GET` / `CFG_SET` 读写字段、`CFG_SAVE` 写 flash 并让对端板存自己那份。维护区那四个按钮（闪本板 LED、双板闪灯、进 bootloader、清配置）走 0x18 / 0x19，状态页的「光标跳转追踪」走 0x1A / 0x1B —— 这四样在驱动页上是 vendor 包，而板子只在配置模式下才收 vendor 包（`queue_cfg_packet`），所以它们同样被搬到会话上。于是整条路径**不按热键、不重启、不挂 `DESKHOP` 盘、没有 5 分钟倒计时**，改完点 Save 立刻生效（固件运行期就读 `global_state.config`），键鼠照常用。驱动页（`config.htm` + WebHID）原样保留，两条路并存。

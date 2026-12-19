@@ -21,6 +21,9 @@
 
 using deskhop::fw_image_crc32;
 using deskhop::fw_image_load;
+using deskhop::fw_image_version;
+using deskhop::kFwImageMetadataMagic;
+using deskhop::kFwImageMetadataOffset;
 using deskhop::kFwImageBase;
 using deskhop::kFwImagePage;
 using deskhop::kFwImagePages;
@@ -98,6 +101,55 @@ void test_the_blocks_may_arrive_in_any_order() {
     CHECK(straight == s, "the order of the blocks changed the image");
 }
 
+/* The ten bytes the post-build step stamps into the last 4 KB sector: what the
+   board will report on field 78 once it is running this image, and therefore
+   the only thing "did the update take" can be checked against. */
+void test_the_image_says_which_version_it_is() {
+    std::vector<uint8_t> image(kFwImageSize, 0);
+    put_u32(image, kFwImageMetadataOffset + 0, kFwImageMetadataMagic);
+    image[kFwImageMetadataOffset + 4] = 0x52; /* 1106 */
+    image[kFwImageMetadataOffset + 5] = 0x04;
+    put_u32(image, kFwImageMetadataOffset + 6, 0x59ef6e43u);
+    const deskhop::FwImageVersion stated = fw_image_version(image);
+    CHECK(stated.found, "an image with a metadata page was read as carrying no version");
+    CHECK(stated.version == 1106, "the version the metadata page holds was not read back");
+    CHECK(stated.version / 1000u != 0, "the version is the u16 the board reports, not a dotted pair");
+
+    {   /* An image built without the stamp: pushable, but nothing to quote. */
+        const std::vector<uint8_t> bare(kFwImageSize, 0xaa);
+        CHECK(!fw_image_version(bare).found, "an image with no metadata page claimed a version");
+    }
+    {   /* Some other sector's contents at that offset is not a metadata page. */
+        std::vector<uint8_t> other(kFwImageSize, 0);
+        put_u32(other, kFwImageMetadataOffset + 0, 0x12345678u);
+        other[kFwImageMetadataOffset + 4] = 0x52;
+        other[kFwImageMetadataOffset + 5] = 0x04;
+        const deskhop::FwImageVersion wrong = fw_image_version(other);
+        CHECK(!wrong.found && wrong.version == 0, "a sector with the wrong magic gave a version");
+    }
+    {   /* A short buffer is not an image at all. */
+        const std::vector<uint8_t> short_one(kFwImageMetadataOffset, 0);
+        CHECK(!fw_image_version(short_one).found, "a buffer that stops before the page gave a version");
+    }
+    {   /* And the whole path: a .uf2 carrying that page reads back to the same
+           version, which is what the push quotes to the user. */
+        std::vector<uint8_t> file = make_uf2();
+        std::vector<uint8_t> loaded;
+        std::string why;
+        const uint32_t page = kFwImageMetadataOffset / kFwImagePage;
+        uint8_t *payload = file.data() + (size_t)page * 512 + 32;
+        std::memset(payload, 0, kFwImagePage);
+        payload[0] = 0x0d;
+        payload[1] = 0xf0; /* magic 0xf00d */
+        payload[4] = 0x52;
+        payload[5] = 0x04; /* version 1106 */
+        CHECK(fw_image_load(file, &loaded, &why), "the .uf2 with a metadata page would not load");
+        const deskhop::FwImageVersion through = fw_image_version(loaded);
+        CHECK(through.found && through.version == 1106,
+              "the version did not survive the trip through the .uf2");
+    }
+}
+
 void test_a_refusal_names_itself() {
     std::string why;
     std::vector<uint8_t> image;
@@ -159,6 +211,7 @@ int main() {
     test_a_whole_file_becomes_the_image_page_for_page();
     test_the_blocks_may_arrive_in_any_order();
     test_a_refusal_names_itself();
+    test_the_image_says_which_version_it_is();
 
     if (failures == 0)
         std::printf("fw_image_test: a whole .uf2 becomes the 256 KB image page for page, the "

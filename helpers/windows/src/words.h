@@ -90,7 +90,7 @@ Look look(dh_helper_state state, bool question_waiting);
  */
 std::string tooltip(dh_helper_state state, const std::string &question_summary,
                     uint64_t received, uint64_t total, bool sending,
-                    const std::string &peer = "");
+                    const std::string &peer = "", const std::string &firmware = "");
 
 /* The standing line about the other computer's helper, "Other computer
    connected" or "... not connected" (#275). Empty until the board has said,
@@ -100,6 +100,27 @@ std::string peer_row(dh_helper_state state, std::optional<bool> connected);
 /* "Receiving X of Y — N%", the tooltip's receive and the tray menu's row.
    `total` must not be zero. */
 std::string progress_row(uint64_t received, uint64_t total);
+
+/*
+ * "Sending firmware — 37%, 96 of 256 KB": the push, while it runs.
+ *
+ * Separate from progress_row because it is a different thing happening: the
+ * clipboard's receive has its own row, and a user looking at the tray for
+ * "did my update go in" needs to read the answer without guessing which
+ * transfer is being counted. `total` must not be zero.
+ */
+std::string firmware_row(uint32_t sent, uint32_t total);
+
+/*
+ * The board's version out of the u16 it reports (config field 78) and the
+ * image carries in its metadata page: 1106 becomes "v1.6 (1106)".
+ *
+ * Both numbers, because the pair compares the number and the user reads the
+ * dotted one — and quoting only the latter makes "1.5 against 1.6" look like
+ * the same build twice. Zero, or anything below the encoding's floor, is
+ * "unknown".
+ */
+std::string version_text(uint16_t version);
 
 /* Integer arithmetic, and truncating rather than rounding — the same spelling
    as `MenuBar.size` on the other computer, so the two ends quote one transfer

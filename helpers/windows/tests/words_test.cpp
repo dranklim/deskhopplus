@@ -108,6 +108,35 @@ int main() {
               == "DeskHopPlus — Not paired — press the Pair chord (Left Ctrl + Right Shift + P)",
           "a state with a remedy keeps its remedy");
 
+    /* The firmware push: progress that can be read off the tray without the
+       log, and an outcome that outranks the standing state but not a question
+       the user has to answer. */
+    CHECK(firmware_row(0, 262144) == "Sending firmware \xe2\x80\x94 0%, 0 of 256 KB",
+          "a push that has started says nothing has landed yet");
+    CHECK(firmware_row(98304, 262144) == "Sending firmware \xe2\x80\x94 37%, 96 of 256 KB",
+          "the percent truncates and the size is in KB the board would count");
+    CHECK(firmware_row(262144, 262144) == "Sending firmware \xe2\x80\x94 100%, 256 of 256 KB",
+          "the last page reads 100%");
+    CHECK(version_text(1106) == "v1.6 (1106)", "the board's number and the dotted one, both");
+    CHECK(version_text(1104) == "v1.4 (1104)", "another version, same spelling");
+    CHECK(version_text(0) == "unknown", "nothing reported is not a version");
+    CHECK(version_text(99) == "unknown", "a number below the encoding's floor is not a version");
+    CHECK(tooltip(DH_HELPER_CONNECTED, "", 0, 0, false, "", firmware_row(98304, 262144))
+              == "DeskHopPlus \xe2\x80\x94 Sending firmware \xe2\x80\x94 37%, 96 of 256 KB",
+          "the push outranks the standing state");
+    CHECK(tooltip(DH_HELPER_CONNECTED, "", 4096, 8192, false, "", firmware_row(98304, 262144))
+              == "DeskHopPlus \xe2\x80\x94 Sending firmware \xe2\x80\x94 37%, 96 of 256 KB",
+          "and a receive: the push is what this helper is deliberately doing");
+    CHECK(tooltip(DH_HELPER_CONNECTED, "photo.jpg — 1.0 MB, about 5 seconds.", 0, 0, false, "",
+                  firmware_row(98304, 262144))
+              == "DeskHopPlus \xe2\x80\x94 Files offered: photo.jpg — 1.0 MB, about 5 seconds.",
+          "a question waiting on the user still wins");
+    CHECK(tooltip(DH_HELPER_CONNECTED, "", 0, 0, false, "Other computer connected",
+                  "Firmware updated: the board is running v1.6 (1106)")
+              == "DeskHopPlus \xe2\x80\x94 Firmware updated: the board is running v1.6 (1106)\n"
+                 "Other computer connected",
+          "the outcome stays on the tooltip and the peer line is not lost");
+
     /* The size spelling the Mac and Windows quote one transfer at. */
     CHECK(size_text(999) == "999 bytes", "bytes below a KB");
     CHECK(size_text(1536) == "1 KB", "KB truncates");

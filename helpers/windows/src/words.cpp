@@ -179,12 +179,28 @@ std::string progress_row(uint64_t received, uint64_t total) {
            std::to_string(received * 100u / total) + "%";
 }
 
+std::string firmware_row(uint32_t sent, uint32_t total) {
+    const uint32_t percent = total == 0 ? 0 : sent * 100u / total;
+    return "Sending firmware \xe2\x80\x94 " + std::to_string(percent) + "%, " +
+           std::to_string(sent / 1024u) + " of " + std::to_string(total / 1024u) + " KB";
+}
+
+std::string version_text(uint16_t version) {
+    if (version < 100) return "unknown";
+    return "v" + std::to_string((version - 100) / 1000u) + "." +
+           std::to_string((version - 100) % 1000u) + " (" + std::to_string(version) + ")";
+}
+
 std::string tooltip(dh_helper_state state, const std::string &question_summary,
                     uint64_t received, uint64_t total, bool sending,
-                    const std::string &peer) {
+                    const std::string &peer, const std::string &firmware) {
     std::string tip;
     if (!question_summary.empty()) {
         tip = "Files offered: " + question_summary;
+    } else if (!firmware.empty()) {
+        /* The push and a waiting question both outrank the standing state, and
+           the question wins because only the user can answer it. */
+        tip = firmware;
     } else if (total > 0) {
         tip = progress_row(received, total);
     } else if (sending) {

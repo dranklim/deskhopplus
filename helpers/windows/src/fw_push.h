@@ -69,11 +69,27 @@ class FwPush {
     Phase phase() const { return phase_; }
     uint32_t sent() const { return sent_; }
     uint32_t total() const { return static_cast<uint32_t>(image_.size()); }
+    /* How far in: whole percent of the image, truncated, and 100 only once
+       every page is in — what the tray puts in front of the user while the
+       push runs, so "is it doing anything" has an answer other than the log. */
+    uint32_t percent() const {
+        if (phase_ == Phase::Rebooting) return 100;
+        const uint32_t total = this->total();
+        return total == 0 ? 0 : sent_ * 100u / total;
+    }
+    /* The version the image says it is — out of the metadata page the
+       post-build step stamps, which travels with the image (fw_image.h). False
+       when the image carries no such record, which is not a reason to refuse
+       it, only a reason not to quote a version for it. */
+    bool has_version() const { return has_version_; }
+    uint16_t version() const { return version_; }
     const std::string &failure() const { return failure_; }
     const std::vector<uint8_t> &image() const { return image_; }
 
   private:
     std::vector<uint8_t> image_;
+    bool has_version_ = false;
+    uint16_t version_ = 0;
     Phase phase_ = Phase::Idle;
     /* Where the board says its image stands: taken from its answers, never
        counted here, so a frame that went missing cannot move the push on. */

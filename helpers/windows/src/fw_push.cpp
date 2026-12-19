@@ -11,6 +11,9 @@ bool FwPush::load(const std::vector<uint8_t> &uf2, std::string *why) {
     std::vector<uint8_t> image;
     if (!fw_image_load(uf2, &image, why)) return false;
     image_ = std::move(image);
+    const FwImageVersion stated = fw_image_version(image_);
+    has_version_ = stated.found;
+    version_ = stated.version;
     phase_ = Phase::Idle;
     sent_ = 0;
     finish_offered_ = false;

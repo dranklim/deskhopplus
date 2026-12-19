@@ -29,6 +29,7 @@ constexpr UINT kIdPeer = 12;
 constexpr UINT kIdDebugLogging = 13;
 constexpr UINT kIdConfigPage = 14;
 constexpr UINT kIdUpdateFirmware = 15;
+constexpr UINT kIdFirmwareRow = 16;
 
 std::wstring widen(const std::string &text) {
     if (text.empty()) return {};
@@ -193,7 +194,7 @@ void Tray::update() {
     copy_into(data.szTip, sizeof(data.szTip) / sizeof(wchar_t),
               widen(words::tooltip(state_, have_question_ ? summary(question_) : std::string(),
                                    progress_received_, progress_total_, sending_,
-                                   words::peer_row(state_, peer_))));
+                                   words::peer_row(state_, peer_), firmware_line())));
     Shell_NotifyIconW(NIM_MODIFY, &data);
     if (digits_) DestroyIcon(digits_);
     digits_ = fresh;
@@ -296,6 +297,23 @@ void Tray::show_peer(bool connected) {
     update();
 }
 
+void Tray::show_firmware(uint32_t sent, uint32_t total) {
+    if (sent == fw_sent_ && total == fw_total_) return;
+    fw_sent_ = sent;
+    fw_total_ = total;
+    /* A fresh push makes the previous outcome stale. */
+    if (total > 0) fw_note_.clear();
+    update();
+}
+
+void Tray::note_firmware(const std::string &note, bool warning) {
+    fw_sent_ = 0;
+    fw_total_ = 0;
+    fw_note_ = note;
+    update();
+    balloon(note, warning);
+}
+
 void Tray::show_sending(bool sending) {
     if (sending == sending_) return;
     sending_ = sending;
@@ -331,6 +349,11 @@ void Tray::on_callback(LPARAM what) {
     }
 
     if (event == WM_RBUTTONUP || event == WM_LBUTTONUP || event == WM_CONTEXTMENU) show_menu();
+}
+
+std::string Tray::firmware_line() const {
+    if (fw_total_ > 0) return words::firmware_row(fw_sent_, fw_total_);
+    return fw_note_;
 }
 
 void Tray::show_menu() {
@@ -380,7 +403,12 @@ void Tray::show_menu() {
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kIdConfigPage, L"Open config page");
-    AppendMenuW(menu, MF_STRING, kIdUpdateFirmware, L"Update firmware\u2026");
+    if (!firmware_line().empty())
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, kIdFirmwareRow, widen(firmware_line()).c_str());
+    /* Grayed while a push is in flight: two at once is not something the board
+       could take, and the row above says how far the one running has got. */
+    AppendMenuW(menu, MF_STRING | (fw_total_ > 0 ? MF_GRAYED : 0u), kIdUpdateFirmware,
+                L"Update firmware\u2026");
     AppendMenuW(menu, MF_STRING, kIdQuit, L"Quit DeskHopPlus Helper");
 
     POINT where{};
