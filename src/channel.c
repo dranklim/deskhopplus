@@ -343,6 +343,12 @@ void channel_receive_report(uint8_t index, const uint8_t *buffer, uint16_t bufsi
    counts it like a USB suspend. The trace keeps it (#296). */
 void channel_lifecycle_host_sleep(void *context, bool asleep) {
     device_t *state = context;
+    /* The helper repeats its sleep state on every frame it sends. Recorded
+       each time, it fills the 64-record trace ring in a few seconds and
+       pushes the cursor decisions out of it — the things the trace exists
+       for. Only a change is worth a record. */
+    if (state->sleep_sync.helper_asleep == asleep)
+        return;
     dh_sleep_sync_helper_says(&state->sleep_sync, asleep);
     sleep_sync_trace(state, DH_SLEEP_SYNC_TRACE_HELPER_SAYS, asleep, time_us_64());
 }

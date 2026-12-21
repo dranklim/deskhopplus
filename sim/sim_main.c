@@ -19,9 +19,12 @@
 #include "sim_hw.h"
 #include "sim_helper.h"
 
+#include "channel_lifecycle.h"
 #include "config_legacy.h"
 #include "config_store.h"
+#include "cursor_trace.h"
 #include "dh_crc32.h"
+#include "dh_cursor_trace.h"
 
 static device_t *state = &global_state;
 static int failures;
@@ -665,8 +668,8 @@ static void test_t_layout_crosses_each_screen_its_own_way(void) {
     page_write(209, &bottom, sizeof bottom);
     page_write(210, &one, sizeof one);
     page_write(211, &one, sizeof one);
-    page_write_u16(165, 1920); page_write_u16(166, 1080);
-    page_write_u16(170, 1920); page_write_u16(171, 1080);
+    page_write_u16(165, 2560); page_write_u16(166, 1440);
+    page_write_u16(170, 2560); page_write_u16(171, 1600);
     page_write(140, &one, sizeof one); page_write_u16(141, 0); page_write_u16(142, 65535);
     page_write(217, &right, sizeof right);
     page_write(143, &one, sizeof one); page_write_u16(144, 0); page_write_u16(145, 65535);
@@ -682,8 +685,9 @@ static void test_t_layout_crosses_each_screen_its_own_way(void) {
     page_write(214, &top, sizeof top);
     page_write(215, &one, sizeof one);
     page_write(216, &one, sizeof one);
-    page_write_u16(168, 1920); page_write_u16(169, 1440);
-    page_write_u16(182, 2560); page_write_u16(183, 1440);
+    page_write_u16(168, 2560); page_write_u16(169, 1440);
+    page_write_u16(182, 2560); page_write_u16(183, 1600);
+    page_write_i16(200, -1600); /* B 副屏挂在 B 主屏上方一整屏 */
     page_write(152, &two, sizeof two); page_write_u16(153, 0); page_write_u16(154, 65535);
     page_write(221, &left, sizeof left);
     page_write(155, &one, sizeof one); page_write_u16(156, 0); page_write_u16(157, 65535);
@@ -761,6 +765,44 @@ static void test_helper_config_after_an_upgrade(void) {
     failures += helper_config_sim_checks();
 }
 
+/* ================================================== *
+ * 8. The trace ring keeps the cursor decisions, not the helper's heartbeat
+ * ================================================== *
+ *
+ * The helper repeats "my computer is awake" on every frame it sends. Recorded
+ * each time, 200 of them fill the 64-record ring and push the cursor decision
+ * out of it — which is what a real board was doing, so the trace a user read
+ * back held nothing but sleep-sync records.
+ */
+static void test_trace_ring_survives_helper_heartbeats(void) {
+    sim_flash_init();
+    memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
+    sim_boot();
+
+    cursor_trace_event(state, DH_CURSOR_TRACE_DECISION, 0, 0, 9, 0, 1);
+    for (int i = 0; i < 200; i++)
+        channel_lifecycle_host_sleep(state, false);
+
+    bool kept = false;
+    for (size_t i = 0; i < cursor_trace_count(); i++) {
+        dh_cursor_trace_record_t record;
+        if (cursor_trace_read(i, &record) && record.event == DH_CURSOR_TRACE_DECISION)
+            kept = true;
+    }
+    check(kept, "a burst of helper sleep reports leaves the cursor decision in the ring");
+
+    /* A state that really changed is still recorded. */
+    channel_lifecycle_host_sleep(state, true);
+    bool noted = false;
+    for (size_t i = 0; i < cursor_trace_count(); i++) {
+        dh_cursor_trace_record_t record;
+        if (cursor_trace_read(i, &record) && record.event == DH_CURSOR_TRACE_SLEEP_SYNC &&
+            record.query_id == DH_SLEEP_SYNC_TRACE_HELPER_SAYS && record.move_x == 1)
+            noted = true;
+    }
+    check(noted, "the helper actually saying it sleeps is still recorded");
+}
+
 int main(void) {
     sim_flash_init();
 
@@ -773,6 +815,7 @@ int main(void) {
     test_t_layout_crosses_each_screen_its_own_way();
     test_every_earlier_configuration_is_carried_over();
     test_helper_config_after_an_upgrade();
+    test_trace_ring_survives_helper_heartbeats();
 
     if (failures) {
         fprintf(stderr, "sim: %d check(s) failed\n", failures);
