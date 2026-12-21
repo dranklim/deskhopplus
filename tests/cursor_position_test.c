@@ -5,6 +5,9 @@
 
 #include "main.h"
 
+/* mouse.h drags in the flash hardware headers, which the tests do not have. */
+void do_screen_switch(device_t *, int);
+
 device_t global_state;
 static int failures;
 
@@ -15,8 +18,15 @@ void set_active_output(device_t *state, uint8_t output) { state->active_output =
 void channel_place_cursor(uint8_t o, uint8_t s, uint8_t c, uint8_t b, uint16_t p) {
     (void)o; (void)s; (void)c; (void)b; (void)p;
 }
+static bool queries_sent;
+static uint8_t last_query_id;
+
 cursor_query_result_t channel_query_cursor(uint8_t o, uint8_t q) {
-    (void)o; (void)q; return CURSOR_QUERY_UNAVAILABLE;
+    (void)o;
+    if (!queries_sent)
+        return CURSOR_QUERY_UNAVAILABLE;
+    last_query_id = q;
+    return CURSOR_QUERY_SENT;
 }
 bool channel_place_cursor_correlated(uint8_t o, uint8_t s, uint8_t c,
                                      uint8_t b, uint16_t p, uint8_t q) {
@@ -114,6 +124,74 @@ static void test_invalid_output_position_is_ignored(void) {
           "invalid output response rewound the cursor");
 }
 
+/* The desk this came from: B's main screen (1) and a second screen (2) to its
+   right, both in Windows, the second one hung high enough that Windows puts
+   the main screen to its left. The left edge of screen 2 is a seam onto A's
+   main screen. Pushing the cursor left off screen 2, Windows hands it to
+   screen 1, so the helper answers "screen 1, x = 32767". Read as "not at the
+   seam" that cancelled the crossing and left the user on B, which is the
+   report: sliding left off B's second screen never reached A. */
+static void test_a_slip_onto_the_computers_own_screen_still_crosses(void) {
+    device_t state = {0};
+    state.active_output = 1; /* B */
+    state.relative_mouse = true; /* Windows, on B's second screen */
+    state.config.jump_threshold = 300;
+    state.pointer_x = 200;
+    state.pointer_y = 16000;
+
+    output_t *b = &state.config.output[1];
+    b->number = 1;
+    b->os = WINDOWS;
+    b->screen_count = 2;
+    b->screen_index = 2;
+    b->chain_direction = DH_DIRECTION_RIGHT;
+    b->border_direction = DH_DIRECTION_LEFT;
+    b->border_screen = 2;
+    b->border_target_screen = 1;
+    b->border_direction_2 = DH_DIRECTION_TOP;
+    b->border_screen_2 = 1;
+    b->border_target_screen_2 = 1;
+    b->pointer_speed = 10;
+    b->monitor_size[0] = (dh_monitor_size_t){2560, 1440};
+    b->monitor_size[1] = (dh_monitor_size_t){2560, 1600};
+    b->monitor_offset[1] = -1600;
+    b->seam_ranges[0] = (dh_seam_range_t){2, DH_DIRECTION_LEFT, 0, 65535};
+    b->seam_ranges[1] = (dh_seam_range_t){1, DH_DIRECTION_TOP, 0, 65535};
+
+    output_t *a = &state.config.output[0];
+    a->number = 0;
+    a->os = WINDOWS;
+    a->screen_count = 2;
+    a->screen_index = 1;
+    a->chain_direction = DH_DIRECTION_LEFT;
+    a->border_direction = DH_DIRECTION_RIGHT;
+    a->border_screen = 1;
+    a->border_target_screen = 2;
+    a->border_direction_2 = DH_DIRECTION_BOTTOM;
+    a->border_screen_2 = 1;
+    a->border_target_screen_2 = 1;
+    a->monitor_size[0] = (dh_monitor_size_t){2560, 1440};
+    a->monitor_size[1] = (dh_monitor_size_t){2560, 1600};
+    a->seam_ranges[0] = (dh_seam_range_t){1, DH_DIRECTION_RIGHT, 0, 65535};
+    a->seam_ranges[1] = (dh_seam_range_t){1, DH_DIRECTION_BOTTOM, 0, 65535};
+
+    queries_sent = true;
+    do_screen_switch(&state, LEFT);
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
+          "left off B's screen 2 did not ask the helper where the cursor was");
+    CHECK(state.active_output == 1, "crossed before the helper answered");
+
+    /* The helper: the cursor is on screen 1, at the edge facing screen 2. */
+    CHECK(apply_helper_cursor_position(&state, 1, 1, 32767, 16000, last_query_id),
+          "the helper's answer about the slip was refused");
+    mouse_crossing_task(&state, 0);
+    queries_sent = false;
+
+    CHECK(state.active_output == 0, "the slip onto B's own main screen left the cursor on B");
+    CHECK(state.config.output[0].screen_index == 1,
+          "the crossing did not land on A's main screen");
+}
+
 int main(void) {
     test_windows_secondary_helper_position_selects_relative_reports();
     test_macos_secondary_helper_position_keeps_absolute_reports();
@@ -121,6 +199,7 @@ int main(void) {
     test_stale_inactive_output_position_is_ignored();
     test_invalid_output_position_is_ignored();
     test_uncorrelated_placement_readback_cannot_rewind_selected_screen();
+    test_a_slip_onto_the_computers_own_screen_still_crosses();
     if (failures) return 1;
     puts("cursor_position_test: all checks passed");
     return 0;
