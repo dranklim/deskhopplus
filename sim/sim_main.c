@@ -628,6 +628,119 @@ static void test_two_seams_cross_by_direction_and_screen(void) {
 }
 
 /* ================================================== *
+ * 6b. The T on the desk: A's screen 1 has two seams, B's screens one each
+ * ================================================== *
+ *
+ *        A副屏 | A主屏 | B副屏
+ *                A主屏
+ *                B主屏
+ *
+ * A: chain Left, first seam Right on screen 1 (landing on B's screen 2),
+ *    second seam Bottom on screen 1 (landing on B's screen 1).
+ * B: chain Right, first seam Left on screen 2 (landing on A's screen 1),
+ *    second seam Top on screen 1 (landing on A's screen 1).
+ *
+ * Both outputs also carry the four seam segments the drag layout writes, so
+ * the crossing goes through dh_seam_map (MAPPED) and not the legacy fallback.
+ */
+static void test_t_layout_crosses_each_screen_its_own_way(void) {
+    sim_flash_init();
+    memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
+    sim_boot();
+
+    hid_keyboard_report_t chord = {0};
+    config_enable_hotkey_handler(state, &chord);
+    sim_boot();
+
+    const uint8_t left = 1, right = 2, top = 4, bottom = 5;
+    const uint8_t one = 1, two = 2, macos = MACOS;
+
+    /* Output A: main screen 1, its second screen to the left. */
+    page_write(11, &two, sizeof two);
+    page_write(16, &macos, sizeof macos);
+    page_write(98, &left, sizeof left);
+    page_write(17, &right, sizeof right);
+    page_write(207, &one, sizeof one);
+    page_write(208, &two, sizeof two);
+    page_write(209, &bottom, sizeof bottom);
+    page_write(210, &one, sizeof one);
+    page_write(211, &one, sizeof one);
+    page_write_u16(165, 1920); page_write_u16(166, 1080);
+    page_write_u16(170, 1920); page_write_u16(171, 1080);
+    page_write(140, &one, sizeof one); page_write_u16(141, 0); page_write_u16(142, 65535);
+    page_write(217, &right, sizeof right);
+    page_write(143, &one, sizeof one); page_write_u16(144, 0); page_write_u16(145, 65535);
+    page_write(218, &bottom, sizeof bottom);
+
+    /* Output B: main screen 1 below A's main, screen 2 to its right. */
+    page_write(41, &two, sizeof two);
+    page_write(46, &macos, sizeof macos);
+    page_write(99, &right, sizeof right);
+    page_write(47, &left, sizeof left);
+    page_write(212, &two, sizeof two);
+    page_write(213, &one, sizeof one);
+    page_write(214, &top, sizeof top);
+    page_write(215, &one, sizeof one);
+    page_write(216, &one, sizeof one);
+    page_write_u16(168, 1920); page_write_u16(169, 1440);
+    page_write_u16(182, 2560); page_write_u16(183, 1440);
+    page_write(152, &two, sizeof two); page_write_u16(153, 0); page_write_u16(154, 65535);
+    page_write(221, &left, sizeof left);
+    page_write(155, &one, sizeof one); page_write_u16(156, 0); page_write_u16(157, 65535);
+    page_write(222, &top, sizeof top);
+
+    save_config(state);
+    sim_boot();
+
+    check(state->config.output[0].border_screen == 1 && state->config.output[0].border_screen_2 == 1 &&
+              state->config.output[1].border_screen == 2 &&
+              state->config.output[1].border_screen_2 == 1,
+          "each seam sits on the screen its output named");
+    check(state->config.output[1].seam_ranges[0].direction == DH_DIRECTION_LEFT &&
+              state->config.output[1].seam_ranges[0].screen_index == 2,
+          "B's first segment answers to the left from its screen 2");
+
+    /* A's screen 1, right: B's screen 2. */
+    push_state(0, 1, 32700, 20000);
+    check(slide(200, 0) == RIGHT, "sliding right off A's screen 1 crosses");
+    check(state->active_output == 1 && state->config.output[1].screen_index == 2,
+          "and lands on B's screen 2, the one the seam named");
+
+    /* B's screen 2, left: back to A's screen 1. */
+    push_state(1, 2, 60, 20000);
+    check(slide(-200, 0) == LEFT, "sliding left off B's screen 2 crosses back");
+    check(state->active_output == 0 && state->config.output[0].screen_index == 1,
+          "and lands on A's screen 1, not on B's other screen");
+
+    /* A's screen 1, down: B's screen 1. */
+    push_state(0, 1, 20000, 32700);
+    check(slide(0, 200) == BOTTOM, "sliding down off A's screen 1 crosses");
+    check(state->active_output == 1 && state->config.output[1].screen_index == 1,
+          "and lands on B's screen 1");
+
+    /* B's screen 1, up: back to A's screen 1. */
+    push_state(1, 1, 20000, 60);
+    check(slide(0, -200) == TOP, "sliding up off B's screen 1 crosses back");
+    check(state->active_output == 0 && state->config.output[0].screen_index == 1,
+          "and lands on A's screen 1");
+
+    /* The edges with no seam stay put. */
+    push_state(1, 2, 20000, 60);
+    check(slide(0, -200) == NONE && state->active_output == 1,
+          "there is no seam above B's screen 2");
+    push_state(1, 1, 60, 20000);
+    check(slide(-200, 0) == NONE && state->active_output == 1,
+          "there is no seam to the left of B's screen 1");
+    push_state(0, 2, 20000, 32700);
+    check(slide(0, 200) == NONE && state->active_output == 0,
+          "there is no seam below A's screen 2");
+    push_state(0, 2, 32700, 20000);
+    (void)slide(200, 0);
+    check(state->active_output == 0 && state->config.output[0].screen_index == 1,
+          "right off A's screen 2 is the chain's, walking onto screen 1");
+}
+
+/* ================================================== *
  * 7. After an upgrade, the helper changes the configuration
  * ================================================== */
 
@@ -657,6 +770,7 @@ int main(void) {
     test_crossing_uses_the_stored_screens();
     test_seam_pixel_alignment();
     test_two_seams_cross_by_direction_and_screen();
+    test_t_layout_crosses_each_screen_its_own_way();
     test_every_earlier_configuration_is_carried_over();
     test_helper_config_after_an_upgrade();
 
