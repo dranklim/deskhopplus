@@ -215,7 +215,16 @@ static void switch_to_another_pc(
         .y = (int16_t)hidden.y,
     };
 
-    output_mouse_report(&hidden_pointer, state);
+    /* A park is an absolute report, and on a Windows second monitor the board
+       drives the cursor with relative ones precisely because Windows folds an
+       absolute report onto its main monitor. Sent there, the park does not put
+       the cursor out of the way on the screen the board thinks it is on: it
+       throws it onto the main monitor, where the next re-anchor answer finds
+       it at that monitor's far edge and the crossing is cancelled — the cursor
+       a user who slid off the second monitor sees is on the first. Leave the
+       cursor where the user left it; the helper places it on the way back. */
+    if (!state->relative_mouse)
+        output_mouse_report(&hidden_pointer, state);
     set_active_output(state, output_to);
     /* Relative mode belongs to the screen arrived on, not the one left. */
     (void)select_cursor_screen(state, (uint8_t)output_to,

@@ -1520,7 +1520,10 @@ static void test_helper_free_legacy_windows_arrival_walks_from_the_main_screen(v
     helper_absent[0] = false;
 }
 
-/* With a helper, PLACE does the work; a walk would fight it. */
+/* With a helper, PLACE does the work; a walk would fight it. Nothing else is
+   sent on a relative source either: its park would be an absolute report, and
+   Windows folds one of those onto its main monitor, so the park would move the
+   cursor to the wrong screen of the computer the user just left. */
 static void test_helper_arrival_does_not_walk(void) {
     device_t state = two_by_two_state();
     state.config.output[0].screen_index = 2;
@@ -1534,8 +1537,23 @@ static void test_helper_arrival_does_not_walk(void) {
     seam_ranges_answer_their_border(&state);
     do_screen_switch(&state, TOP);
 
-    CHECK(placements == 1 && emitted_count == 1,
+    CHECK(placements == 1 && emitted_count == 0,
           "a helper-placed arrival also walked");
+
+    /* The same crossing off an absolute source still parks the cursor. */
+    device_t absolute = two_by_two_state();
+    absolute.config.output[0].screen_index = 2;
+    absolute.pointer_x = MAX_SCREEN_COORD / 2;
+    seam_ranges_answer_their_border(&absolute);
+    global_state = absolute;
+    emitted_count = 0;
+    placements = 0;
+
+    seam_ranges_answer_their_border(&absolute);
+    do_screen_switch(&absolute, TOP);
+
+    CHECK(placements == 1 && emitted_count == 1 && emitted_reports[0].mode == ABSOLUTE,
+          "an absolute source arrival lost its park");
 }
 
 int main(void) {

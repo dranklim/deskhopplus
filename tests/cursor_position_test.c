@@ -11,8 +11,14 @@ void do_screen_switch(device_t *, int);
 device_t global_state;
 static int failures;
 
+static mouse_report_t reports_sent[8];
+static int reports_sent_count;
+
 void output_mouse_report(mouse_report_t *report, device_t *state) {
-    (void)report; (void)state;
+    (void)state;
+    if (reports_sent_count < 8)
+        reports_sent[reports_sent_count] = *report;
+    reports_sent_count++;
 }
 void set_active_output(device_t *state, uint8_t output) { state->active_output = output; }
 void channel_place_cursor(uint8_t o, uint8_t s, uint8_t c, uint8_t b, uint16_t p) {
@@ -131,7 +137,7 @@ static void test_invalid_output_position_is_ignored(void) {
    screen 1, so the helper answers "screen 1, x = 32767". Read as "not at the
    seam" that cancelled the crossing and left the user on B, which is the
    report: sliding left off B's second screen never reached A. */
-static void test_a_slip_onto_the_computers_own_screen_still_crosses(void) {
+static device_t the_desk(void) {
     device_t state = {0};
     state.active_output = 1; /* B */
     state.relative_mouse = true; /* Windows, on B's second screen */
@@ -174,6 +180,11 @@ static void test_a_slip_onto_the_computers_own_screen_still_crosses(void) {
     a->monitor_size[1] = (dh_monitor_size_t){2560, 1600};
     a->seam_ranges[0] = (dh_seam_range_t){1, DH_DIRECTION_RIGHT, 0, 65535};
     a->seam_ranges[1] = (dh_seam_range_t){1, DH_DIRECTION_BOTTOM, 0, 65535};
+    return state;
+}
+
+static void test_a_slip_onto_the_computers_own_screen_still_crosses(void) {
+    device_t state = the_desk();
 
     queries_sent = true;
     do_screen_switch(&state, LEFT);
@@ -192,6 +203,28 @@ static void test_a_slip_onto_the_computers_own_screen_still_crosses(void) {
           "the crossing did not land on A's main screen");
 }
 
+/* Leaving a Windows second monitor must not send an absolute report. A helper
+   log from the desk this was reported on shows the cursor at the main
+   monitor's right edge 51 px down (2047, 51 in its pixels) after every
+   crossing attempt: that is the park coordinate, delivered absolute and
+   folded by Windows onto its main monitor. */
+static void test_leaving_a_windows_second_screen_sends_no_absolute_report(void) {
+    device_t state = the_desk();
+
+    queries_sent = false; /* no helper session: the crossing goes straight through */
+    reports_sent_count = 0;
+    do_screen_switch(&state, LEFT);
+    queries_sent = false;
+
+    CHECK(state.active_output == 0, "left off B's screen 2 did not cross");
+    bool parked_absolutely = false;
+    for (int i = 0; i < reports_sent_count && i < 8; i++)
+        if (reports_sent[i].mode != RELATIVE)
+            parked_absolutely = true;
+    CHECK(!parked_absolutely,
+          "leaving a Windows second screen sent an absolute report, which Windows puts on the main monitor");
+}
+
 int main(void) {
     test_windows_secondary_helper_position_selects_relative_reports();
     test_macos_secondary_helper_position_keeps_absolute_reports();
@@ -200,6 +233,7 @@ int main(void) {
     test_invalid_output_position_is_ignored();
     test_uncorrelated_placement_readback_cannot_rewind_selected_screen();
     test_a_slip_onto_the_computers_own_screen_still_crosses();
+    test_leaving_a_windows_second_screen_sends_no_absolute_report();
     if (failures) return 1;
     puts("cursor_position_test: all checks passed");
     return 0;

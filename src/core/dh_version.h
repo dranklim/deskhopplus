@@ -43,4 +43,4 @@
    encoding has no patch digit (100 + major*1000 + minor), which is why these
    test builds step the minor. */
 #define DH_VERSION_MAJOR 1
-#define DH_VERSION_MINOR 9
+#define DH_VERSION_MINOR 10
