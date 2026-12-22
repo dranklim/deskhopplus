@@ -150,6 +150,20 @@ target_include_directories(cursor_position_test PRIVATE ${CMAKE_CURRENT_SOURCE_D
                            ${CMAKE_CURRENT_SOURCE_DIR}/../src/include)
 add_test(NAME cursor_position_test COMMAND cursor_position_test)
 
+add_executable(real_desk_test real_desk_test.c
+               cursor_trace_adapter_stub.c
+               ${CMAKE_CURRENT_SOURCE_DIR}/../src/cursor_position.c
+               ${CMAKE_CURRENT_SOURCE_DIR}/../src/mouse_logic.c
+               ${CORE}/dh_screen_geometry.c
+               ${CORE}/dh_mouse_layout.c ${CORE}/dh_seam_map.c ${CORE}/dh_windows_pointer.c
+               ${CORE}/dh_place.c)
+if(NOT MSVC)
+  target_link_libraries(real_desk_test PRIVATE m)
+endif()
+target_include_directories(real_desk_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stubs ${CORE}
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../src/include)
+add_test(NAME real_desk_test COMMAND real_desk_test)
+
 add_executable(hotkey_test hotkey_test.c ${CORE}/dh_hotkey.c)
 target_include_directories(hotkey_test PRIVATE ${CORE})
 add_test(NAME hotkey_test COMMAND hotkey_test)
