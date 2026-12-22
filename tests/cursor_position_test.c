@@ -281,15 +281,17 @@ static void test_a_slip_below_the_seam_follows_the_cursor_to_this_computer(void)
     CHECK(state.config.output[1].screen_index == 1,
           "the board did not follow the cursor onto B's own main screen");
     /* And not in the corner Windows dropped it in: the edge of B's main screen
-       that faces the one it slipped off, at the height the pointer was at. */
-    CHECK(state.pointer_y > 14000,
-          "the slip left the pointer at the corner the OS dropped the cursor in");
-    bool on_the_facing_edge = false;
-    for (int i = 0; i < places_count && i < 8; i++)
-        if (places[i].output == 1 && places[i].screen == 1 &&
-            places[i].border == DH_DIRECTION_RIGHT && places[i].position > 24000)
-            on_the_facing_edge = true;
-    CHECK(on_the_facing_edge, "the slip did not put the cursor at the user's height on B's main screen");
+       that faces the one it slipped off, at a height measured from the screens'
+       own edges. Screen 2 hangs above screen 1 here (1600 tall, offset -1600),
+       so every row of its edge is on the top of the main screen: the pointer
+       was mid-edge and the cursor belongs at the main screen's top, not at the
+       corner the OS chose nor at the same row of board units. */
+    CHECK(places_count == 1, "the slip placed the cursor more than once");
+    CHECK(places_count == 1 && places[0].output == 1 && places[0].screen == 1 &&
+              places[0].border == DH_DIRECTION_RIGHT && places[0].position == 0,
+          "the slip did not land on the part of B's main screen beside the edge it slipped off");
+    CHECK(state.pointer_y < 100,
+          "the estimate did not move to the row the cursor was placed on");
 }
 
 /* Leaving a Windows second monitor must not send an absolute report. A helper

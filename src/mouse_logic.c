@@ -205,15 +205,20 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
        screen it slipped off, at the height the user's pointer is at. */
     if (was_relative && screen != screen_before && channel_output_helper_present(output)) {
         const bool seam_vertical = dh_direction_is_vertical((dh_direction_t)direction);
-        const int kept = seam_vertical ? pointer_before.x : pointer_before.y;
+        const output_t *slipped_from = &state->config.output[output];
+        /* The height the OS keeps across the screens of one computer is
+           measured from the screens' own edges (#313): a second monitor hung
+           above the main one puts the lower half of its edge on the upper part
+           of the main screen's, not on the same row of board units. */
+        const int kept = dh_screen_chain_keep(slipped_from, screen_before, screen,
+                                             seam_vertical,
+                                             seam_vertical ? pointer_before.x : pointer_before.y);
         const uint16_t position = (uint16_t)(
             ((uint32_t)kept * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
             MAX_SCREEN_COORD);
-        const output_t *slipped_from = &state->config.output[output];
         (void)channel_place_cursor(output, screen, slipped_from->chain_direction,
                                    (uint8_t)dh_opposite_direction((dh_direction_t)direction),
                                    position);
-        (void)slipped_from;
         /* The estimate follows the placement exactly: the pixel the helper put
            the cursor on, and the edge it is on. */
         const int16_t placed = (int16_t)(
