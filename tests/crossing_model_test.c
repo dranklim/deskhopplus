@@ -425,6 +425,10 @@ static bool board_crossed_vertically;
 static int arrived_direction;
 static int arrived_along = -1;   /* a crossing onto relative Windows: the source's
                                     coordinate along the seam, else -1 */
+static int arrived_pointer_along = -1;   /* and the board's own pointer height there:
+                                            when the OS cursor slipped onto another
+                                            screen of that computer, the height the
+                                            crossing carries is the board's pointer */
 
 static void check(void) {
     checks++;
@@ -480,11 +484,13 @@ static void check(void) {
            screen: a third in from an edge, or within a walk's push of it. */
         const bool chain_vertical = o->chain_direction == TOP || o->chain_direction == BOTTOM;
         const bool along_chain = chain_vertical != vertical;
+        const bool at_the_pointer =
+            arrived_pointer_along >= 0 && abs(along - arrived_pointer_along) <= slack;
         const bool held_short = along_chain &&
                                 (abs(along - MAX_SCREEN_COORD / 3) <= 12 * slack ||
                                  abs(along - 2 * MAX_SCREEN_COORD / 3) <= 12 * slack ||
                                  abs(along - arrived_along) <= 10 * slack);
-        if (abs(along - arrived_along) > slack && !held_short)
+        if (abs(along - arrived_along) > slack && !held_short && !at_the_pointer)
             fail("relative arrival: cursor is not under where it crossed");
         /* Across the seam: on the edge it came in by, not mid-screen (the
            #310 hardware report). Only a screen that touches the seam has
@@ -547,6 +553,8 @@ static void report(int dx, int dy) {
     arrived_direction = direction;
     arrived_along = board.active_output != before_output && board.relative_mouse
                         ? left_along : -1;
+    arrived_pointer_along = board.active_output != before_output && board.relative_mouse
+                                ? source_along : -1;
     /* With a wrong gain the estimate drifts by design; a long push is judged
        by check_same_screen_after_push. */
     if (windows_gain == 100 && !pixel_w)

@@ -141,33 +141,48 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
        the edge the board's pointer is at — the helper is there to place it —
        and let the crossing finish from the screen it started on. Without that
        placement the board would hold a screen the OS is not on.
+       Only where a seam segment covers the height the pointer is at: a player
+       who slides off below their seam wants that computer's own screen, and
+       the answer saying "screen 1" is then the truth to follow.
+       The answer's own along coordinate is where the OS dropped the cursor on
+       that other screen — near a corner, always — not where the user was: the
+       board's pointer carries it, so the crossing arrives at that height
+       instead of the top of the target screen.
        An absolute screen keeps the far-edge rule: there the OS cursor is
        placed, not nudged, so a mismatch is more likely a real screen change. */
     if (crossing->phase == CURSOR_CROSSING_WAITING && crossing->output == output &&
         crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
-        screen != state->config.output[output].screen_index &&
-        ((state->relative_mouse &&
-          channel_output_helper_present((uint8_t)(1 - output))) ||
-         position_is_on_the_far_edge(crossing, x, y, state->config.jump_threshold))) {
+        screen != state->config.output[output].screen_index) {
         const uint8_t slip_direction = crossing->direction;
+        const output_t *source = &state->config.output[output];
         const dh_mouse_coordinates_t edge = dh_mouse_edge_coordinates(
             (dh_direction_t)slip_direction,
-            (dh_mouse_coordinates_t){.x = x, .y = y}, MIN_SCREEN_COORD, MAX_SCREEN_COORD);
-        const output_t *source = &state->config.output[output];
+            (dh_mouse_coordinates_t){.x = state->pointer_x, .y = state->pointer_y},
+            MIN_SCREEN_COORD, MAX_SCREEN_COORD);
         const int along = dh_mouse_along_seam((dh_direction_t)slip_direction, edge);
         const uint16_t position = (uint16_t)(
             ((uint32_t)along * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
             MAX_SCREEN_COORD);
-        if (state->relative_mouse)
-            (void)channel_place_cursor(output, source->screen_index,
-                                       source->chain_direction, slip_direction, position);
-        state->pointer_x = (int16_t)edge.x;
-        state->pointer_y = (int16_t)edge.y;
-        crossing->phase = CURSOR_CROSSING_REANCHORED;
-        cursor_crossing_exit();
-        cursor_trace_event(state, DH_CURSOR_TRACE_RESPONSE, query_id, x, y, slip_direction,
-                           DH_MOUSE_TRANSITION_OUTPUT);
-        return true;
+        dh_seam_hit_t hit;
+        const bool under_a_seam =
+            dh_seam_cross(source->seam_ranges, slip_direction, source->screen_index,
+                          position, &hit);
+        const bool relative_slip = state->relative_mouse &&
+                                   channel_output_helper_present((uint8_t)(1 - output)) &&
+                                   under_a_seam;
+        if (relative_slip ||
+            position_is_on_the_far_edge(crossing, x, y, state->config.jump_threshold)) {
+            if (relative_slip)
+                (void)channel_place_cursor(output, source->screen_index,
+                                           source->chain_direction, slip_direction, position);
+            state->pointer_x = (int16_t)edge.x;
+            state->pointer_y = (int16_t)edge.y;
+            crossing->phase = CURSOR_CROSSING_REANCHORED;
+            cursor_crossing_exit();
+            cursor_trace_event(state, DH_CURSOR_TRACE_RESPONSE, query_id, x, y, slip_direction,
+                               DH_MOUSE_TRANSITION_OUTPUT);
+            return true;
+        }
     }
     if (!select_cursor_screen(state, output, screen)) {
         cursor_crossing_exit();

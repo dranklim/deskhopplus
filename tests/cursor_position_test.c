@@ -21,8 +21,16 @@ void output_mouse_report(mouse_report_t *report, device_t *state) {
     reports_sent_count++;
 }
 void set_active_output(device_t *state, uint8_t output) { state->active_output = output; }
+static struct {
+    uint8_t output, screen, chain, border;
+    uint16_t position;
+} places[8];
+static int places_count;
+
 void channel_place_cursor(uint8_t o, uint8_t s, uint8_t c, uint8_t b, uint16_t p) {
-    (void)o; (void)s; (void)c; (void)b; (void)p;
+    if (places_count < 8)
+        places[places_count] = (typeof(places[0])){o, s, c, b, p};
+    places_count++;
 }
 static bool queries_sent;
 static uint8_t last_query_id;
@@ -226,6 +234,53 @@ static void test_a_slip_into_the_middle_of_the_own_screen_still_crosses(void) {
           "the crossing did not land on A's main screen");
 }
 
+/* The slip must not move the board's pointer to where Windows dropped the OS
+   cursor: that is a corner of the other screen, and the crossing would arrive
+   at the top of the target screen. The height the user left at is the board's
+   own pointer, and that is what the crossing carries. */
+static void test_a_slip_keeps_the_height_the_user_left_at(void) {
+    device_t state = the_desk();
+    state.pointer_y = 16000;
+
+    queries_sent = true;
+    do_screen_switch(&state, LEFT);
+    places_count = 0;
+    CHECK(apply_helper_cursor_position(&state, 1, 1, 29310, 743, last_query_id),
+          "the helper's answer about the slip was refused");
+    CHECK(state.pointer_y > 14000,
+          "the slip moved the board's pointer to the OS cursor's corner");
+    mouse_crossing_task(&state, 0);
+    queries_sent = false;
+
+    CHECK(state.active_output == 0, "the slip left the cursor on B");
+    bool at_the_height = false;
+    for (int i = 0; i < places_count && i < 8; i++)
+        if (places[i].output == 0 && places[i].position > 24000)
+            at_the_height = true;
+    CHECK(at_the_height, "the crossing did not arrive at the height the user left at");
+}
+
+/* Below the seam segment a slip onto this computer's own screen is what the
+   user asked for: the answer naming that screen is the truth to follow. */
+static void test_a_slip_below_the_seam_follows_the_cursor_to_this_computer(void) {
+    device_t state = the_desk();
+    state.config.output[1].seam_ranges[0].end = 8000; /* the seam is the top part only */
+    state.pointer_y = 16000;
+
+    queries_sent = true;
+    do_screen_switch(&state, LEFT);
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
+          "left off the part of the edge below the seam did not ask the helper");
+    CHECK(apply_helper_cursor_position(&state, 1, 1, 29310, 743, last_query_id),
+          "the helper's answer below the seam was refused");
+    mouse_crossing_task(&state, 0);
+    queries_sent = false;
+
+    CHECK(state.active_output == 1, "a slip below the seam still crossed to the other computer");
+    CHECK(state.config.output[1].screen_index == 1,
+          "the board did not follow the cursor onto B's own main screen");
+}
+
 /* Leaving a Windows second monitor must not send an absolute report. A helper
    log from the desk this was reported on shows the cursor at the main
    monitor's right edge 51 px down (2047, 51 in its pixels) after every
@@ -257,6 +312,8 @@ int main(void) {
     test_uncorrelated_placement_readback_cannot_rewind_selected_screen();
     test_a_slip_onto_the_computers_own_screen_still_crosses();
     test_a_slip_into_the_middle_of_the_own_screen_still_crosses();
+    test_a_slip_keeps_the_height_the_user_left_at();
+    test_a_slip_below_the_seam_follows_the_cursor_to_this_computer();
     test_leaving_a_windows_second_screen_sends_no_absolute_report();
     if (failures) return 1;
     puts("cursor_position_test: all checks passed");
