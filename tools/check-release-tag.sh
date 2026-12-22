@@ -29,8 +29,15 @@ minor="$(sed -n 's/^#define DH_VERSION_MINOR \([0-9][0-9]*\).*/\1/p' "$header")"
     || { echo "could not read DH_VERSION_MAJOR/MINOR from $header" >&2; exit 1; }
 
 want="v$major.$minor"
-if [ "$tag" != "$want" ]; then
-    printf 'tag %s does not name the release: %s says %s\n' "$tag" "$header" "$want" >&2
-    exit 1
-fi
+# The tag is v<MAJOR>.<MINOR>, the same two parts the firmware prints (#197
+# decision 12). This fork ends its tags with a suffix (v1.17-zh-cn) because the
+# branch and every release carry the language, so a suffix is allowed and
+# nothing else is: the version in the tag is still the header's, to the digit.
+case "$tag" in
+    "$want"|"$want"-?*) ;;
+    *)
+        printf 'tag %s does not name the release: %s says %s\n' "$tag" "$header" "$want" >&2
+        exit 1
+        ;;
+esac
 echo "tag $tag names the release in $header"
