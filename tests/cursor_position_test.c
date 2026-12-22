@@ -203,6 +203,29 @@ static void test_a_slip_onto_the_computers_own_screen_still_crosses(void) {
           "the crossing did not land on A's main screen");
 }
 
+/* The same slip, but landing inside the main screen instead of its edge — what
+   the helper log actually shows: "screen=1 x=58620 y=1486" (29310, 743 here,
+   board units) a few hundred milliseconds after an arrival on screen 2. The
+   user slid off the seam; the answer says the OS cursor is somewhere else on
+   the same computer. The crossing must still complete. */
+static void test_a_slip_into_the_middle_of_the_own_screen_still_crosses(void) {
+    device_t state = the_desk();
+
+    queries_sent = true;
+    do_screen_switch(&state, LEFT);
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
+          "left off B's screen 2 did not ask the helper where the cursor was");
+
+    CHECK(apply_helper_cursor_position(&state, 1, 1, 29310, 743, last_query_id),
+          "the helper's answer about the slip was refused");
+    mouse_crossing_task(&state, 0);
+    queries_sent = false;
+
+    CHECK(state.active_output == 0, "a slip into B's own main screen left the cursor on B");
+    CHECK(state.config.output[0].screen_index == 1,
+          "the crossing did not land on A's main screen");
+}
+
 /* Leaving a Windows second monitor must not send an absolute report. A helper
    log from the desk this was reported on shows the cursor at the main
    monitor's right edge 51 px down (2047, 51 in its pixels) after every
@@ -233,6 +256,7 @@ int main(void) {
     test_invalid_output_position_is_ignored();
     test_uncorrelated_placement_readback_cannot_rewind_selected_screen();
     test_a_slip_onto_the_computers_own_screen_still_crosses();
+    test_a_slip_into_the_middle_of_the_own_screen_still_crosses();
     test_leaving_a_windows_second_screen_sends_no_absolute_report();
     if (failures) return 1;
     puts("cursor_position_test: all checks passed");

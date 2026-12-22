@@ -128,25 +128,42 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
         cursor_crossing_exit();
         return false;
     }
-    /* A screen of this same computer sits between the seam and the cursor: in
-       Windows, a secondary monitor overlapping the primary vertically has the
-       primary on its left, so pushing the cursor off the secondary's left edge
-       lands it on the primary's right edge, and the helper answers "screen 1,
-       right edge". Read as "not at the seam" that cancelled the crossing and
-       left the user on this computer, when the seam they configured says
-       leave it. The far edge of the neighbouring screen is the seam; finish
-       the crossing from the screen the query was asked about, at its edge. */
+    /* A screen of this same computer has taken the cursor: in Windows a
+       relative cursor is moved by counts, and the second monitor's left edge
+       can sit right next to the main monitor's top-right corner, so pushing
+       the cursor off the second one lands it somewhere inside the main one —
+       the board is never told. A helper log from that desk shows it plainly:
+       every arrival on the second screen is followed half a second later by an
+       answer of "screen 1" with the cursor near that screen's right edge.
+       The board's own pointer reached the seam of the screen the query was
+       asked about, so this is the OS slipping out from under a relative
+       estimate, not the user leaving that screen. Put the OS cursor back on
+       the edge the board's pointer is at — the helper is there to place it —
+       and let the crossing finish from the screen it started on. Without that
+       placement the board would hold a screen the OS is not on.
+       An absolute screen keeps the far-edge rule: there the OS cursor is
+       placed, not nudged, so a mismatch is more likely a real screen change. */
     if (crossing->phase == CURSOR_CROSSING_WAITING && crossing->output == output &&
         crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
         screen != state->config.output[output].screen_index &&
-        position_is_on_the_far_edge(crossing, x, y, state->config.jump_threshold)) {
+        ((state->relative_mouse &&
+          channel_output_helper_present((uint8_t)(1 - output))) ||
+         position_is_on_the_far_edge(crossing, x, y, state->config.jump_threshold))) {
+        const uint8_t slip_direction = crossing->direction;
         const dh_mouse_coordinates_t edge = dh_mouse_edge_coordinates(
-            (dh_direction_t)crossing->direction,
+            (dh_direction_t)slip_direction,
             (dh_mouse_coordinates_t){.x = x, .y = y}, MIN_SCREEN_COORD, MAX_SCREEN_COORD);
+        const output_t *source = &state->config.output[output];
+        const int along = dh_mouse_along_seam((dh_direction_t)slip_direction, edge);
+        const uint16_t position = (uint16_t)(
+            ((uint32_t)along * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
+            MAX_SCREEN_COORD);
+        if (state->relative_mouse)
+            (void)channel_place_cursor(output, source->screen_index,
+                                       source->chain_direction, slip_direction, position);
         state->pointer_x = (int16_t)edge.x;
         state->pointer_y = (int16_t)edge.y;
         crossing->phase = CURSOR_CROSSING_REANCHORED;
-        const uint8_t slip_direction = crossing->direction;
         cursor_crossing_exit();
         cursor_trace_event(state, DH_CURSOR_TRACE_RESPONSE, query_id, x, y, slip_direction,
                            DH_MOUSE_TRANSITION_OUTPUT);
