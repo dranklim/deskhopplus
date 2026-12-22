@@ -338,8 +338,14 @@ jobs:
     # only job that runs on a macOS runner). So the condition spells out what
     # this job actually waits for: the two builds every repository makes, and
     # the macOS helper only where there is one — success or skip, never a
-    # failure, and never a cancelled run.
+    # failure.
+    #
+    # `!cancelled()` has to be written out. An `if` that names no status
+    # function is evaluated as `success() && (…)`, and success() is false as
+    # soon as any job in `needs` was skipped — which is exactly the fork case,
+    # so the condition below would never be reached without it.
     if: |
+      !cancelled() &&
       startsWith(github.ref, 'refs/tags/v') &&
       needs.build.result == 'success' &&
       needs.windows-helper.result == 'success' &&
