@@ -507,6 +507,59 @@ static void test_seam_pixel_alignment(void) {
 }
 
 /* ================================================== *
+ * 5b. The slip-mode byte: a field that took a reserved byte
+ * ================================================== *
+ *
+ * The board has to keep the three settings the page offers for a slip between
+ * its own screens (0 mirror, 1 the row the OS kept, 2 the whole edge scaled)
+ * across a reboot, and answer the page with it. And a board that was never told
+ * anything about it — every configuration written before it existed — must read
+ * zero, the mirror.
+ */
+static void test_the_slip_mode_is_stored(void) {
+    sim_flash_init();
+    memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
+    sim_boot();
+
+    check(state->config.seam_slip_mode == 0, "a fresh board mirrors, as every stored config says");
+
+    hid_keyboard_report_t chord = {0};
+    config_enable_hotkey_handler(state, &chord);
+    sim_boot();
+
+    uint8_t mode = 2;
+    page_write(DH_SLIP_MODE_FIELD, &mode, sizeof mode);
+    check(state->config.seam_slip_mode == 2, "the page writes the slip mode through the field id");
+
+    /* Read while the board is still in config mode: that is the only time the
+       page can talk to it. */
+    uint8_t read_back = 0xff;
+    check(page_read(DH_SLIP_MODE_FIELD, &read_back, sizeof read_back) && read_back == 2,
+          "the page reads the same number back out of the board");
+
+    save_config(state);
+    sim_boot();
+    check(state->config.seam_slip_mode == 2, "and it is still the whole edge scaled after a reboot");
+
+    /* The other two, and the byte that means the mirror again. */
+    mode = 1;
+    page_write(DH_SLIP_MODE_FIELD, &mode, sizeof mode);
+    save_config(state);
+    sim_boot();
+    check(state->config.seam_slip_mode == 1, "the row the OS kept survives a reboot too");
+    mode = 0;
+    page_write(DH_SLIP_MODE_FIELD, &mode, sizeof mode);
+    save_config(state);
+    sim_boot();
+    check(state->config.seam_slip_mode == 0, "and zero is the mirror again");
+
+    /* A configuration written before this byte existed holds zero, so a board
+       that was set up by an older firmware keeps doing what it always did. */
+    check(offsetof(config_t, seam_slip_mode) == offsetof(config_t, checksum) - 1,
+          "the slip mode is the byte right before the checksum, where the padding was");
+}
+
+/* ================================================== *
  * 6. Two seams: side by side *and* stacked
  * ================================================== *
  *
@@ -811,6 +864,7 @@ int main(void) {
     test_mouse_report_reaches_the_host();
     test_crossing_uses_the_stored_screens();
     test_seam_pixel_alignment();
+    test_the_slip_mode_is_stored();
     test_two_seams_cross_by_direction_and_screen();
     test_t_layout_crosses_each_screen_its_own_way();
     test_every_earlier_configuration_is_carried_over();
@@ -824,8 +878,9 @@ int main(void) {
     printf("sim: %d checks passed\n", checks + sim_helper_check_count());
     printf("sim: the firmware booted, kept its settings, carried the version 15, 16 and 17 "
            "configurations over, sent a mouse report, crossed screens at the height the page "
-           "stored, and crossed to the other computer in pixels, crossed a second seam by "
-           "direction and screen, and was changed over the helper's config frames — including "
+           "stored, crossed to the other computer in pixels, "
+           "crossed a second seam by direction and screen, kept the slip mode the page wrote, "
+           "and was changed over the helper's config frames — including "
            "the answers it gives a request it will not carry out\n");
     return 0;
 }
