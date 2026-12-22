@@ -152,6 +152,40 @@ int main(void) {
     check(dh_screen_chain_keep(&chain, 1, 2, true, 16000) == 23988,
           "937 pixels across a 1920 screen is 937 of a 1280 screen");
 
+    /* ---- a cursor that slips onto another screen of the same computer ---- */
+    /* The desk that asked for it: 2048x1152 main screen, a 1920x1198 second
+       monitor hung above it with a 197-pixel gap, so not one row is shared. */
+    output_t desk = {0};
+    desk.os = WINDOWS;
+    desk.pointer_speed = 10;
+    desk.monitor_size[0] = (dh_monitor_size_t){2048, 1152};
+    desk.monitor_size[1] = (dh_monitor_size_t){1920, 1198};
+    desk.monitor_offset[1] = -1395;
+    /* Its top row is the main screen's top row: the two edges that face each
+       other are the second monitor's bottom and the main screen's top. */
+    check(dh_screen_slip_keep(&desk, 2, 1, false, MAX_SCREEN_COORD) == 0,
+          "the bottom of the screen above lands on the top of the screen below");
+    /* The middle of the screen above is the middle of the one below. */
+    check(dh_screen_slip_keep(&desk, 2, 1, false, 16384) == 16356,
+          "the middle of a 1198-high screen is 576 down a 1152-high one");
+    check(dh_screen_slip_keep(&desk, 2, 1, false, 0) == 32740,
+          "the top of the screen above lands on the bottom of the one below");
+    /* And the other way round: the main screen's top is the second monitor's
+       bottom, its bottom the second monitor's top. */
+    check(dh_screen_slip_keep(&desk, 1, 2, false, 0) == 32741,
+          "the top of the screen below lands on the bottom of the one above");
+    check(dh_screen_slip_keep(&desk, 1, 2, false, 16384) == 16357,
+          "the middle of the main screen is the middle of the screen above");
+    check(dh_screen_slip_keep(&desk, 1, 2, false, MAX_SCREEN_COORD) == 0,
+          "the bottom of the screen below lands on the top of the one above");
+
+    /* Rows in common: the OS's own row is kept, as the chain already does. */
+    desk.monitor_offset[1] = -200;
+    for (int units = 0; units <= MAX_SCREEN_COORD; units += 4093)
+        check(dh_screen_slip_keep(&desk, 2, 1, false, units) ==
+                  dh_screen_chain_keep(&desk, 2, 1, false, units),
+              "screens that share rows keep the OS's row");
+
     /* No sizes at all: no geometry to work with, so nothing moves. */
     output_t bare = {0};
     check(dh_screen_chain_keep(&bare, 1, 2, false, 16000) == 16000,

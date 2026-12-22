@@ -265,7 +265,7 @@ static void test_a_slip_keeps_the_height_the_user_left_at(void) {
 static void test_a_slip_below_the_seam_follows_the_cursor_to_this_computer(void) {
     device_t state = the_desk();
     state.config.output[1].seam_ranges[0].end = 8000; /* the seam is the top part only */
-    state.pointer_y = 16000;
+    state.pointer_y = 30000; /* the bottom tenth of B's second screen */
 
     queries_sent = true;
     do_screen_switch(&state, LEFT);
@@ -280,17 +280,18 @@ static void test_a_slip_below_the_seam_follows_the_cursor_to_this_computer(void)
     CHECK(state.active_output == 1, "a slip below the seam still crossed to the other computer");
     CHECK(state.config.output[1].screen_index == 1,
           "the board did not follow the cursor onto B's own main screen");
-    /* And not in the corner Windows dropped it in: the edge of B's main screen
-       that faces the one it slipped off, at a height measured from the screens'
-       own edges. Screen 2 hangs above screen 1 here (1600 tall, offset -1600),
-       so every row of its edge is on the top of the main screen: the pointer
-       was mid-edge and the cursor belongs at the main screen's top, not at the
-       corner the OS chose nor at the same row of board units. */
+    /* And not in the corner Windows dropped it in. Screen 2 hangs wholly above
+       screen 1 here (1600 tall at offset -1600) so no row is shared: the two
+       edges facing each other are screen 2's bottom and screen 1's top, and the
+       distance from them scales. Leaving the lower quarter of the screen above
+       lands in the upper quarter of the one below, spread out — neither in the
+       OS's corner nor clamped to the main screen's top row. */
     CHECK(places_count == 1, "the slip placed the cursor more than once");
     CHECK(places_count == 1 && places[0].output == 1 && places[0].screen == 1 &&
-              places[0].border == DH_DIRECTION_RIGHT && places[0].position == 0,
-          "the slip did not land on the part of B's main screen beside the edge it slipped off");
-    CHECK(state.pointer_y < 100,
+              places[0].border == DH_DIRECTION_RIGHT && places[0].position > 0 &&
+              places[0].position < 8192,
+          "leaving the lower part of the screen above did not land in the upper part of the one below");
+    CHECK(state.pointer_y > 0 && state.pointer_y < 4096,
           "the estimate did not move to the row the cursor was placed on");
 }
 

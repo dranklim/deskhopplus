@@ -60,6 +60,38 @@ int32_t dh_screen_chain_keep(const output_t *output, uint32_t from_screen, uint3
     return (int32_t)(kept > MAX_SCREEN_COORD ? MAX_SCREEN_COORD : kept);
 }
 
+int32_t dh_screen_slip_keep(const output_t *output, uint32_t from_screen, uint32_t to_screen,
+                            bool chain_vertical, int32_t units) {
+    const uint32_t from = screen_index_of(from_screen);
+    const uint32_t to = screen_index_of(to_screen);
+    if (from == to)
+        return units;
+    const int32_t kept = dh_screen_chain_keep(output, from_screen, to_screen, chain_vertical,
+                                              units);
+    const bool across = !chain_vertical;
+    const uint16_t from_px = screen_size_of(output, from, across);
+    const uint16_t to_px = screen_size_of(output, to, across);
+    if (from_px < 2 || to_px < 2)
+        return kept;
+    const int32_t from_top = output->monitor_offset[from];
+    const int32_t to_top = output->monitor_offset[to];
+    /* Rows in common: the OS's own row is the one to keep. */
+    if (from_top + from_px > to_top && to_top + to_px > from_top)
+        return kept;
+
+    /* Hung wholly above or below: measure from the edge where they come
+       closest, and spread the distance over the screen that took the cursor. */
+    const int64_t local = (int64_t)units * from_px / SCREEN_UNITS;
+    const bool from_above = from_top + from_px <= to_top;
+    /* Distance from the edge of `from` that faces `to`: a screen hanging above
+       faces down with its bottom, one hanging below faces up with its top. */
+    const int64_t apart = (from_above ? (int64_t)from_px - 1 - local : local) * (to_px - 1) /
+                          (from_px - 1);
+    const int64_t row = from_above ? apart : (int64_t)to_px - 1 - apart;
+    const int64_t result = (row * SCREEN_UNITS + to_px - 1) / to_px;
+    return (int32_t)(result > MAX_SCREEN_COORD ? MAX_SCREEN_COORD : result);
+}
+
 bool dh_seam_pixels_keep(const output_t *from, uint32_t from_screen, const output_t *to,
                          uint32_t to_screen, bool along_y, int32_t units, int32_t *kept) {
     const uint16_t from_px = screen_size_of(from, screen_index_of(from_screen), along_y);

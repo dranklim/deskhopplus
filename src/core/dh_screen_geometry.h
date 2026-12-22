@@ -51,6 +51,26 @@ int32_t dh_screen_chain_keep(const output_t *output, uint32_t from_screen, uint3
                              bool chain_vertical, int32_t units);
 
 /*
+ * The coordinate to keep when a cursor slips off one screen of a computer onto
+ * another of its screens without crossing a seam — the answer named the screen
+ * the OS dropped the cursor on, and the user is following it there.
+ *
+ * Where the two screens' rows overlap this is exactly dh_screen_chain_keep: the
+ * OS keeps the row it was on. A screen hung wholly above or below another has
+ * no row in common with it, and carrying the row over would clamp every point
+ * to one line of the screen that took the cursor — the user slides off the
+ * lower half of the monitor above and wants the upper half of the one below,
+ * spread out, not its top row. So the two screens are read from the edge where
+ * they come closest: the bottom of the screen that hangs above is the top of
+ * the screen below it, and the distance from that edge scales by the two
+ * heights.
+ *
+ * `chain_vertical` is the chain's axis, as dh_screen_chain_keep takes it.
+ */
+int32_t dh_screen_slip_keep(const output_t *output, uint32_t from_screen, uint32_t to_screen,
+                            bool chain_vertical, int32_t units);
+
+/*
  * The coordinate to keep across the seam between the two computers: the same
  * distance down the screen in pixels, clamped to the screen it lands on, and
  * false when either screen has no size of its own (0) — a board with the sizes
