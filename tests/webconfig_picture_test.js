@@ -42,12 +42,17 @@ for (const letter of ['A', 'B']) for (const add of [1, -1])
   assert.ok(markup.includes(`onclick="applyGesture({output:'${letter}',add:${add}})"`), `${letter} ${add}`);
 
 const customNote = 'Custom values are set in Advanced. Moving a monitor here replaces them.';
-function expectCustom(fields) {
+// Hand-set segments that differ on the two sides of a seam stretch every height
+// the seam carries (tests/real_desk_test.c has the numbers), so those say that
+// instead of only calling the values custom.
+const stretchNote = 'The two sides of a seam have different segments: a crossing maps one onto '
+  + 'the other, so the heights stretch. Set both sides to the same start and end to keep them level.';
+function expectCustom(fields, note = customNote) {
   const result = context.layoutFromFields(fields);
-  assert.equal(result.note, customNote);
+  assert.equal(result.note, note);
   assert.equal(result.outputs.length, 2);
   const markup = context.renderLayout(result);
-  assert.ok(markup.includes(customNote));
+  assert.ok(markup.includes(note));
   assert.ok(markup.includes('Open Advanced'));
 }
 let fields = desk();
@@ -69,9 +74,9 @@ assert.equal(result.outputs[1].monitors[0].x, 0.5);
 assert.equal(result.bands.length, 4);
 expectCustom({...desk(), 98:5});
 expectCustom({...desk(), 47:2});
-expectCustom({...desk(), 141:1234});
+expectCustom({...desk(), 141:1234}, stretchNote);
 expectCustom({...desk(), 140:3});
-expectCustom({...desk(), 154:32768});
+expectCustom({...desk(), 154:32768}, stretchNote);
 // Equal partial edges on aligned boxes do not describe their physical overlap.
 expectCustom({...desk(), 142:32768, 154:32768});
 fields = desk();
