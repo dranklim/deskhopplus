@@ -116,6 +116,15 @@ function layoutFromFields(fields) {
   const names = {1:'Linux', 2:'MacOS', 3:'Windows', 4:'Android', 255:'Other'};
   const empty = segments.every(s => !s.a.screen && !s.b.screen);
 
+  // Both sides of a seam are a map from one side's segment onto the other's, so
+  // different segments stretch every height the seam carries: a slide at the top
+  // of one computer's edge lands further down the other's instead of level with
+  // it. Layouts drawn here set both sides together (a row of three facing two
+  // offset screens has halves that pair up), so this is said only about values
+  // set by hand — where the stretch is usually not what was meant.
+  const stretched = segments.some(s => s.a.screen && s.b.screen &&
+    (s.a.start !== s.b.start || s.a.end !== s.b.end));
+
   // What this picture says has to be what the fields say: drag the boxes and the
   // same fields come back. Anything else — half a band, a seam no screen sits
   // on, a screen named that does not face — is a value only Advanced can hold.
@@ -138,7 +147,10 @@ function layoutFromFields(fields) {
     {letter:'A', os:names[os] || 'Other', chain:chainA, border:borderA, monitors:a},
     {letter:'B', os:names[Number(fields[46])] || 'Other', chain:chainB, border:borderB, monitors:b}],
   bands, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
-    custom ? I18N.t('layout:customInAdvanced', 'Custom values are set in Advanced. Moving a monitor here replaces them.') : ''};
+    custom ? (stretched
+      ? I18N.t('layout:segmentsDiffer', 'The two sides of a seam have different segments: a crossing maps one onto the other, so the heights stretch. Set both sides to the same start and end to keep them level.')
+      : I18N.t('layout:customInAdvanced', 'Custom values are set in Advanced. Moving a monitor here replaces them.'))
+    : ''};
 }
 
 // Derives every field the layout owns from where the boxes sit: counts, chain

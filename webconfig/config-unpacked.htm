@@ -6025,6 +6025,7 @@ const I18N = (function () {
     "layout:monitorLayout": "显示器布局",
     "layout:releaseToApply": "松开即应用。",
     "layout:segmentsNotSet": "分段尚未设置。移动一块显示器即可设置。",
+    "layout:segmentsDiffer": "接缝两边的分段不同：跨屏时一边的分段等比映射到另一边，落点高度会被拉伸。想和手同高，把两边设成相同的起点和终点。",
     "layout:notAddedMax": "未添加：每台电脑最多 7 块显示器。",
     "layout:notMovedSides": "未移动：两台电脑会在 {n} 条边上相接，固件只支持 2 条。",
     "layout:notMovedStack": "未移动：紧贴另一台电脑的那几块屏必须排成一条边。",
@@ -6994,6 +6995,9 @@ function layoutFromFields(fields) {
   const names = {1:'Linux', 2:'MacOS', 3:'Windows', 4:'Android', 255:'Other'};
   const empty = segments.every(s => !s.a.screen && !s.b.screen);
 
+  const stretched = segments.some(s => s.a.screen && s.b.screen &&
+    (s.a.start !== s.b.start || s.a.end !== s.b.end));
+
   if (!empty) {
     const back = fieldsFromLayout({outputs:[
       {letter:'A', chain:chainA, monitors:a}, {letter:'B', chain:chainB, monitors:b}]});
@@ -7012,7 +7016,10 @@ function layoutFromFields(fields) {
     {letter:'A', os:names[os] || 'Other', chain:chainA, border:borderA, monitors:a},
     {letter:'B', os:names[Number(fields[46])] || 'Other', chain:chainB, border:borderB, monitors:b}],
   bands, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
-    custom ? I18N.t('layout:customInAdvanced', 'Custom values are set in Advanced. Moving a monitor here replaces them.') : ''};
+    custom ? (stretched
+      ? I18N.t('layout:segmentsDiffer', 'The two sides of a seam have different segments: a crossing maps one onto the other, so the heights stretch. Set both sides to the same start and end to keep them level.')
+      : I18N.t('layout:customInAdvanced', 'Custom values are set in Advanced. Moving a monitor here replaces them.'))
+    : ''};
 }
 
 function fieldsFromLayout(layout) {

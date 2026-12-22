@@ -240,4 +240,11 @@ assert.equal(context.layoutFromFields(filled({11:2, 41:2, 17:5, 47:4, 98:1, 99:2
   .note, 'Segments are not set. Move a monitor to set them.');
 assert.match(context.layoutFromFields(filled({11:2, 41:2, 17:5, 47:4, 98:1, 99:2,
   140:1, 141:0, 142:65535, 152:1, 153:0, 154:65535})).note, /^Custom values/);
+// Both sides of a seam are a map from one side's segment onto the other's:
+// different ones stretch every height the seam carries (tests/real_desk_test.c
+// has the numbers), so the note says so instead of only calling it custom.
+assert.match(context.layoutFromFields(filled({11:2, 41:2, 17:5, 47:4, 98:1, 99:2,
+  140:1, 141:0, 142:65535, 152:1, 153:0, 154:32000})).note, /different segments/);
+assert.equal(context.layoutFromFields(desk).note, '',
+  'matching segments on both sides of a seam are not stretched');
 console.log('webconfig_move_test: passed');

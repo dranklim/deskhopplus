@@ -63,6 +63,7 @@ const I18N = (function () {
     "layout:monitorLayout": "显示器布局",
     "layout:releaseToApply": "松开即应用。",
     "layout:segmentsNotSet": "分段尚未设置。移动一块显示器即可设置。",
+    "layout:segmentsDiffer": "接缝两边的分段不同：跨屏时一边的分段等比映射到另一边，落点高度会被拉伸。想和手同高，把两边设成相同的起点和终点。",
     "layout:notAddedMax": "未添加：每台电脑最多 7 块显示器。",
     "layout:notMovedSides": "未移动：两台电脑会在 {n} 条边上相接，固件只支持 2 条。",
     "layout:notMovedStack": "未移动：紧贴另一台电脑的那几块屏必须排成一条边。",
