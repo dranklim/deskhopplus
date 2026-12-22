@@ -4054,6 +4054,11 @@ pre {
 
 
 
+
+
+
+
+
       <h3 class="sub" data-i18n="f:Mouse">Mouse</h3>
       <div class="group">
 
@@ -4199,6 +4204,46 @@ pre {
       <option value="0" data-i18n-opt="o:Off">Off</option>
 
       <option value="1" data-i18n-opt="o:On">On</option>
+
+      </select>
+    </div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <div class="row">
+
+<label for="f225" data-i18n="f:Height between own screens">Height between own screens</label>
+
+      <select class="api" data-type="uint8" data-key="225" id="f225" onchange="redrawLayout()" required>
+      <option disabled selected value></option>
+
+      <option value="0" data-i18n-opt="o:Mirror from the facing edges">Mirror from the facing edges</option>
+
+      <option value="1" data-i18n-opt="o:The row the OS kept">The row the OS kept</option>
+
+      <option value="2" data-i18n-opt="o:Whole edge scaled">Whole edge scaled</option>
 
       </select>
     </div>
@@ -4528,6 +4573,9 @@ pre {
 
 
 
+
+
+
       <h3 class="sub" data-i18n="f:Power">Power</h3>
       <div class="group">
 
@@ -4630,6 +4678,9 @@ pre {
       <section data-section="hotkeys" aria-labelledby="hotkeys-title" hidden>
         <h2 id="hotkeys-title" data-i18n="sec:hotkeys">Hotkeys</h2>
         <p class="hint" data-i18n="hint:hotkeyFormat">Key names joined with +, for example lctrl+rshift+c+o.</p>
+
+
+
 
 
 
@@ -5171,6 +5222,9 @@ pre {
 
       <section data-section="clipboard" aria-labelledby="clipboard-title" hidden>
         <h2 id="clipboard-title" data-i18n="sec:clipboard">Clipboard</h2>
+
+
+
 
 
 
@@ -6025,6 +6079,13 @@ const I18N = (function () {
     "layout:monitorLayout": "显示器布局",
     "layout:releaseToApply": "松开即应用。",
     "layout:segmentsNotSet": "分段尚未设置。移动一块显示器即可设置。",
+    "layout:seamHeight": "接缝高度",
+    "layout:seamAll": "整条边",
+    "layout:seamUpper": "上半",
+    "layout:seamLower": "下半",
+    "layout:seamFrom": "从",
+    "layout:seamTo": "到",
+    "layout:alignSides": "两边对齐",
     "layout:segmentsDiffer": "接缝两边的分段不同：跨屏时一边的分段等比映射到另一边，落点高度会被拉伸。想和手同高，把两边设成相同的起点和终点。",
     "layout:notAddedMax": "未添加：每台电脑最多 7 块显示器。",
     "layout:notMovedSides": "未移动：两台电脑会在 {n} 条边上相接，固件只支持 2 条。",
@@ -6098,6 +6159,10 @@ const I18N = (function () {
     "f:Screensaver": "屏保",
     "f:Seam ranges — Start/End show layout offset": "接缝分段 —— Start/End 是布局偏移",
     "f:Seam pixel alignment": "接缝按物理像素对齐",
+    "f:Height between own screens": "本机两块屏之间的落点高度",
+    "o:Mirror from the facing edges": "从相向边镜像",
+    "o:The row the OS kept": "按系统留下的行",
+    "o:Whole edge scaled": "整条边等比缩放",
     "f:Second border direction": "第二条接缝方向",
     "f:Border screen": "接缝所在屏",
     "f:Landing screen": "跨过去的落点屏",
@@ -6930,6 +6995,20 @@ function span(monitors, axis) {
   return [Math.min(...monitors.map(m => at(m, axis))), Math.max(...monitors.map(m => at(m, axis)))+1];
 }
 
+function seamPairs(a, b) {
+  const pairs = [];
+  for (const p of a) for (const q of b) {
+    const direction = p.x+1 === q.x ? 2 : q.x+1 === p.x ? 1 : p.y+1 === q.y ? 5 : q.y+1 === p.y ? 4 : 0;
+    if (!direction) continue;
+    const band = 1-normalAxis(direction);
+    const lo = Math.max(at(p, band), at(q, band)), hi = Math.min(at(p, band)+1, at(q, band)+1);
+    if (hi <= lo) continue;
+    pairs.push({direction, p, q, band, lo, hi});
+  }
+  pairs.sort((u, v) => u.direction-v.direction || u.lo-v.lo || u.p.number-v.p.number || u.q.number-v.q.number);
+  return pairs;
+}
+
 function layoutFromFields(fields) {
   const chainA = Number(fields[98]) || 2, chainB = Number(fields[99]) || 2;
   const countA = Math.max(1, Math.min(7, Number(fields[11]) || 1));
@@ -6980,6 +7059,7 @@ function layoutFromFields(fields) {
     custom = true;
 
   const bands = [];
+  const spans = [];
   segments.forEach((s, n) => {
     const owner = a[s.a.screen-1], other = b[s.b.screen-1];
     if (!owner || !other || !s.a.screen || !s.b.screen) return;
@@ -6989,6 +7069,15 @@ function layoutFromFields(fields) {
     const lo = at(owner, band)+s.a.start/65535, hi = at(owner, band)+s.a.end/65535;
     bands.push({number:n+1, direction:s.a.direction,
       start:band ? [edge, lo] : [lo, edge], end:band ? [edge, hi] : [hi, edge]});
+  });
+  seamPairs(a, b).forEach((pair, n) => {
+    const s = segments[n], band = pair.hi-pair.lo;
+    if (!s || !s.a.screen || !s.b.screen) return;
+    const from = (at(pair.p, pair.band)+s.a.start/65535-pair.lo)/band;
+    const to = (at(pair.p, pair.band)+s.a.end/65535-pair.lo)/band;
+    const clamp = v => Math.min(1, Math.max(0, v));
+    spans.push({number:n+1, from:clamp(from), to:clamp(to),
+      start:s.a.start, end:s.a.end});
   });
 
   const os = fields[16] === undefined ? 0 : Number(fields[16]);
@@ -7015,7 +7104,7 @@ function layoutFromFields(fields) {
   return {outputs:[
     {letter:'A', os:names[os] || 'Other', chain:chainA, border:borderA, monitors:a},
     {letter:'B', os:names[Number(fields[46])] || 'Other', chain:chainB, border:borderB, monitors:b}],
-  bands, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
+  bands, spans, stretched, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
     custom ? (stretched
       ? I18N.t('layout:segmentsDiffer', 'The two sides of a seam have different segments: a crossing maps one onto the other, so the heights stretch. Set both sides to the same start and end to keep them level.')
       : I18N.t('layout:customInAdvanced', 'Custom values are set in Advanced. Moving a monitor here replaces them.'))
@@ -7028,15 +7117,7 @@ function fieldsFromLayout(layout) {
   if (all.some((m, i) => all.slice(i+1).some(n => m.x === n.x && m.y === n.y)))
     return {refused:I18N.t('layout:notMovedOverlap', 'Not moved: the computers would overlap. Put them edge to edge.')};
 
-  const pairs = [];
-  for (const p of a) for (const q of b) {
-    const direction = p.x+1 === q.x ? 2 : q.x+1 === p.x ? 1 : p.y+1 === q.y ? 5 : q.y+1 === p.y ? 4 : 0;
-    if (!direction) continue;
-    const band = 1-normalAxis(direction);
-    const lo = Math.max(at(p, band), at(q, band)), hi = Math.min(at(p, band)+1, at(q, band)+1);
-    if (hi <= lo) continue;
-    pairs.push({direction, p, q, band, lo, hi});
-  }
+  const pairs = seamPairs(a, b);
   if (!pairs.length) {
     const box = ms => [0, 1].map(axis => span(ms, axis));
     const [boxA, boxB] = [box(a), box(b)];
@@ -7169,9 +7250,46 @@ function renderLayout(layout) {
   }).join('');
   const bands = layout.bands.map(s => `<g data-segment="${s.number}"><line class="layout-band" x1="${s.start[0]*100}" y1="${s.start[1]*100}" x2="${s.end[0]*100}" y2="${s.end[1]*100}"/><text class="layout-band-number" x="${(s.start[0]+s.end[0])*50}" y="${(s.start[1]+s.end[1])*50+5}">${s.number}</text></g>`).join('');
   const counts = layout.outputs.map(o => `<span>Output ${o.letter}: <button type="button" aria-label="Remove a monitor from Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:-1})">−</button> ${o.monitors.length} <button type="button" aria-label="Add a monitor to Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:1})">+</button></span>`).join('');
+  const spanRows = (layout.spans || []).map(s => `<p class="layout-span" data-segment="${s.number}"><span>${I18N.t('layout:seamHeight', 'Seam height')} ${s.number}</span> <button type="button" onclick="setSeamSpan(${s.number},0,1)">${I18N.t('layout:seamAll', 'Whole edge')}</button> <button type="button" onclick="setSeamSpan(${s.number},0,0.5)">${I18N.t('layout:seamUpper', 'Upper half')}</button> <button type="button" onclick="setSeamSpan(${s.number},0.5,1)">${I18N.t('layout:seamLower', 'Lower half')}</button> <input type="range" min="0" max="100" step="1" value="${Math.round(s.from*100)}" aria-label="${I18N.t('layout:seamFrom', 'From')}" onchange="setSeamSpan(${s.number},this.value/100,${(s.to).toFixed(3)})"> <input type="range" min="0" max="100" step="1" value="${Math.round(s.to*100)}" aria-label="${I18N.t('layout:seamTo', 'To')}" onchange="setSeamSpan(${s.number},${(s.from).toFixed(3)},this.value/100)"> <b>${s.start}–${s.end}</b></p>`).join('');
   const legend = `<ul class="layout-legend">${layout.outputs.map(o =>
     `<li><i class="layout-swatch layout-swatch-${o.letter.toLowerCase()}"></i>${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)} · ${I18N.t('o:' + o.os, o.os)}</li>`).join('')}</ul>`;
-  return `<div class="layout-view">${legend}<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-head-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg></div><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a></p>` : ''}`;
+  return `<div class="layout-view">${legend}<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-head-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg></div><p class="layout-counts">${counts}</p>${spanRows}${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a>${layout.stretched ? ` <button type="button" onclick="alignSeamSides()">${I18N.t('layout:alignSides', 'Make both sides match')}</button>` : ''}</p>` : ''}`;
+}
+
+function writeField(key, value) {
+  const input = document.querySelector(`.api[data-key="${key}"]`);
+  if (input) input.value = value;
+}
+
+function setSeamSpan(n, from, to) {
+  const fields = readFields();
+  const layout = layoutFromFields(fields);
+  const pair = seamPairs(layout.outputs[0].monitors, layout.outputs[1].monitors)[n-1];
+  if (!pair) return;
+  const [lo, hi] = [Math.min(from, to), Math.max(from, to)];
+  const band = pair.hi-pair.lo;
+  for (const [side, base] of [[pair.p, seamA], [pair.q, seamB]]) {
+    writeField(base+3*(n-1)+1, Math.round((pair.lo+band*lo-at(side, pair.band))*65535));
+    writeField(base+3*(n-1)+2, Math.round((pair.lo+band*hi-at(side, pair.band))*65535));
+  }
+  redrawLayout();
+}
+
+function alignSeamSides() {
+  const fields = readFields();
+  const layout = layoutFromFields(fields);
+  const pairs = seamPairs(layout.outputs[0].monitors, layout.outputs[1].monitors);
+  pairs.forEach((pair, n) => {
+    const band = pair.hi-pair.lo;
+    const from = (at(pair.p, pair.band)+(Number(fields[seamA+3*n+1]) || 0)/65535-pair.lo)/band;
+    const to = (at(pair.p, pair.band)+(Number(fields[seamA+3*n+2]) || 0)/65535-pair.lo)/band;
+    const [lo, hi] = [Math.min(from, to), Math.max(from, to)];
+    for (const [side, base] of [[pair.p, seamA], [pair.q, seamB]]) {
+      writeField(base+3*n+1, Math.round((pair.lo+band*lo-at(side, pair.band))*65535));
+      writeField(base+3*n+2, Math.round((pair.lo+band*hi-at(side, pair.band))*65535));
+    }
+  });
+  redrawLayout();
 }
 
 let layoutSelected = null;

@@ -21,15 +21,23 @@ void output_mouse_report(mouse_report_t *report, device_t *state) {
     reports_sent_count++;
 }
 void set_active_output(device_t *state, uint8_t output) { state->active_output = output; }
-static struct {
+/* Named, and filled field by field: MSVC takes neither typeof nor a compound
+   literal here, and this file has to build under it. */
+typedef struct {
     uint8_t output, screen, chain, border;
     uint16_t position;
-} places[8];
+} placement_t;
+static placement_t places[8];
 static int places_count;
 
 void channel_place_cursor(uint8_t o, uint8_t s, uint8_t c, uint8_t b, uint16_t p) {
-    if (places_count < 8)
-        places[places_count] = (typeof(places[0])){o, s, c, b, p};
+    if (places_count < 8) {
+        places[places_count].output = o;
+        places[places_count].screen = s;
+        places[places_count].chain = c;
+        places[places_count].border = b;
+        places[places_count].position = p;
+    }
     places_count++;
 }
 static bool queries_sent;

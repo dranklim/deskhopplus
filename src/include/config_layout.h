@@ -224,12 +224,20 @@ typedef struct {
      */
     uint8_t seam_pixel_aligned;
 
-    /* The rest of the bytes that make the struct end exactly on the checksum.
-       #46's 17 bytes rounded config_t up to 160 and left four bytes of padding
-       *behind* the checksum, which is what broke persistence (#74); absorbing
-       them here keeps the tail intentional rather than whatever alignment
-       happens to leave over. */
-    uint8_t _reserved[1];
+    /*
+     * Which height a slip carries when the cursor comes off one of this
+     * computer's screens onto another of its screens without crossing a seam
+     * (dh_screen_geometry.h: mirror, the row the OS kept, or the whole edge
+     * scaled). One byte for both outputs; zero is the mirror the board has
+     * shipped since v1.15, which is what every configuration already written
+     * holds — so no CURRENT_CONFIG_VERSION bump is owed.
+     *
+     * It took the last reserved byte, which keeps config_t ending exactly on
+     * the checksum (#74): #46's 17 bytes rounded config_t up to 160 and left
+     * four bytes of padding *behind* the checksum, which is what broke
+     * persistence.
+     */
+    uint8_t seam_slip_mode;
 
     // Keep checksum at the end of the struct
     uint32_t checksum;
@@ -252,10 +260,12 @@ _Static_assert(offsetof(config_t, checksum) == sizeof(config_t) - sizeof(uint32_
 /* The seam switch took one of the last two reserved bytes, and the second
    seam (config version 18) grew both outputs, so the switch is still the byte
    ahead of the last reserved one. What has to hold is the shape of the tail:
-   the switch, one reserved byte, then the checksum with nothing behind it. */
-_Static_assert(offsetof(config_t, seam_pixel_aligned) == offsetof(config_t, checksum) - 2 &&
+   the seam switch, the slip mode that took the last reserved byte, then the
+   checksum with nothing behind it. */
+_Static_assert(offsetof(config_t, seam_slip_mode) == offsetof(config_t, checksum) - 1 &&
+                   offsetof(config_t, seam_pixel_aligned) == offsetof(config_t, checksum) - 2 &&
                    sizeof(config_t) == 624,
-               "config_t: seam_pixel_aligned and the last reserved byte must sit ahead of the "
+               "config_t: seam_pixel_aligned and seam_slip_mode must sit ahead of the "
                "checksum, and the struct must stay 624 bytes");
 
 #define CONFIG_FLASH_PAGE_SIZE 256u

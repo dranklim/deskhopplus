@@ -279,6 +279,11 @@ const field_map_t api_field_map[] = {
     SEAM_RANGE_DIR_FIELDS(DH_SEAM_RANGE_DIR_FIELD_B_BASE, 1),
 #undef SEAM_RANGE_DIR_FIELDS
 
+    /* Which height a slip carries from one screen of a computer to another of
+       its own. One byte for both outputs; zero is the mirror every stored
+       configuration holds. */
+    {DH_SLIP_MODE_FIELD, false, UINT8, 1, offsetof(device_t, config.seam_slip_mode)},
+
 #define DH_HOTKEY_ACTION(symbol, name) \
     {DH_HOTKEY_CONFIG_FIELD_BASE + 2 * DH_HOTKEY_ACTION_##symbol, false, UINT64, 6, \
      offsetof(device_t, config.hotkeys[DH_HOTKEY_ACTION_##symbol])}, \
@@ -343,6 +348,10 @@ _Static_assert(DH_SEAM_PIXEL_ALIGN_FIELD < DH_SEAM_EDGE_FIELD_A_BASE &&
                        DH_SEAM_RANGE_DIR_FIELD_B_BASE &&
                    DH_SEAM_RANGE_DIR_FIELD_B_BASE + DH_SEAM_RANGE_CAPACITY <= 256,
                "the seam edge and range direction field ids must not overlap");
+/* The slip mode sits past the seam blocks and inside the packet's one-byte id. */
+_Static_assert(DH_SEAM_RANGE_DIR_FIELD_B_BASE + DH_SEAM_RANGE_CAPACITY <= DH_SLIP_MODE_FIELD &&
+                   DH_SLIP_MODE_FIELD < 256,
+               "the slip mode field id must sit past the seam blocks and fit one byte");
 
 /* Fields 86 and 87 cover the helper key id exactly. A wider key id would leave
    its tail unreadable, and the config page would show a truncated value as if

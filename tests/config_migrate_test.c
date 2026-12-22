@@ -18,6 +18,7 @@
 #include "config_legacy.h"
 #include "config_store.h"
 #include "dh_crc32.h"
+#include "dh_screen_geometry.h"
 
 static int failures;
 
@@ -329,6 +330,10 @@ static void test_v17_keeps_its_settings_and_gains_no_second_seam(void) {
           "the settings and pairing carried over");
     check(migrated.seam_pixel_aligned == 1 && migrated.sleep_sync == 3,
           "the seam switch and sleep sync carried over");
+    /* The slip mode did not exist when these were written: the byte comes out
+       zero, which is the mirror the board has always done. */
+    check(migrated.seam_slip_mode == DH_SLIP_MODE_MIRROR,
+          "the slip mode a version 17 config never held is the mirror");
     check(migrated.output[0].chain_direction == 1 && migrated.output[0].border_direction == 2 &&
               migrated.output[0].os == MACOS && migrated.output[0].screen_count == 2,
           "output A's layout carried over");

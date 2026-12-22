@@ -61,7 +61,7 @@ int32_t dh_screen_chain_keep(const output_t *output, uint32_t from_screen, uint3
 }
 
 int32_t dh_screen_slip_keep(const output_t *output, uint32_t from_screen, uint32_t to_screen,
-                            bool chain_vertical, int32_t units) {
+                            bool chain_vertical, int32_t units, uint8_t mode) {
     const uint32_t from = screen_index_of(from_screen);
     const uint32_t to = screen_index_of(to_screen);
     if (from == to)
@@ -71,8 +71,14 @@ int32_t dh_screen_slip_keep(const output_t *output, uint32_t from_screen, uint32
     const bool across = !chain_vertical;
     const uint16_t from_px = screen_size_of(output, from, across);
     const uint16_t to_px = screen_size_of(output, to, across);
-    if (from_px < 2 || to_px < 2)
+    if (from_px < 2 || to_px < 2 || mode == DH_SLIP_MODE_LEVEL)
         return kept;
+    if (mode == DH_SLIP_MODE_SCALE) {
+        /* The whole edge of one screen onto the whole edge of the other. */
+        const int64_t row = (int64_t)units * (to_px - 1) / MAX_SCREEN_COORD;
+        const int64_t result = (row * SCREEN_UNITS + to_px - 1) / to_px;
+        return (int32_t)(result > MAX_SCREEN_COORD ? MAX_SCREEN_COORD : result);
+    }
     const int32_t from_top = output->monitor_offset[from];
     const int32_t to_top = output->monitor_offset[to];
     /* Rows in common: the OS's own row is the one to keep. */

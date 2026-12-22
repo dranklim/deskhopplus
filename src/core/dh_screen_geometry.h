@@ -66,9 +66,26 @@ int32_t dh_screen_chain_keep(const output_t *output, uint32_t from_screen, uint3
  * heights.
  *
  * `chain_vertical` is the chain's axis, as dh_screen_chain_keep takes it.
+ *
+ * `mode` is the slip height the page stores (field DH_SLIP_MODE_FIELD):
+ *
+ *   DH_SLIP_MODE_MIRROR  the screen that took the cursor is read from the edge
+ *                        facing the one it came off, and the distance scales by
+ *                        the two heights. What the board does when the byte is
+ *                        zero, which is every configuration written before this
+ *                        setting existed.
+ *   DH_SLIP_MODE_LEVEL   the row the OS kept — dh_screen_chain_keep — even
+ *                        when the two screens have no row in common, which
+ *                        clamps every point to one line of the screen below.
+ *   DH_SLIP_MODE_SCALE   the whole edge of one screen onto the whole edge of
+ *                        the other, whatever the two heights and however they
+ *                        hang.
  */
+#define DH_SLIP_MODE_MIRROR 0u
+#define DH_SLIP_MODE_LEVEL 1u
+#define DH_SLIP_MODE_SCALE 2u
 int32_t dh_screen_slip_keep(const output_t *output, uint32_t from_screen, uint32_t to_screen,
-                            bool chain_vertical, int32_t units);
+                            bool chain_vertical, int32_t units, uint8_t mode);
 
 /*
  * The coordinate to keep across the seam between the two computers: the same

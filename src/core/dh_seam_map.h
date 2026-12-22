@@ -14,6 +14,10 @@
    screen across the seam in pixels. It sits past the per-screen monitor
    fields (170-205) so those blocks stay contiguous. */
 #define DH_SEAM_PIXEL_ALIGN_FIELD 206u
+/* Which height a slip carries between this computer's own screens
+   (dh_screen_geometry.h: DH_SLIP_MODE_MIRROR / _LEVEL / _SCALE). One byte for
+   both outputs; zero is the mirror every stored configuration holds. */
+#define DH_SLIP_MODE_FIELD 225u
 
 /* Each output's two seams (v1.4, config version 18). A seam is a direction
    toward the other computer, plus which screen of this computer it is on and

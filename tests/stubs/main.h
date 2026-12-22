@@ -64,6 +64,8 @@ typedef struct {
         /* The seam switch (#29): 1 keeps the same distance down the screen
            across the seam in pixels. */
         uint8_t seam_pixel_aligned;
+        /* Which height a slip keeps between this computer's own screens. */
+        uint8_t seam_slip_mode;
         output_t output[NUM_SCREENS];
     } config;
     uint8_t active_output;

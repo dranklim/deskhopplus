@@ -211,7 +211,8 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
            above the main one puts the lower half of its edge on the upper part
            of the main screen's, not on the same row of board units. */
         const int kept = dh_screen_slip_keep(slipped_from, screen_before, screen, seam_vertical,
-                                             seam_vertical ? pointer_before.x : pointer_before.y);
+                                             seam_vertical ? pointer_before.x : pointer_before.y,
+                                             state->config.seam_slip_mode);
         const uint16_t position = (uint16_t)(
             ((uint32_t)kept * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
             MAX_SCREEN_COORD);

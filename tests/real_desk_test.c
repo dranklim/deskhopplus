@@ -32,6 +32,7 @@
 
 #include "main.h"
 #include "dh_place.h"
+#include "dh_screen_geometry.h"
 
 /* mouse.h drags in the flash hardware headers, which the tests do not have. */
 void do_screen_switch(device_t *, int);
@@ -80,15 +81,23 @@ void output_mouse_report(mouse_report_t *report, device_t *state) {
 }
 void set_active_output(device_t *state, uint8_t output) { state->active_output = output; }
 
-static struct {
+/* Named, and filled field by field: MSVC takes neither typeof nor a compound
+   literal here, and this file has to build under it. */
+typedef struct {
     uint8_t output, screen, chain, border;
     uint16_t position;
-} places[8];
+} placement_t;
+static placement_t places[8];
 static int places_count;
 
 void channel_place_cursor(uint8_t o, uint8_t s, uint8_t c, uint8_t b, uint16_t p) {
-    if (places_count < 8)
-        places[places_count] = (typeof(places[0])){o, s, c, b, p};
+    if (places_count < 8) {
+        places[places_count].output = o;
+        places[places_count].screen = s;
+        places[places_count].chain = c;
+        places[places_count].border = b;
+        places[places_count].position = p;
+    }
     places_count++;
 }
 static bool queries_sent;
@@ -159,7 +168,7 @@ static bool serve_the_helper(device_t *state, uint8_t output) {
         }
     }
     while (served_places < places_count && served_places < 8) {
-        const typeof(places[0]) p = places[served_places++];
+        const placement_t p = places[served_places++];
         dh_place request = {p.screen, p.chain, p.border, p.position};
         dh_place_point point = {0};
         if (dh_place_target(&request, desk_rects, 2, desk_primary, &point)) {
@@ -175,11 +184,12 @@ static bool serve_the_helper(device_t *state, uint8_t output) {
 
 /* ---- the board's configuration on that desk ------------------------------ */
 
-static device_t desk(uint16_t seam_end, uint16_t a_seam_end) {
+static device_t desk(uint16_t seam_end, uint16_t a_seam_end, uint8_t mode) {
     device_t state = {0};
     state.active_output = 1;   /* B: the machine with the second monitor */
     state.relative_mouse = true; /* Windows, on a screen past the main one */
     state.config.jump_threshold = 300;
+    state.config.seam_slip_mode = mode;
 
     output_t *b = &state.config.output[1];
     b->number = 1;
@@ -222,9 +232,9 @@ struct landing {
 
 /* The user's own move: the cursor is on B's second screen, at `height` of that
    edge, and they slide left off it. */
-static struct landing slide_left_off_screen_two(uint16_t seam_end, uint16_t a_seam_end, int height,
-                                                bool print) {
-    device_t state = desk(seam_end, a_seam_end);
+static struct landing slide_left_off_screen_two(uint16_t seam_end, uint16_t a_seam_end, uint8_t mode,
+                                                int height, bool print) {
+    device_t state = desk(seam_end, a_seam_end, mode);
     state.pointer_x = 0;
     state.pointer_y = (int16_t)height;
 
@@ -274,18 +284,26 @@ static struct landing slide_left_off_screen_two(uint16_t seam_end, uint16_t a_se
 /* Sliding off the part of the edge the seam covers is leaving B through its
    seam: the crossing arrives on A's main screen at the height the hand was at.
    Both sides of the seam are the same segment here, so the height carries over
-   one for one — the arrival row is the hand's own row on a 1152-high screen. */
+   one for one — the arrival row is the hand's own row on a 1152-high screen.
+   It is the same in all three height settings: this is the seam's own map, not
+   the slip's. */
 static void the_upper_part_of_the_edge_crosses_to_a(void) {
-    for (int height = 0; height <= 15000; height += 2500) {
-        const struct landing landed =
-            slide_left_off_screen_two(DESK_SEAM_HALF, DESK_SEAM_HALF, height, false);
-        const int wanted = height * (DESK_MAIN_H - 1) / MAX_SCREEN_COORD;
-        if (landed.output != 0 || landed.screen != 1 || landed.px != DESK_MAIN_W - 1 ||
-            landed.py < wanted - 8 || landed.py > wanted + 8)
-            fprintf(stderr, "FAIL: height %d of the edge did not land on A's main screen at that "
-                            "height (wanted row %d; got output %c screen %d pixel %d,%d)\n",
-                    height, wanted, landed.output ? 'B' : 'A', landed.screen, landed.px, landed.py),
-                failures++;
+    const uint8_t modes[] = {DH_SLIP_MODE_MIRROR, DH_SLIP_MODE_LEVEL, DH_SLIP_MODE_SCALE};
+    for (int m = 0; m < 3; m++) {
+        for (int height = 0; height <= 15000; height += 2500) {
+            const struct landing landed = slide_left_off_screen_two(
+                DESK_SEAM_HALF, DESK_SEAM_HALF, modes[m], height, false);
+            const int wanted = height * (DESK_MAIN_H - 1) / MAX_SCREEN_COORD;
+            if (landed.output != 0 || landed.screen != 1 || landed.px != DESK_MAIN_W - 1 ||
+                landed.py < wanted - 8 || landed.py > wanted + 8)
+                fprintf(stderr,
+                        "FAIL: height %d of the edge did not land on A's main screen at that "
+                        "height in slip mode %d (wanted row %d; got output %c screen %d pixel "
+                        "%d,%d)\n",
+                        height, modes[m], wanted, landed.output ? 'B' : 'A', landed.screen,
+                        landed.px, landed.py),
+                    failures++;
+        }
     }
 }
 
@@ -303,8 +321,8 @@ static void the_lower_part_of_the_edge_stays_on_b(void) {
         {18000, 505, 560},             /* 45% of the way down: 531 rows down */
     };
     for (int i = 0; i < 3; i++) {
-        const struct landing landed =
-            slide_left_off_screen_two(DESK_SEAM_HALF, DESK_SEAM_HALF, cases[i].height, i == 2);
+        const struct landing landed = slide_left_off_screen_two(
+            DESK_SEAM_HALF, DESK_SEAM_HALF, DH_SLIP_MODE_MIRROR, cases[i].height, i == 2);
         if (landed.output != 1 || landed.screen != 1)
             fprintf(stderr, "FAIL: height %d of the edge did not stay on B's own main screen "
                             "(output %c screen %d)\n",
@@ -318,14 +336,70 @@ static void the_lower_part_of_the_edge_stays_on_b(void) {
     }
 }
 
+/* The other two height settings the page offers, on the same desk.
+ *
+ * LEVEL is the row the OS kept: the two screens share not one row, so every
+ * height of the edge lands on the top row — the collapse the mirror exists to
+ * fix. It is still offered because most desks hang level, and then it is the
+ * exact thing an OS-level row means.
+ *
+ * SCALE carries the whole edge of one screen onto the whole edge of the other
+ * the same way up, so the lower part of the edge lands low on the main screen
+ * instead of high: 18000 of 32767 is row 632 of 1151.
+ */
+static void the_other_two_height_settings(void) {
+    const int heights[] = {18000, 24000, MAX_SCREEN_COORD};
+    for (int i = 0; i < 3; i++) {
+        const struct landing level = slide_left_off_screen_two(
+            DESK_SEAM_HALF, DESK_SEAM_HALF, DH_SLIP_MODE_LEVEL, heights[i], false);
+        if (level.output != 1 || level.screen != 1 || level.py != 0)
+            fprintf(stderr, "FAIL: the row the OS kept did not collapse height %d onto row 0 "
+                            "(output %c screen %d pixel %d,%d)\n",
+                    heights[i], level.output ? 'B' : 'A', level.screen, level.px, level.py),
+                failures++;
+
+        const struct landing scaled = slide_left_off_screen_two(
+            DESK_SEAM_HALF, DESK_SEAM_HALF, DH_SLIP_MODE_SCALE, heights[i], i == 1);
+        const int wanted = heights[i] * (DESK_MAIN_H - 1) / MAX_SCREEN_COORD;
+        if (scaled.output != 1 || scaled.screen != 1 || scaled.py < wanted - 8 ||
+            scaled.py > wanted + 8)
+            fprintf(stderr, "FAIL: the scaled setting put height %d of the edge at row %d of the "
+                            "main screen, not row %d\n",
+                    heights[i], scaled.py, wanted),
+                failures++;
+    }
+}
+
+/* The edge of the segment itself. A seam is in field units (0..65535) and the
+   board's pointer is in 0..32767, so the two do not divide evenly: height 16383
+   reaches field 32766 (inside the segment, whose end is inclusive), and the very
+   next height, 16384, reaches 32769 — past it. So a segment of 0..32768 is the
+   top half of the edge to the unit, and sliding over that line is what tells a
+   user their segment is the right way round. */
+static void the_segment_edge_decides(void) {
+    struct {
+        int height;
+        int output; /* 0 = A, 1 = B */
+    } cases[] = {{16383, 0}, {16384, 1}, {16385, 1}, {16000, 0}, {17000, 1}};
+    for (int i = 0; i < 5; i++) {
+        const struct landing landed = slide_left_off_screen_two(
+            DESK_SEAM_HALF, DESK_SEAM_HALF, DH_SLIP_MODE_MIRROR, cases[i].height, i == 1);
+        if (landed.output != cases[i].output)
+            fprintf(stderr, "FAIL: height %d of the edge landed on output %c, not %c — the "
+                            "segment's end is 32768 of 65535\n",
+                    cases[i].height, landed.output ? 'B' : 'A', cases[i].output ? 'B' : 'A'),
+                failures++;
+    }
+}
+
 /* The user's own numbers, as they had them configured: B's segment 0..32000
    against A's 0..65535. The seam is a map from one side's segment onto the
    other's, so every height the seam carries is stretched — the sim says so out
    loud rather than quietly reporting a height the user never asked for. */
 static void the_two_sides_of_a_seam_must_be_the_same_segment(void) {
     const int height = 15000;
-    const struct landing stretched =
-        slide_left_off_screen_two(DESK_SEAM_END, 65535, height, true);
+    const struct landing stretched = slide_left_off_screen_two(
+        DESK_SEAM_END, 65535, DH_SLIP_MODE_MIRROR, height, true);
     const int wanted = height * (DESK_MAIN_H - 1) / MAX_SCREEN_COORD;
     if (stretched.output != 0 || stretched.screen != 1)
         fprintf(stderr, "FAIL: the stretch case did not cross to A's main screen\n"), failures++;
@@ -338,13 +412,14 @@ static void the_two_sides_of_a_seam_must_be_the_same_segment(void) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--table") == 0) {
-        /* Both sides of the seam, or the default pair. */
+        /* Both sides of the seam, or the default pair; and which height setting. */
         const uint16_t b_end = argc > 2 ? (uint16_t)atoi(argv[2]) : DESK_SEAM_HALF;
         const uint16_t a_end = argc > 3 ? (uint16_t)atoi(argv[3]) : b_end;
-        printf("B's screen 2 left edge, scene by scene (B's segment 0..%u, A's 0..%u):\n", b_end,
-               a_end);
+        const uint8_t mode = argc > 4 ? (uint8_t)atoi(argv[4]) : DH_SLIP_MODE_MIRROR;
+        printf("B's screen 2 left edge, scene by scene (B's segment 0..%u, A's 0..%u, slip mode "
+               "%u):\n", b_end, a_end, mode);
         for (int height = 0; height <= MAX_SCREEN_COORD; height += 2048) {
-            const struct landing landed = slide_left_off_screen_two(b_end, a_end, height, true);
+            const struct landing landed = slide_left_off_screen_two(b_end, a_end, mode, height, true);
             (void)landed;
         }
         return failures ? 1 : 0;
@@ -352,6 +427,8 @@ int main(int argc, char **argv) {
 
     the_upper_part_of_the_edge_crosses_to_a();
     the_lower_part_of_the_edge_stays_on_b();
+    the_other_two_height_settings();
+    the_segment_edge_decides();
     the_two_sides_of_a_seam_must_be_the_same_segment();
     if (failures) return 1;
     puts("real_desk_test: all checks passed");

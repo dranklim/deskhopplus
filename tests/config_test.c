@@ -99,18 +99,19 @@ static void test_every_payload_byte_is_covered(void) {
     }
 }
 
-/* The reserved bytes exist precisely to absorb padding that would otherwise
-   sit behind the checksum (#46/#74). They are the last thing the CRC covers,
-   so they are the first thing a short range drops. */
+/* The last bytes before the checksum were reserved ones, and they exist
+   precisely to absorb padding that would otherwise sit behind the checksum
+   (#46/#74); the slip mode took the last of them. They are the last thing the
+   CRC covers, so they are the first thing a short range drops. */
 static void test_the_reserved_tail_is_covered(void) {
     config_t cfg = a_populated_config();
-    cfg._reserved[sizeof cfg._reserved - 1] ^= 0xFFu;
+    cfg.seam_slip_mode ^= 0xFFu;
     CHECK(!config_is_valid(&cfg), "tail",
           "the last byte before the checksum is outside the checksum");
 
     config_t other = a_populated_config();
-    other._reserved[0] ^= 0x1u;
-    CHECK(!config_is_valid(&other), "tail", "a single bit in the reserved tail went unnoticed");
+    other.seam_pixel_aligned ^= 0x1u;
+    CHECK(!config_is_valid(&other), "tail", "a single bit in the tail went unnoticed");
 }
 
 static void test_the_checksum_itself_is_checked(void) {

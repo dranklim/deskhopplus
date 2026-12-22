@@ -55,7 +55,8 @@ typedef struct {
         CARRY(to, from, led_off_sec);                                                                        \
         CARRY(to, from, sleep_sync);                                                                         \
         CARRY(to, from, sleep_idle_min);                                                                     \
-        memcpy((to)->_reserved, (from)->_reserved, sizeof (to)->_reserved);                        \
+        /* Both versions this reads predate the slip mode, so the byte stays the \
+           zero the migration memset left: the mirror. */                                                  \
     } while (0)
 
 /* The per-output settings every version has held, in the same names. */

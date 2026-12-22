@@ -185,6 +185,11 @@ add_test(NAME webconfig_picture_test COMMAND ${NODE_EXECUTABLE}
 add_test(NAME webconfig_move_test COMMAND ${NODE_EXECUTABLE}
          ${CMAKE_CURRENT_SOURCE_DIR}/webconfig_move_test.js
          ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config-unpacked.htm)
+# The seam height controls: which part of a seam's edge crosses, written to both
+# sides at once, and the button that repairs a pair that disagrees.
+add_test(NAME webconfig_seam_span_test COMMAND ${NODE_EXECUTABLE}
+         ${CMAKE_CURRENT_SOURCE_DIR}/webconfig_seam_span_test.js
+         ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config-unpacked.htm)
 # The page the helper serves: the drive's page with the helper transport in
 # place of WebHID (CFG_* frames on the helper session).
 add_test(NAME webconfig_helper_transport_test COMMAND ${NODE_EXECUTABLE}
@@ -216,8 +221,11 @@ add_test(NAME webconfig_speed_test COMMAND ${NODE_EXECUTABLE}
 # data-i18n attributes on every translated element cost about 7 kB, which the
 # English-only page did not carry.
 add_test(NAME webconfig_size_test COMMAND ${NODE_EXECUTABLE} -e
-         "const s = require('fs').statSync(process.argv[1]).size; console.log('config.htm: ' + s + ' of 53248 bytes'); process.exit(s > 53248 ? 1 : 0)"
+         "const s = require('fs').statSync(process.argv[1]).size; console.log('config.htm: ' + s + ' of 57344 bytes'); process.exit(s > 57344 ? 1 : 0)"
          ${CMAKE_CURRENT_SOURCE_DIR}/../webconfig/config.htm)
+# 57344 is 28 clusters of 2048: the seam height controls and the slip mode label
+# took the page to 53320 bytes, past the 26 clusters it used to fit. The device's
+# own limit is the disk's 59392 (disk/capacity.py), which still gates the build.
 
 add_executable(frame_test frame_test.c ${CORE}/dh_frame.c)
 target_include_directories(frame_test PRIVATE ${CORE})

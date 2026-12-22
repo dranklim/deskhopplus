@@ -14,6 +14,9 @@ SEAM_FIELD_BASES = tuple(int(re.search(rf"DH_SEAM_CONFIG_FIELD_{name}_BASE\s+(\d
 # the screen across the seam in pixels.
 SEAM_PIXEL_ALIGN_FIELD = int(re.search(r"DH_SEAM_PIXEL_ALIGN_FIELD\s+(\d+)u",
                                        _SEAM_HEADER).group(1))
+# Which height a slip carries between this computer's own screens (mirror, the
+# row the OS kept, or the whole edge scaled).
+SLIP_MODE_FIELD = int(re.search(r"DH_SLIP_MODE_FIELD\s+(\d+)u", _SEAM_HEADER).group(1))
 # Each output's two seams (v1.4): which screen each seam is on, which screen of
 # the other computer it lands on, and the second seam's direction.
 SEAM_EDGE_FIELD_BASES = tuple(
@@ -120,6 +123,12 @@ CONFIG_ = [
     # computers, in pixels, from the per-screen sizes (#29). A select rather
     # than a checkbox: checkboxes send on change, and this waits for Save.
     FormField(SEAM_PIXEL_ALIGN_FIELD, "Seam pixel alignment", 0, {0: "Off", 1: "On"}, "uint8"),
+    # A cursor that slips off one screen of a computer onto another of its own
+    # screens: what height it lands at. A select for the same reason — it waits
+    # for Save.
+    FormField(SLIP_MODE_FIELD, "Height between own screens", 0,
+              {0: "Mirror from the facing edges", 1: "The row the OS kept", 2: "Whole edge scaled"},
+              "uint8"),
 
     FormField(1002, "Keyboard", elem="label"),
     FormField(72, "Force KBD Boot Protocol", None, {}, "uint8", "checkbox"),

@@ -163,28 +163,50 @@ int main(void) {
     desk.monitor_offset[1] = -1395;
     /* Its top row is the main screen's top row: the two edges that face each
        other are the second monitor's bottom and the main screen's top. */
-    check(dh_screen_slip_keep(&desk, 2, 1, false, MAX_SCREEN_COORD) == 0,
+    check(dh_screen_slip_keep(&desk, 2, 1, false, MAX_SCREEN_COORD, DH_SLIP_MODE_MIRROR) == 0,
           "the bottom of the screen above lands on the top of the screen below");
     /* The middle of the screen above is the middle of the one below. */
-    check(dh_screen_slip_keep(&desk, 2, 1, false, 16384) == 16356,
+    check(dh_screen_slip_keep(&desk, 2, 1, false, 16384, DH_SLIP_MODE_MIRROR) == 16356,
           "the middle of a 1198-high screen is 576 down a 1152-high one");
-    check(dh_screen_slip_keep(&desk, 2, 1, false, 0) == 32740,
+    check(dh_screen_slip_keep(&desk, 2, 1, false, 0, DH_SLIP_MODE_MIRROR) == 32740,
           "the top of the screen above lands on the bottom of the one below");
     /* And the other way round: the main screen's top is the second monitor's
        bottom, its bottom the second monitor's top. */
-    check(dh_screen_slip_keep(&desk, 1, 2, false, 0) == 32741,
+    check(dh_screen_slip_keep(&desk, 1, 2, false, 0, DH_SLIP_MODE_MIRROR) == 32741,
           "the top of the screen below lands on the bottom of the one above");
-    check(dh_screen_slip_keep(&desk, 1, 2, false, 16384) == 16357,
+    check(dh_screen_slip_keep(&desk, 1, 2, false, 16384, DH_SLIP_MODE_MIRROR) == 16357,
           "the middle of the main screen is the middle of the screen above");
-    check(dh_screen_slip_keep(&desk, 1, 2, false, MAX_SCREEN_COORD) == 0,
+    check(dh_screen_slip_keep(&desk, 1, 2, false, MAX_SCREEN_COORD, DH_SLIP_MODE_MIRROR) == 0,
           "the bottom of the screen below lands on the top of the one above");
 
     /* Rows in common: the OS's own row is kept, as the chain already does. */
     desk.monitor_offset[1] = -200;
     for (int units = 0; units <= MAX_SCREEN_COORD; units += 4093)
-        check(dh_screen_slip_keep(&desk, 2, 1, false, units) ==
+        check(dh_screen_slip_keep(&desk, 2, 1, false, units, DH_SLIP_MODE_MIRROR) ==
                   dh_screen_chain_keep(&desk, 2, 1, false, units),
               "screens that share rows keep the OS's row");
+
+    /* The two other settings the page offers. Back to the desk that shares no
+       row: the row the OS kept clamps every point to one line of the screen
+       below, and the whole edge scaled keeps the top of the screen above on the
+       top of the one below (the mirror puts it on the bottom). */
+    desk.monitor_offset[1] = -1395;
+    for (int units = 0; units <= MAX_SCREEN_COORD; units += 4093)
+        check(dh_screen_slip_keep(&desk, 2, 1, false, units, DH_SLIP_MODE_LEVEL) ==
+                  dh_screen_chain_keep(&desk, 2, 1, false, units),
+              "the level setting is the row the OS kept");
+    check(dh_screen_slip_keep(&desk, 2, 1, false, 0, DH_SLIP_MODE_LEVEL) == 0 &&
+              dh_screen_slip_keep(&desk, 2, 1, false, 16384, DH_SLIP_MODE_LEVEL) == 0,
+          "with no row in common the level setting puts every height on one line");
+    check(dh_screen_slip_keep(&desk, 2, 1, false, 0, DH_SLIP_MODE_SCALE) == 0 &&
+              dh_screen_slip_keep(&desk, 2, 1, false, 16384, DH_SLIP_MODE_SCALE) == 16356 &&
+              dh_screen_slip_keep(&desk, 2, 1, false, MAX_SCREEN_COORD, DH_SLIP_MODE_SCALE) ==
+                  32740,
+          "the scaled setting carries the whole edge onto the whole edge the same way up");
+    check(dh_screen_slip_keep(&desk, 1, 2, false, 0, DH_SLIP_MODE_SCALE) == 0 &&
+              dh_screen_slip_keep(&desk, 1, 2, false, MAX_SCREEN_COORD, DH_SLIP_MODE_SCALE) ==
+                  32741,
+          "and the same the other way round");
 
     /* No sizes at all: no geometry to work with, so nothing moves. */
     output_t bare = {0};

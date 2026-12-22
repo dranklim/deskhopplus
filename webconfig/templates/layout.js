@@ -42,6 +42,23 @@ function span(monitors, axis) {
   return [Math.min(...monitors.map(m => at(m, axis))), Math.max(...monitors.map(m => at(m, axis)))+1];
 }
 
+// Every pair of screens that shares a piece of an edge is one seam segment, in
+// the direction the cursor crosses to get from A to B, in the order the field
+// slots run. The board runs two directions an output; a third has nowhere to go.
+function seamPairs(a, b) {
+  const pairs = [];
+  for (const p of a) for (const q of b) {
+    const direction = p.x+1 === q.x ? 2 : q.x+1 === p.x ? 1 : p.y+1 === q.y ? 5 : q.y+1 === p.y ? 4 : 0;
+    if (!direction) continue;
+    const band = 1-normalAxis(direction);
+    const lo = Math.max(at(p, band), at(q, band)), hi = Math.min(at(p, band)+1, at(q, band)+1);
+    if (hi <= lo) continue;
+    pairs.push({direction, p, q, band, lo, hi});
+  }
+  pairs.sort((u, v) => u.direction-v.direction || u.lo-v.lo || u.p.number-v.p.number || u.q.number-v.q.number);
+  return pairs;
+}
+
 // Output A's screens are the reference and its chain places them. Output B's
 // sit where its seams put them, which is what lets them stand at a corner of A
 // instead of in a line beside it; its chain places any screen no seam names.
@@ -101,6 +118,7 @@ function layoutFromFields(fields) {
     custom = true;
 
   const bands = [];
+  const spans = [];
   segments.forEach((s, n) => {
     const owner = a[s.a.screen-1], other = b[s.b.screen-1];
     if (!owner || !other || !s.a.screen || !s.b.screen) return;
@@ -110,6 +128,18 @@ function layoutFromFields(fields) {
     const lo = at(owner, band)+s.a.start/65535, hi = at(owner, band)+s.a.end/65535;
     bands.push({number:n+1, direction:s.a.direction,
       start:band ? [edge, lo] : [lo, edge], end:band ? [edge, hi] : [hi, edge]});
+  });
+  // How much of the edge its two screens share each seam crosses, as a fraction
+  // of that band — what the height controls in the panel move. Read off the A
+  // side, which is the one a slide leaves from.
+  seamPairs(a, b).forEach((pair, n) => {
+    const s = segments[n], band = pair.hi-pair.lo;
+    if (!s || !s.a.screen || !s.b.screen) return;
+    const from = (at(pair.p, pair.band)+s.a.start/65535-pair.lo)/band;
+    const to = (at(pair.p, pair.band)+s.a.end/65535-pair.lo)/band;
+    const clamp = v => Math.min(1, Math.max(0, v));
+    spans.push({number:n+1, from:clamp(from), to:clamp(to),
+      start:s.a.start, end:s.a.end});
   });
 
   const os = fields[16] === undefined ? 0 : Number(fields[16]);
@@ -146,7 +176,7 @@ function layoutFromFields(fields) {
   return {outputs:[
     {letter:'A', os:names[os] || 'Other', chain:chainA, border:borderA, monitors:a},
     {letter:'B', os:names[Number(fields[46])] || 'Other', chain:chainB, border:borderB, monitors:b}],
-  bands, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
+  bands, spans, stretched, note:empty ? I18N.t('layout:segmentsNotSet', 'Segments are not set. Move a monitor to set them.') :
     custom ? (stretched
       ? I18N.t('layout:segmentsDiffer', 'The two sides of a seam have different segments: a crossing maps one onto the other, so the heights stretch. Set both sides to the same start and end to keep them level.')
       : I18N.t('layout:customInAdvanced', 'Custom values are set in Advanced. Moving a monitor here replaces them.'))
@@ -166,15 +196,7 @@ function fieldsFromLayout(layout) {
   // Every pair of screens that share a piece of an edge is one seam segment,
   // in the direction the cursor crosses to get from A to B. The board runs two
   // directions an output; a third has nowhere to go.
-  const pairs = [];
-  for (const p of a) for (const q of b) {
-    const direction = p.x+1 === q.x ? 2 : q.x+1 === p.x ? 1 : p.y+1 === q.y ? 5 : q.y+1 === p.y ? 4 : 0;
-    if (!direction) continue;
-    const band = 1-normalAxis(direction);
-    const lo = Math.max(at(p, band), at(q, band)), hi = Math.min(at(p, band)+1, at(q, band)+1);
-    if (hi <= lo) continue;
-    pairs.push({direction, p, q, band, lo, hi});
-  }
+  const pairs = seamPairs(a, b);
   if (!pairs.length) {
     const box = ms => [0, 1].map(axis => span(ms, axis));
     const [boxA, boxB] = [box(a), box(b)];
@@ -330,11 +352,61 @@ function renderLayout(layout) {
   }).join('');
   const bands = layout.bands.map(s => `<g data-segment="${s.number}"><line class="layout-band" x1="${s.start[0]*100}" y1="${s.start[1]*100}" x2="${s.end[0]*100}" y2="${s.end[1]*100}"/><text class="layout-band-number" x="${(s.start[0]+s.end[0])*50}" y="${(s.start[1]+s.end[1])*50+5}">${s.number}</text></g>`).join('');
   const counts = layout.outputs.map(o => `<span>Output ${o.letter}: <button type="button" aria-label="Remove a monitor from Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:-1})">−</button> ${o.monitors.length} <button type="button" aria-label="Add a monitor to Output ${o.letter}" onclick="applyGesture({output:'${o.letter}',add:1})">+</button></span>`).join('');
+  // How much of each seam's height crosses, one row a seam: whole edge, upper
+  // half, lower half, or the two ends of the band dragged. Every control writes
+  // both sides of the seam together, so the two segments can never end up
+  // describing different heights.
+  const spanRows = (layout.spans || []).map(s => `<p class="layout-span" data-segment="${s.number}"><span>${I18N.t('layout:seamHeight', 'Seam height')} ${s.number}</span> <button type="button" onclick="setSeamSpan(${s.number},0,1)">${I18N.t('layout:seamAll', 'Whole edge')}</button> <button type="button" onclick="setSeamSpan(${s.number},0,0.5)">${I18N.t('layout:seamUpper', 'Upper half')}</button> <button type="button" onclick="setSeamSpan(${s.number},0.5,1)">${I18N.t('layout:seamLower', 'Lower half')}</button> <input type="range" min="0" max="100" step="1" value="${Math.round(s.from*100)}" aria-label="${I18N.t('layout:seamFrom', 'From')}" onchange="setSeamSpan(${s.number},this.value/100,${(s.to).toFixed(3)})"> <input type="range" min="0" max="100" step="1" value="${Math.round(s.to*100)}" aria-label="${I18N.t('layout:seamTo', 'To')}" onchange="setSeamSpan(${s.number},${(s.from).toFixed(3)},this.value/100)"> <b>${s.start}–${s.end}</b></p>`).join('');
   // Which colour is which computer, on the left where the picture cannot
   // overlap it: the boxes of an output are painted in its colour.
   const legend = `<ul class="layout-legend">${layout.outputs.map(o =>
     `<li><i class="layout-swatch layout-swatch-${o.letter.toLowerCase()}"></i>${I18N.t('desk:output' + o.letter, 'Output ' + o.letter)} · ${I18N.t('o:' + o.os, o.os)}</li>`).join('')}</ul>`;
-  return `<div class="layout-view">${legend}<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-head-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg></div><p class="layout-counts">${counts}</p>${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a></p>` : ''}`;
+  return `<div class="layout-view">${legend}<svg role="group" aria-label="${I18N.t('layout:monitorLayout', 'Monitor layout')}" viewBox="-10 ${-head-10-spareRow*100} ${width*100+20} ${canvasHeight}" style="max-height:${canvasHeight}px">${groups}${bands}</svg></div><p class="layout-counts">${counts}</p>${spanRows}${layout.note ? `<p>${layout.note} <a href="#advanced" onclick="document.getElementById('advanced').open = true">${I18N.t('layout:openAdvanced', 'Open Advanced')}</a>${layout.stretched ? ` <button type="button" onclick="alignSeamSides()">${I18N.t('layout:alignSides', 'Make both sides match')}</button>` : ''}</p>` : ''}`;
+}
+
+// Writes one field the way a gesture does: into the Advanced input the page
+// saves from.
+function writeField(key, value) {
+  const input = document.querySelector(`.api[data-key="${key}"]`);
+  if (input) input.value = value;
+}
+
+// Sets the part of seam `n` that crosses, `from`..`to` of the band its two
+// screens share (0..1). Both sides of the seam are written together: the two
+// segments then describe the same heights, so a crossing carries the height
+// over one for one instead of stretching it.
+function setSeamSpan(n, from, to) {
+  const fields = readFields();
+  const layout = layoutFromFields(fields);
+  const pair = seamPairs(layout.outputs[0].monitors, layout.outputs[1].monitors)[n-1];
+  if (!pair) return;
+  const [lo, hi] = [Math.min(from, to), Math.max(from, to)];
+  const band = pair.hi-pair.lo;
+  for (const [side, base] of [[pair.p, seamA], [pair.q, seamB]]) {
+    writeField(base+3*(n-1)+1, Math.round((pair.lo+band*lo-at(side, pair.band))*65535));
+    writeField(base+3*(n-1)+2, Math.round((pair.lo+band*hi-at(side, pair.band))*65535));
+  }
+  redrawLayout();
+}
+
+// Both sides of a seam saying different things stretches every height it
+// carries: this takes the heights the A side already crosses and writes them to
+// the B side too.
+function alignSeamSides() {
+  const fields = readFields();
+  const layout = layoutFromFields(fields);
+  const pairs = seamPairs(layout.outputs[0].monitors, layout.outputs[1].monitors);
+  pairs.forEach((pair, n) => {
+    const band = pair.hi-pair.lo;
+    const from = (at(pair.p, pair.band)+(Number(fields[seamA+3*n+1]) || 0)/65535-pair.lo)/band;
+    const to = (at(pair.p, pair.band)+(Number(fields[seamA+3*n+2]) || 0)/65535-pair.lo)/band;
+    const [lo, hi] = [Math.min(from, to), Math.max(from, to)];
+    for (const [side, base] of [[pair.p, seamA], [pair.q, seamB]]) {
+      writeField(base+3*n+1, Math.round((pair.lo+band*lo-at(side, pair.band))*65535));
+      writeField(base+3*n+2, Math.round((pair.lo+band*hi-at(side, pair.band))*65535));
+    }
+  });
+  redrawLayout();
 }
 
 // Which monitor is selected. The one title bar names it — "Output B · Window 2"
