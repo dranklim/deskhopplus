@@ -271,6 +271,7 @@ static void test_a_slip_below_the_seam_follows_the_cursor_to_this_computer(void)
     do_screen_switch(&state, LEFT);
     CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
           "left off the part of the edge below the seam did not ask the helper");
+    places_count = 0;
     CHECK(apply_helper_cursor_position(&state, 1, 1, 29310, 743, last_query_id),
           "the helper's answer below the seam was refused");
     mouse_crossing_task(&state, 0);
@@ -279,6 +280,16 @@ static void test_a_slip_below_the_seam_follows_the_cursor_to_this_computer(void)
     CHECK(state.active_output == 1, "a slip below the seam still crossed to the other computer");
     CHECK(state.config.output[1].screen_index == 1,
           "the board did not follow the cursor onto B's own main screen");
+    /* And not in the corner Windows dropped it in: the edge of B's main screen
+       that faces the one it slipped off, at the height the pointer was at. */
+    CHECK(state.pointer_y > 14000,
+          "the slip left the pointer at the corner the OS dropped the cursor in");
+    bool on_the_facing_edge = false;
+    for (int i = 0; i < places_count && i < 8; i++)
+        if (places[i].output == 1 && places[i].screen == 1 &&
+            places[i].border == DH_DIRECTION_RIGHT && places[i].position > 24000)
+            on_the_facing_edge = true;
+    CHECK(on_the_facing_edge, "the slip did not put the cursor at the user's height on B's main screen");
 }
 
 /* Leaving a Windows second monitor must not send an absolute report. A helper

@@ -150,6 +150,10 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
        instead of the top of the target screen.
        An absolute screen keeps the far-edge rule: there the OS cursor is
        placed, not nudged, so a mismatch is more likely a real screen change. */
+    const uint8_t screen_before = state->config.output[output].screen_index;
+    const bool was_relative = state->relative_mouse;
+    const dh_mouse_coordinates_t pointer_before = {.x = state->pointer_x,
+                                                   .y = state->pointer_y};
     if (crossing->phase == CURSOR_CROSSING_WAITING && crossing->output == output &&
         crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
         screen != state->config.output[output].screen_index) {
@@ -191,6 +195,38 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
     state->pointer_x = x;
     state->pointer_y = y;
     const uint8_t direction = crossing->direction;
+    /* A slip onto another screen of this computer where no seam segment covers
+       the height the user is at: the user is not leaving through a seam, they
+       are sliding off onto this computer's own screen and want it there. The
+       answer says which screen that is, and that screen is the truth — but the
+       place Windows dropped the cursor in is the corner closest to the edge the
+       user slid off, and the user is left staring at a cursor in that corner.
+       Put the OS cursor on the edge of the screen that took it which faces the
+       screen it slipped off, at the height the user's pointer is at. */
+    if (was_relative && screen != screen_before && channel_output_helper_present(output)) {
+        const bool seam_vertical = dh_direction_is_vertical((dh_direction_t)direction);
+        const int kept = seam_vertical ? pointer_before.x : pointer_before.y;
+        const uint16_t position = (uint16_t)(
+            ((uint32_t)kept * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
+            MAX_SCREEN_COORD);
+        const output_t *slipped_from = &state->config.output[output];
+        (void)channel_place_cursor(output, screen, slipped_from->chain_direction,
+                                   (uint8_t)dh_opposite_direction((dh_direction_t)direction),
+                                   position);
+        (void)slipped_from;
+        /* The estimate follows the placement exactly: the pixel the helper put
+           the cursor on, and the edge it is on. */
+        const int16_t placed = (int16_t)(
+            ((uint32_t)position * MAX_SCREEN_COORD + 32767u) / DH_SEAM_POSITION_MAX);
+        const uint8_t border = (uint8_t)dh_opposite_direction((dh_direction_t)direction);
+        if (seam_vertical) { /* the cursor travels up or down: the edge is on y */
+            state->pointer_y = border == TOP ? MIN_SCREEN_COORD : MAX_SCREEN_COORD;
+            state->pointer_x = placed;
+        } else { /* left or right: the edge is on x, the height on y */
+            state->pointer_x = border == LEFT ? MIN_SCREEN_COORD : MAX_SCREEN_COORD;
+            state->pointer_y = placed;
+        }
+    }
     if (crossing->phase == CURSOR_CROSSING_WAITING && crossing->output == output) {
         if (crossing->kind == CURSOR_CROSSING_MACOS_PLACEMENT ||
             ((crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR ||
