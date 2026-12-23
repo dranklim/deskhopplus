@@ -46,7 +46,7 @@
    fix can bump the OTA version without forcing a helper rebuild/release, and
    a helper-only fix can ship without touching the firmware. */
 #define DH_FW_VERSION_MAJOR 1
-#define DH_FW_VERSION_MINOR 21
+#define DH_FW_VERSION_MINOR 22
 
 #define DH_HELPER_VERSION_MAJOR 1
 #define DH_HELPER_VERSION_MINOR 21

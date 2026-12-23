@@ -45,6 +45,11 @@ set(PICO_COPY_TO_RAM 1)
 
 ## Compiler Flags
 set(CMAKE_C_FLAGS "-Wall -mcpu=cortex-m0plus -mtune=cortex-m0plus -fstack-usage")
+# Global -O3 overflows 256 KB SRAM under PICO_COPY_TO_RAM=1 now that the four
+# queues live in .bss; map Release to -Os as well so an explicit
+# -DCMAKE_BUILD_TYPE=Release still builds cleanly (Pico-PIO-USB keeps -O3).
+set(CMAKE_C_FLAGS_RELEASE "-Os -DNDEBUG")
+set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG")
 
 ## Initialize Pico SDK
 pico_sdk_init()
