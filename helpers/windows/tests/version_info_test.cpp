@@ -66,8 +66,8 @@ int main(int argc, char **argv) {
     VS_FIXEDFILEINFO *fixed = nullptr;
     UINT length = 0;
     if (!VerQueryValueA(block.data(), "\\", reinterpret_cast<void **>(&fixed), &length) ||
-        fixed->dwFileVersionMS != MAKELONG(18, 1) || fixed->dwFileVersionLS != 0 ||
-        fixed->dwProductVersionMS != MAKELONG(18, 1) || fixed->dwProductVersionLS != 0) {
+        fixed->dwFileVersionMS != MAKELONG(21, 1) || fixed->dwFileVersionLS != 0 ||
+        fixed->dwProductVersionMS != MAKELONG(21, 1) || fixed->dwProductVersionLS != 0) {
         std::fprintf(stderr, "FAIL: the fixed versions are not 1.21.0.0\n");
         ++failures;
     }
