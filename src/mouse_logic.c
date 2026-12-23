@@ -117,26 +117,6 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
         cursor_crossing_exit();
         return false;
     }
-    /* The screen sync: a push at an edge that answers nothing asked which
-       screen the cursor is really on. Believe the answer — screen and position,
-       nothing placed — and leave the crossing to be made from where the cursor
-       actually is: `mouse_crossing_task` finishes this one through
-       `cross_screen`, which re-reads the transition with the screen corrected.
-       A push that still answers nothing after the correction changes nothing at
-       all, so the same report does not ask twice. */
-    if (crossing->kind == CURSOR_CROSSING_SCREEN_SYNC) {
-        const uint8_t before = state->config.output[output].screen_index;
-        const bool moved = screen != before;
-        if (select_cursor_screen(state, output, screen)) {
-            state->pointer_x = x;
-            state->pointer_y = y;
-        }
-        crossing->phase = moved ? CURSOR_CROSSING_REANCHORED : CURSOR_CROSSING_CANCELLED;
-        cursor_crossing_exit();
-        cursor_trace_event(state, DH_CURSOR_TRACE_RESPONSE, query_id, x, y, crossing->direction,
-                           DH_MOUSE_TRANSITION_NONE);
-        return true;
-    }
     /* q=0 is the immediate readback of a placement whose target screen was
        already selected by firmware. At an internal seam, continued fast
        motion (or an asynchronous OS observation) can report the neighbouring
@@ -694,25 +674,6 @@ mouse_report_t create_mouse_report(device_t *state, mouse_values_t *values) {
     return report;
 }
 
-/* A Windows screen past the main one is driven by relative counts, so the
-   board's pointer there is only an estimate: the OS can hand the cursor back to
-   the main screen without the board seeing it. Then every seam that lives on
-   screen 1 answers nothing — the user pushes at the bottom edge of what they see
-   and nothing happens — and nothing in that path ever asks, so the board stays
-   on the wrong screen until a push that *does* cross (the chain, in the reverse
-   direction) repairs it. Pushing at an edge that answers nothing is the one
-   moment that says so, so ask the helper where the cursor really is; the answer
-   corrects the screen and the push is made again from there. */
-static void sync_source_screen(device_t *state, enum screen_pos_e direction) {
-    if (direction == NONE || !state->relative_mouse || state->switch_lock ||
-        state->gaming_mode || state->boot_mouse_mode[state->active_output] ||
-        state->cursor_crossing.phase != CURSOR_CROSSING_IDLE ||
-        !channel_output_helper_present(state->active_output))
-        return;
-    (void)query_source_cursor(state, direction, DH_MOUSE_TRANSITION_NONE,
-                              CURSOR_CROSSING_SCREEN_SYNC);
-}
-
 enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values) {
     /* A relative-source output crossing is a short transaction: its helper
        must report the OS cursor before seam mapping can finish. Fast diagonal
@@ -860,15 +821,6 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
             state->pointer_x = (int16_t)(state->pointer_x + offset_x);
     }
     state->mouse_buttons = values->buttons;
-    /* Nothing crosses here — but the push was at an edge, and in relative mode
-       that is the one symptom of the estimate being on a screen the cursor has
-       left. Ask. */
-    if (direction == NONE && (vertical.direction != NONE || horizontal.direction != NONE))
-        sync_source_screen(state,
-                           vertical.direction != NONE &&
-                                   (horizontal.direction == NONE ||
-                                    vertical.overshoot > horizontal.overshoot)
-                               ? vertical.direction : horizontal.direction);
     return direction;
 }
 
@@ -1151,10 +1103,7 @@ void cursor_output_switched(device_t *state) {
 
 void do_screen_switch(device_t *state, int direction) {
     cursor_crossing_enter();
-    /* A screen sync is a question, not a crossing in flight: a push that does
-       cross while its answer is out must not be swallowed. */
-    const bool pending = state->cursor_crossing.phase != CURSOR_CROSSING_IDLE &&
-                         state->cursor_crossing.kind != CURSOR_CROSSING_SCREEN_SYNC;
+    const bool pending = state->cursor_crossing.phase != CURSOR_CROSSING_IDLE;
     cursor_crossing_exit();
     if (!pending)
         cross_screen(state, direction, false);
@@ -1228,13 +1177,6 @@ void mouse_crossing_task(device_t *state, uint32_t now_us) {
     const bool unconfirmed_chain = kind == CURSOR_CROSSING_CHAIN_REANCHOR && timed_out;
     if (kind == CURSOR_CROSSING_MACOS_PLACEMENT &&
         crossing->phase == CURSOR_CROSSING_REANCHORED) {
-        cursor_crossing_clear(state);
-        cursor_crossing_exit();
-        return;
-    }
-    /* A sync whose answer never came changes nothing: the push it was asked
-       about crossed nothing and the screen it was meant to check is unproven. */
-    if (kind == CURSOR_CROSSING_SCREEN_SYNC && crossing->phase == CURSOR_CROSSING_FALLBACK) {
         cursor_crossing_clear(state);
         cursor_crossing_exit();
         return;
