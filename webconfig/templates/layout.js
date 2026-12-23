@@ -380,13 +380,27 @@ function setSeamSpan(n, from, to) {
   const layout = layoutFromFields(fields);
   const pair = seamPairs(layout.outputs[0].monitors, layout.outputs[1].monitors)[n-1];
   if (!pair) return;
+  writeSegment(n-1, pair, from, to);
+  redrawLayout();
+}
+
+// A segment is four fields: the screen of this computer it sits on, the two
+// ends of the band, and the direction it answers to (A to B, and the opposite
+// way on B). Writing the ends alone leaves a slot the board cannot use — its
+// screen or its direction is still zero — and the crossing then falls back to
+// the old whole-edge mapping. So the band controls write all four, exactly as
+// dragging a monitor does.
+function writeSegment(n, pair, from, to) {
   const [lo, hi] = [Math.min(from, to), Math.max(from, to)];
   const band = pair.hi-pair.lo;
-  for (const [side, base] of [[pair.p, seamA], [pair.q, seamB]]) {
-    writeField(base+3*(n-1)+1, Math.round((pair.lo+band*lo-at(side, pair.band))*65535));
-    writeField(base+3*(n-1)+2, Math.round((pair.lo+band*hi-at(side, pair.band))*65535));
+  for (const [side, base, directions] of [[pair.p, seamA, seamDirA],
+    [pair.q, seamB, seamDirB]]) {
+    const mine = base === seamA ? pair.direction : opposite[pair.direction];
+    writeField(base+3*n, side.number);
+    writeField(base+3*n+1, Math.round((pair.lo+band*lo-at(side, pair.band))*65535));
+    writeField(base+3*n+2, Math.round((pair.lo+band*hi-at(side, pair.band))*65535));
+    writeField(directions+n, mine);
   }
-  redrawLayout();
 }
 
 // Both sides of a seam saying different things stretches every height it
@@ -400,11 +414,7 @@ function alignSeamSides() {
     const band = pair.hi-pair.lo;
     const from = (at(pair.p, pair.band)+(Number(fields[seamA+3*n+1]) || 0)/65535-pair.lo)/band;
     const to = (at(pair.p, pair.band)+(Number(fields[seamA+3*n+2]) || 0)/65535-pair.lo)/band;
-    const [lo, hi] = [Math.min(from, to), Math.max(from, to)];
-    for (const [side, base] of [[pair.p, seamA], [pair.q, seamB]]) {
-      writeField(base+3*n+1, Math.round((pair.lo+band*lo-at(side, pair.band))*65535));
-      writeField(base+3*n+2, Math.round((pair.lo+band*hi-at(side, pair.band))*65535));
-    }
+    writeSegment(n, pair, from, to);
   });
   redrawLayout();
 }

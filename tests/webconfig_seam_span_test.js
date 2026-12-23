@@ -101,6 +101,19 @@ context.alignSeamSides();
 assert.equal(pattern(fields()), '0-32768 | 0-32768', 'both sides end up on the A side heights');
 assert.equal(context.layoutFromFields(fields()).stretched, false, 'and no longer stretch');
 
+// A cleared slot — no screen, no direction — is filled in by the controls too:
+// a segment with its ends but neither of those is a slot the board skips, and
+// the crossing then falls back to the old whole-edge mapping instead of the
+// band the panel is showing.
+setFields({...desk, 140: 0, 141: 0, 142: 0, 152: 0, 153: 0, 154: 0, 217: 0, 221: 0});
+context.setSeamSpan(1, 0, 0.5);
+const filled = fields();
+assert.equal(filled[140], 1, 'the A side names its screen again');
+assert.equal(filled[152], 1, 'and so does the B side');
+assert.equal(filled[217], 2, 'the A side answers to the way the cursor goes (Right)');
+assert.equal(filled[221], 1, 'the B side answers the other way round (Left)');
+assert.equal(pattern(filled), '0-32768 | 0-32768', 'and the band lands where the control says');
+
 // The margin of a seam either side of the band is written as the band's ends:
 // a seam whose segments already say nothing (all zero) still lands on 0..0
 // rather than nonsense.
