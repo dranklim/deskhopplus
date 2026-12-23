@@ -29,6 +29,12 @@ set(PICO_BOARD "pico")
 set(PICO_SDK_FETCH_FROM_GIT off)
 set(PICO_SDK_PATH ${CMAKE_CURRENT_LIST_DIR}/pico-sdk)
 set(SRC_DIR ${CMAKE_CURRENT_LIST_DIR}/src)
+# With PICO_COPY_TO_RAM=1, every byte of .text lives in RP2040's 256 KB SRAM.
+# Default to MinSizeRel (-Os) instead of Pico SDK's Release (-O3) so .text does
+# not crowd out .bss and boot-time heap; timing-critical Pico-PIO-USB keeps -O3.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE "MinSizeRel" CACHE STRING "Choose the type of build." FORCE)
+endif()
 include(${PICO_SDK_PATH}/pico_sdk_import.cmake)
 
 ## Project Setup
@@ -38,7 +44,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(PICO_COPY_TO_RAM 1)
 
 ## Compiler Flags
-set(CMAKE_C_FLAGS "-Ofast -Wall -mcpu=cortex-m0plus -mtune=cortex-m0plus -fstack-usage")
+set(CMAKE_C_FLAGS "-Wall -mcpu=cortex-m0plus -mtune=cortex-m0plus -fstack-usage")
 
 ## Initialize Pico SDK
 pico_sdk_init()
@@ -54,6 +60,7 @@ add_library(Pico-PIO-USB STATIC
 pico_generate_pio_header(Pico-PIO-USB ${PICO_PIO_USB_DIR}/src/usb_tx.pio)
 pico_generate_pio_header(Pico-PIO-USB ${PICO_PIO_USB_DIR}/src/usb_rx.pio)
 
+target_compile_options(Pico-PIO-USB PRIVATE -O3)
 target_link_libraries(Pico-PIO-USB PRIVATE
   pico_stdlib
   pico_multicore
@@ -258,6 +265,11 @@ target_compile_definitions(${binary}
     PIO_USB_USE_TINYUSB=${PIO_USE_TINYUSB}
     PIO_USB_DP_PIN_DEFAULT=${DP_PIN_DEFAULT}
     __disk_file_path__="${DISK_BIN}"
+    # Link-time RAM guardrail: reserve 4 KB in .heap so misc/memory_map.ld's
+    # ASSERT(__StackLimit >= __HeapLimit) fails the link if RAM headroom ever
+    # shrinks below what boot-time allocations (e.g. Pico-PIO-USB's alarm pool)
+    # and future growth need, instead of silently panicking on the board.
+    PICO_HEAP_SIZE=0x1000
 )
 
 ## Support building a debug version

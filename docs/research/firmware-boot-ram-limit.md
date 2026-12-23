@@ -177,3 +177,41 @@ flash 侧的量（`__flash_binary_end`、`.pad`、镜像总长）被 A 探针直
 | `884713c` | v1.19：关掉同版本互拉（仍不开机） |
 | `f40172f` | v1.20：revert 屏幕同步改动，留两处无关修复（**能开机**，基线） |
 | `4fdfd9e` | v1.21：带上两处修复的屏幕同步改动（`-O3` 不开机；`-Os` 能开机） |
+
+## 11. 根因查明与修复
+
+第 6 节把「堆（malloc）用尽」误排除了，实际根因正是**启动阶段的堆内存耗尽（`calloc` OOM → `panic("Out of memory")`）**：
+
+1. **为什么第 6 节漏检了 `malloc/calloc`**：
+   `pico-sdk/src/rp2_common/pico_malloc/CMakeLists.txt` 通过 `-Wl,--wrap=calloc` / `--wrap=malloc` 包装了分配函数，
+   反汇编中的调用目标是 `__wrap_calloc` / `__wrap_malloc` 而非裸 `calloc`。`_sbrk` 及其静态变量 `heap_end`
+   能被链接进 ELF 本身就说明存在活跃的堆分配调用点。
+2. **启动阶段实际的堆消耗（精确匹配 11,136–12,160 B 阈值）**：
+   - `src/setup.c` 中 `initial_setup()` 调用了 4 次 `queue_init()`（底层 `pico-sdk/src/common/pico_util/queue.c`
+     调用 `calloc(element_count + 1, element_size)`）：
+     - `kbd_queue`：`129 × 8` = **1,032 B**
+     - `mouse_queue`：`513 × 8` = **4,104 B**
+     - `hid_queue_out`：`257 × 16` = **4,112 B**
+     - `uart_tx_queue`：`257 × 10` = **2,570 B**
+     - 4 个队列净载荷合计 **11,818 B**（含 newlib chunk header 约 **11,856–11,880 B**）。
+   - 随后 `pio_usb_host_config()` → `Pico-PIO-USB/src/pio_usb_host.c` 调用 `alarm_pool_create(2, 1)`，
+     再分配约 **130–160 B**。
+   - 启动期总堆需求约 **11,990–12,040 B**。
+   - v1.20 可用堆 12,160 B，仅剩 ~140 B 余量；一旦 `.text` 增加 80 B 把 `__data_end__` 顶过 `0x20020c00`，
+     因 `uart_rxbuf` 带 1024 字节对齐导致 `__bss_start__` 跳升 1,024 B，可用堆跌至 11,136 B，
+     第 4 个队列 `uart_tx_queue` 触发 `_sbrk()` 返回 `-1`，`pico_malloc.c`（`PICO_MALLOC_PANIC = 1`）
+     立刻进入 `panic("Out of memory")` → `while (1) { __breakpoint(); }`。
+   - 此时尚未执行 `multicore_launch_core1()`、`tud_init()`、`pio_usb_host_config()` 和 `watchdog_enable()`，
+     因此板子表现为 USB 不枚举、键鼠无响应、看门狗不重启。
+3. **为什么链接器未拦截**：
+   `pico-sdk` 默认 `PICO_HEAP_SIZE = 0x800`（仅 2 KB），`misc/memory_map.ld` 的 `ASSERT(__StackLimit >= __HeapLimit)`
+   只校验是否剩够 2 KB。
+
+### 根治修复（三项）
+
+1. **4 个队列改为静态 `.bss` 缓冲**（`src/setup.c`）：新增 `queue_init_static()` 与 4 块 4 字节对齐静态数组，
+   将 11,818 B 纳入 `.bss` 与链接期统计，启动阶段不再为队列调用 `calloc()`。
+2. **优化编译选项**（`CMakeLists.txt`）：在 `PICO_COPY_TO_RAM=1` 下将默认 `CMAKE_BUILD_TYPE` 设为 `MinSizeRel`（`-Os`），
+   移除全局 `-Ofast`，仅为时序敏感的 `Pico-PIO-USB` 保留 `-O3`。
+3. **链接期堆护栏**（`CMakeLists.txt`）：设置 `PICO_HEAP_SIZE=0x1000`（4 KB），确保未来 RAM 余量不足时在链接期直接报错。
+

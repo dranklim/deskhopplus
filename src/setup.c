@@ -204,6 +204,34 @@ static void configure_rx_dma(device_t *state) {
 
 
 /* ================================================== *
+ * Static backing storage for inter-task queues
+ * ================================================== */
+
+/*
+ * Back the four permanent queues in .bss rather than via pico-sdk's
+ * queue_init() (which calls calloc()). Keeping their ~11.8 KB footprint in
+ * .bss makes it visible to the linker and arm-none-eabi-size instead of
+ * silently exhausting the heap at boot. Never call queue_free() on these.
+ */
+static hid_keyboard_report_t kbd_queue_storage[KBD_QUEUE_LENGTH + 1] __attribute__((aligned(4)));
+static mouse_report_t        mouse_queue_storage[MOUSE_QUEUE_LENGTH + 1] __attribute__((aligned(4)));
+static hid_generic_pkt_t     hid_queue_out_storage[HID_QUEUE_LENGTH + 1] __attribute__((aligned(4)));
+static uart_packet_t         uart_tx_queue_storage[UART_QUEUE_LENGTH + 1] __attribute__((aligned(4)));
+
+static void queue_init_static(queue_t *q, void *storage, uint element_size, uint element_count) {
+    lock_init(&q->core, next_striped_spin_lock_num());
+    q->data          = (uint8_t *)storage;
+    q->element_count = (uint16_t)element_count;
+    q->element_size  = (uint16_t)element_size;
+    q->wptr          = 0;
+    q->rptr          = 0;
+#if PICO_QUEUE_MAX_LEVEL
+    q->max_level     = 0;
+#endif
+}
+
+
+/* ================================================== *
  * Perform initial board/usb setup
  * ================================================== */
 int board;
@@ -243,14 +271,14 @@ void initial_setup(device_t *state) {
     serial_init();
 
     /* Initialize keyboard and mouse queues */
-    queue_init(&state->kbd_queue, sizeof(hid_keyboard_report_t), KBD_QUEUE_LENGTH);
-    queue_init(&state->mouse_queue, sizeof(mouse_report_t), MOUSE_QUEUE_LENGTH);
+    queue_init_static(&state->kbd_queue, kbd_queue_storage, sizeof(hid_keyboard_report_t), KBD_QUEUE_LENGTH);
+    queue_init_static(&state->mouse_queue, mouse_queue_storage, sizeof(mouse_report_t), MOUSE_QUEUE_LENGTH);
 
     /* Initialize generic HID packet queue */
-    queue_init(&state->hid_queue_out, sizeof(hid_generic_pkt_t), HID_QUEUE_LENGTH);
+    queue_init_static(&state->hid_queue_out, hid_queue_out_storage, sizeof(hid_generic_pkt_t), HID_QUEUE_LENGTH);
 
     /* Initialize UART queue */
-    queue_init(&state->uart_tx_queue, sizeof(uart_packet_t), UART_QUEUE_LENGTH);
+    queue_init_static(&state->uart_tx_queue, uart_tx_queue_storage, sizeof(uart_packet_t), UART_QUEUE_LENGTH);
 
     /* Setup RP2040 Core 1 */
     multicore_reset_core1();
