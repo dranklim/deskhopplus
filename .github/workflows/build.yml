@@ -131,11 +131,43 @@ jobs:
       shell: bash
       run: ./tools/clipboard-run-sheet.sh selftest
 
+    # The toolchain is Debian trixie's, in its own container, not the runner's.
+    #
+    # ubuntu-latest is a development release whose binutils is a snapshot
+    # (2.45.50.20251209 at the time of writing, against 2.44 in Debian). An
+    # image linked by it does not run on the board: the constant tables land
+    # elsewhere (the CRC32 table 0x80 bytes away, a block that is table data
+    # here is 1149 bytes of padding there) and every instruction that loads a
+    # table address changes with it — 19,727 bytes of a 256 KB image, for the
+    # same source and the same gcc. ARMv6-M has no unaligned access, so a table
+    # the linker moves off its alignment is a HardFault before the LED is lit:
+    # no LED, no USB device. v1.17 and v1.18 shipped that way and neither board
+    # came up until the same tag was rebuilt with the toolchain below — while
+    # v1.16, built by hand on Debian, was fine.
+    #
+    # Debian's gcc 14.2.rel1 + binutils 2.44 is the pair the firmware is built
+    # and hand-tested with, so a tag built here is byte-for-byte the image that
+    # was tested on the desk. Both versions are printed into the log and the
+    # image's sha256 with them: if they move, the image needs a boot test before
+    # anyone trusts a release again.
     - name: Build firmware
       shell: bash
       run: |
-        cmake -S . -B build
-        cmake --build build
+        docker run --rm -v "$PWD:/src" -w /src debian:trixie bash -c '
+          set -e
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+              gcc-arm-none-eabi libnewlib-arm-none-eabi binutils-arm-none-eabi \
+              build-essential cmake python3 python3-jinja2 mtools >/dev/null
+          arm-none-eabi-gcc --version | head -1
+          arm-none-eabi-ld --version | head -1
+          cmake -S . -B build
+          cmake --build build -j "$(nproc)"
+          sha256sum build/deskhop.uf2
+          # The container runs as root; hand back what it touched so the steps
+          # after this one can still write to the tree.
+          chown -R "$(stat -c '%u:%g' /src)" build disk webconfig helpers
+        '
 
     # After the firmware, deliberately. The build renders the page and rebuilds
     # the image itself, into the source tree — so running this earlier would
