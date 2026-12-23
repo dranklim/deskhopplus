@@ -549,4 +549,25 @@ jobs:
         if [ "$GITHUB_REPOSITORY" != "myn/deskhopplus" ]; then
             prerelease="--prerelease"
         fi
-        gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag $prerelease release/*
+        tag="$GITHUB_REF_NAME"
+        case "$tag" in
+            fw-v*)
+                ver="${tag#fw-v}"
+                ver="${ver%%-*}"
+                title="v${ver}: Firmware v${ver}"
+                ;;
+            helper-v*)
+                ver="${tag#helper-v}"
+                ver="${ver%%-*}"
+                title="v${ver}: Helper v${ver}"
+                ;;
+            v*)
+                ver="${tag#v}"
+                ver="${ver%%-*}"
+                title="v${ver}: Firmware & Helper v${ver}"
+                ;;
+            *)
+                title="$tag"
+                ;;
+        esac
+        gh release create "$tag" --title "$title" --verify-tag --notes-from-tag $prerelease release/*
