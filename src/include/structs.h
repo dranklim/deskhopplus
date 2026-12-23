@@ -87,6 +87,11 @@ typedef enum {
     CURSOR_CROSSING_SOURCE_REANCHOR = 0,
     CURSOR_CROSSING_CHAIN_REANCHOR,
     CURSOR_CROSSING_MACOS_PLACEMENT,
+    /* A push at an edge that answers nothing, in relative mode: asks the
+       helper which screen the cursor is really on, and crosses from there if
+       the push becomes a crossing once the screen is right. It never places
+       the cursor — the answer is only believed. */
+    CURSOR_CROSSING_SCREEN_SYNC,
 } cursor_crossing_kind_t;
 
 typedef struct {

@@ -43,6 +43,7 @@ typedef enum {
     CURSOR_CROSSING_SOURCE_REANCHOR = 0,
     CURSOR_CROSSING_CHAIN_REANCHOR,
     CURSOR_CROSSING_MACOS_PLACEMENT,
+    CURSOR_CROSSING_SCREEN_SYNC,
 } cursor_crossing_kind_t;
 
 typedef struct {

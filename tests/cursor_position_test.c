@@ -7,6 +7,7 @@
 
 /* mouse.h drags in the flash hardware headers, which the tests do not have. */
 void do_screen_switch(device_t *, int);
+enum screen_pos_e update_mouse_position(device_t *, mouse_values_t *);
 
 device_t global_state;
 static int failures;
@@ -325,6 +326,102 @@ static void test_leaving_a_windows_second_screen_sends_no_absolute_report(void) 
           "leaving a Windows second screen sent an absolute report, which Windows puts on the main monitor");
 }
 
+/* The speeds and the pointer step the page writes for an output: without them
+   a report of `move_y = 300` moves the board's estimate not one unit. */
+static void give_a_its_speeds(device_t *state) {
+    output_t *a = &state->config.output[0];
+    a->speed_x = 16;
+    a->speed_y = 28;
+    a->pointer_speed = 10;
+}
+
+static void test_a_push_at_an_edge_that_answers_nothing_asks_the_helper(void) {
+    device_t state = the_desk();
+    give_a_its_speeds(&state);
+    state.active_output = 0;          /* A */
+    state.relative_mouse = true;      /* Windows, believed on A's second screen */
+    state.config.output[0].screen_index = 2;
+    state.pointer_y = 32767;          /* at the bottom edge of what the user sees */
+    state.pointer_x = 16000;
+    queries_sent = true;
+    last_query_id = 0;
+    places_count = 0;
+
+    mouse_values_t down = {.move_y = 300};
+    const enum screen_pos_e direction = update_mouse_position(&state, &down);
+    CHECK(direction == NONE, "the bottom seam crossed from a screen it does not live on");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
+          "a push at an edge that answers nothing never asked which screen the cursor is on");
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC,
+          "the push asked the helper something other than which screen the cursor is on");
+    CHECK(last_query_id != 0, "the question carried no id the helper could answer");
+    CHECK(state.active_output == 0, "the board crossed before the helper answered");
+
+    /* The helper: the cursor is on A's main screen, sitting on its bottom edge. */
+    CHECK(apply_helper_cursor_position(&state, 0, 1, 16000, 32767, last_query_id),
+          "the answer about which screen the cursor is on was refused");
+    CHECK(state.config.output[0].screen_index == 1, "the answer did not correct the screen");
+    CHECK(!state.relative_mouse, "the corrected main screen still reports relative moves");
+    CHECK(places_count == 0, "a screen sync placed the cursor, which it must not");
+
+    /* And the push the user made is made, from the screen the cursor is on. */
+    mouse_crossing_task(&state, 0);
+    CHECK(state.active_output == 1, "the push the screen sync was asked about crossed nothing");
+    CHECK(state.config.output[1].screen_index == 1, "it did not land on B's main screen");
+    queries_sent = false;
+}
+
+static void test_a_push_that_crosses_asks_nothing(void) {
+    device_t state = the_desk();
+    give_a_its_speeds(&state);
+    state.active_output = 0;
+    state.relative_mouse = false;
+    state.config.output[0].screen_index = 1;
+    state.pointer_y = 32767;
+    queries_sent = true;
+    last_query_id = 0;
+    places_count = 0;
+
+    mouse_values_t down = {.move_y = 300};
+    const enum screen_pos_e direction = update_mouse_position(&state, &down);
+    CHECK(direction == BOTTOM, "the bottom seam did not fire from the screen it lives on");
+    CHECK(last_query_id == 0 && state.cursor_crossing.phase == CURSOR_CROSSING_IDLE,
+          "a push that does cross asked the helper which screen the cursor is on");
+    do_screen_switch(&state, direction);
+    CHECK(state.active_output == 1, "the bottom edge did not cross to B's main screen");
+    queries_sent = false;
+}
+
+/* The answer naming the screen the board already had changes nothing: the push
+   crossed nothing then, and it crosses nothing now. */
+static void test_a_push_at_an_edge_with_no_seam_on_its_own_screen_changes_nothing(void) {
+    device_t state = the_desk();
+    give_a_its_speeds(&state);
+    state.active_output = 0;
+    state.relative_mouse = true;
+    state.config.output[0].screen_index = 2;
+    state.pointer_x = 0;              /* the far edge of A's second screen: no seam */
+    state.pointer_y = 16000;
+    queries_sent = true;
+    last_query_id = 0;
+    places_count = 0;
+
+    mouse_values_t left = {.move_x = -300};
+    const enum screen_pos_e direction = update_mouse_position(&state, &left);
+    CHECK(direction == NONE, "the far edge of A's second screen crossed something");
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC,
+          "the far edge of a screen with no seam did not ask which screen the cursor is on");
+
+    CHECK(apply_helper_cursor_position(&state, 0, 2, 0, 16000, last_query_id),
+          "the answer naming the screen the board already had was refused");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_CANCELLED,
+          "an answer that names the same screen left the crossing open");
+    mouse_crossing_task(&state, 0);
+    CHECK(state.active_output == 0, "a push at an edge with no seam crossed to B");
+    CHECK(places_count == 0, "a screen sync placed the cursor, which it must not");
+    queries_sent = false;
+}
+
 int main(void) {
     test_windows_secondary_helper_position_selects_relative_reports();
     test_macos_secondary_helper_position_keeps_absolute_reports();
@@ -337,6 +434,9 @@ int main(void) {
     test_a_slip_keeps_the_height_the_user_left_at();
     test_a_slip_below_the_seam_follows_the_cursor_to_this_computer();
     test_leaving_a_windows_second_screen_sends_no_absolute_report();
+    test_a_push_at_an_edge_that_answers_nothing_asks_the_helper();
+    test_a_push_that_crosses_asks_nothing();
+    test_a_push_at_an_edge_with_no_seam_on_its_own_screen_changes_nothing();
     if (failures) return 1;
     puts("cursor_position_test: all checks passed");
     return 0;
