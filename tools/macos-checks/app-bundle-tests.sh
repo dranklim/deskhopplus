@@ -50,7 +50,7 @@ key CFBundlePackageType APPL
 key CFBundleName "DeskHopPlus Helper"
 # The literal on purpose, like the menu tests: it moves with dh_version.h.
 <<<<<<< HEAD
-key CFBundleShortVersionString 1.20
+key CFBundleShortVersionString 1.21
 =======
 key CFBundleShortVersionString 1.18
 >>>>>>> 91a1a1e (mouse: ask which screen the cursor is on when a push crosses nothing)

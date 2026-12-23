@@ -703,11 +703,27 @@ mouse_report_t create_mouse_report(device_t *state, mouse_values_t *values) {
    direction) repairs it. Pushing at an edge that answers nothing is the one
    moment that says so, so ask the helper where the cursor really is; the answer
    corrects the screen and the push is made again from there. */
+/* The push crossed nothing — is that because the screen the board thinks it is
+   on has no seam in that direction while another screen of this output has
+   one? Only then does the answer change anything. A monitor's own outer edge
+   has no seam in that direction on any screen, and asking there would put a
+   query on every push against it. */
+static bool sync_would_change_the_answer(const output_t *output, enum screen_pos_e direction) {
+    const dh_mouse_layout_t layout = mouse_layout_for(output);
+    for (uint32_t screen = 1; screen <= output->screen_count; screen++)
+        if (screen != output->screen_index &&
+            dh_mouse_transition_for(&layout, screen, output->screen_count,
+                                    (dh_direction_t)direction) != DH_MOUSE_TRANSITION_NONE)
+            return true;
+    return false;
+}
+
 static void sync_source_screen(device_t *state, enum screen_pos_e direction) {
     if (direction == NONE || !state->relative_mouse || state->switch_lock ||
         state->gaming_mode || state->boot_mouse_mode[state->active_output] ||
         state->cursor_crossing.phase != CURSOR_CROSSING_IDLE ||
-        !channel_output_helper_present(state->active_output))
+        !channel_output_helper_present(state->active_output) ||
+        !sync_would_change_the_answer(&state->config.output[state->active_output], direction))
         return;
     (void)query_source_cursor(state, direction, DH_MOUSE_TRANSITION_NONE,
                               CURSOR_CROSSING_SCREEN_SYNC);
@@ -720,9 +736,13 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
        flight, changing screen_index underneath the pending output crossing.
        Hold positional motion until the transaction resolves, while still
        forwarding buttons, wheel and pan through create_mouse_report(). */
+    /* A screen sync is a question, not a crossing: holding motion for it would
+       freeze the pointer for the whole timeout whenever the answer is slow or
+       never comes. do_screen_switch exempts it from "in flight" for the same
+       reason. */
     cursor_crossing_enter();
-    const bool crossing_pending =
-        state->cursor_crossing.phase != CURSOR_CROSSING_IDLE;
+    const bool crossing_pending = state->cursor_crossing.phase != CURSOR_CROSSING_IDLE &&
+                                  state->cursor_crossing.kind != CURSOR_CROSSING_SCREEN_SYNC;
     const uint8_t pending_query_id = state->cursor_crossing.query_id;
     const uint8_t pending_direction = state->cursor_crossing.direction;
     cursor_crossing_exit();

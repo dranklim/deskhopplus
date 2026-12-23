@@ -422,6 +422,64 @@ static void test_a_push_at_an_edge_with_no_seam_on_its_own_screen_changes_nothin
     queries_sent = false;
 }
 
+/* An edge with no seam in that direction on any screen of the output — a
+   monitor's own outer edge — has nothing to ask about. Asking there would put
+   a query on every push against it, and a query on every push is a question
+   whose answer changes nothing. */
+static void test_a_push_at_an_outer_edge_asks_nothing(void) {
+    device_t state = the_desk();
+    give_a_its_speeds(&state);
+    state.active_output = 0;
+    state.relative_mouse = true;
+    state.config.output[0].screen_index = 1;
+    state.pointer_y = 0;             /* the top of A's main screen: no seam there */
+    state.pointer_x = 16000;
+    queries_sent = true;
+    last_query_id = 0;
+    places_count = 0;
+
+    mouse_values_t up = {.move_y = -300};
+    const enum screen_pos_e direction = update_mouse_position(&state, &up);
+    CHECK(direction == NONE, "an edge with no seam anywhere on the output crossed something");
+    CHECK(last_query_id == 0 && state.cursor_crossing.phase == CURSOR_CROSSING_IDLE,
+          "a push at an edge no screen has a seam on asked which screen the cursor is on");
+    queries_sent = false;
+}
+
+/* A screen sync is a question, not a crossing: the pointer keeps moving while
+   the answer is out. Holding it would freeze the cursor for the whole timeout
+   every time the answer is slow or never arrives — and that push crosses
+   nothing, so there is nothing to hold it for. */
+static void test_the_pointer_is_not_held_while_a_screen_sync_is_out(void) {
+    device_t state = the_desk();
+    give_a_its_speeds(&state);
+    state.active_output = 0;
+    state.relative_mouse = true;
+    state.config.output[0].screen_index = 2;
+    state.pointer_y = 32767;
+    state.pointer_x = 16000;
+    queries_sent = true;
+    last_query_id = 0;
+    places_count = 0;
+
+    mouse_values_t down = {.move_y = 300};
+    (void)update_mouse_position(&state, &down);
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC,
+          "no screen sync was out to hold the pointer for");
+    const uint8_t out_query = state.cursor_crossing.query_id;
+    const int16_t x_before = state.pointer_x;
+
+    mouse_values_t side = {.move_x = 200};
+    const enum screen_pos_e direction = update_mouse_position(&state, &side);
+    CHECK(direction == NONE, "a move beside a pending question crossed something");
+    CHECK(state.pointer_x != x_before,
+          "the pointer was held for a question that crosses nothing");
+    CHECK(state.cursor_crossing.query_id == out_query &&
+              state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
+          "motion disturbed the answer that is still out");
+    queries_sent = false;
+}
+
 int main(void) {
     test_windows_secondary_helper_position_selects_relative_reports();
     test_macos_secondary_helper_position_keeps_absolute_reports();
@@ -437,6 +495,8 @@ int main(void) {
     test_a_push_at_an_edge_that_answers_nothing_asks_the_helper();
     test_a_push_that_crosses_asks_nothing();
     test_a_push_at_an_edge_with_no_seam_on_its_own_screen_changes_nothing();
+    test_a_push_at_an_outer_edge_asks_nothing();
+    test_the_pointer_is_not_held_while_a_screen_sync_is_out();
     if (failures) return 1;
     puts("cursor_position_test: all checks passed");
     return 0;
