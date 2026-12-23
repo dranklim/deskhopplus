@@ -204,7 +204,7 @@ PY
         printf '  version. A hand flash is never overwritten — the same-version follow of #91 is\n'
         printf '  off here, because board_autoprobe() makes the board flashed with the other one\n'
         printf '  unpowered come up as board B and pull its peer over itself. So bump\n'
-        printf '  DH_VERSION_MINOR in src/core/dh_version.h to carry a build across the pair.\n'
+        printf '  DH_FW_VERSION_MINOR in src/core/dh_version.h to carry a build across the pair.\n'
     fi
 }
 

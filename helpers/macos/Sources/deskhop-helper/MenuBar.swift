@@ -276,7 +276,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     /// The greyed first row: this helper's name and release, from the one
     /// version the firmware and both helpers share (#199).
-    static let releaseRow = "DeskHopPlus Helper \(DH_VERSION_MAJOR).\(DH_VERSION_MINOR)"
+    static let releaseRow = "DeskHopPlus Helper \(DH_HELPER_VERSION_MAJOR).\(DH_HELPER_VERSION_MINOR)"
 
     /*
      * The three looks the icon can take (#208). The shape carries the state

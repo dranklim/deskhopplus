@@ -2,9 +2,11 @@
 /* Copyright (c) 2026 Derek Reynolds */
 
 #include <windows.h>
+#include "dh_version.h"
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 /*
@@ -12,9 +14,6 @@
  * Manager read. Checked on the built exe, whose path
  * CMake passes as the one argument, so a macro the resource compiler left
  * unexpanded fails here and not only on someone's screen.
- *
- * The version is a literal on purpose, like the menu tests: move it with
- * src/core/dh_version.h.
  */
 
 namespace {
@@ -57,18 +56,22 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    const std::string expected = std::to_string(DH_HELPER_VERSION_MAJOR) + "." +
+                                 std::to_string(DH_HELPER_VERSION_MINOR);
+
     check_string(block, "FileDescription", "DeskHopPlus Helper");
     check_string(block, "ProductName", "DeskHopPlus");
-    check_string(block, "FileVersion", "1.21");
-    check_string(block, "ProductVersion", "1.21");
+    check_string(block, "FileVersion", expected.c_str());
+    check_string(block, "ProductVersion", expected.c_str());
 
-    /* The numeric versions, 1.21.0.0; Explorer shows the file one. */
+    /* The numeric versions, MAJOR.MINOR.0.0; Explorer shows the file one. */
     VS_FIXEDFILEINFO *fixed = nullptr;
     UINT length = 0;
+    const DWORD want_ms = MAKELONG(DH_HELPER_VERSION_MINOR, DH_HELPER_VERSION_MAJOR);
     if (!VerQueryValueA(block.data(), "\\", reinterpret_cast<void **>(&fixed), &length) ||
-        fixed->dwFileVersionMS != MAKELONG(21, 1) || fixed->dwFileVersionLS != 0 ||
-        fixed->dwProductVersionMS != MAKELONG(21, 1) || fixed->dwProductVersionLS != 0) {
-        std::fprintf(stderr, "FAIL: the fixed versions are not 1.21.0.0\n");
+        fixed->dwFileVersionMS != want_ms || fixed->dwFileVersionLS != 0 ||
+        fixed->dwProductVersionMS != want_ms || fixed->dwProductVersionLS != 0) {
+        std::fprintf(stderr, "FAIL: the fixed versions are not %s.0.0\n", expected.c_str());
         ++failures;
     }
 

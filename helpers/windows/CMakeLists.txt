@@ -339,6 +339,7 @@ if(WIN32)
 
   # The exe's own properties (#237), read back from the built exe.
   add_executable(version_info_test tests/version_info_test.cpp)
+  target_include_directories(version_info_test PRIVATE ${CORE})
   target_link_libraries(version_info_test PRIVATE version)
   add_dependencies(version_info_test deskhop-helper)
   if(MSVC)

@@ -42,5 +42,11 @@
    whose helper asks at the right moment from the one that did not. The version
    encoding has no patch digit (100 + major*1000 + minor), which is why these
    test builds step the minor. */
-#define DH_VERSION_MAJOR 1
-#define DH_VERSION_MINOR 21
+/* Firmware and helper versions are tracked independently so a firmware-only
+   fix can bump the OTA version without forcing a helper rebuild/release, and
+   a helper-only fix can ship without touching the firmware. */
+#define DH_FW_VERSION_MAJOR 1
+#define DH_FW_VERSION_MINOR 21
+
+#define DH_HELPER_VERSION_MAJOR 1
+#define DH_HELPER_VERSION_MINOR 21

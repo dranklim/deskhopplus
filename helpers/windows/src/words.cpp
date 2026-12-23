@@ -31,8 +31,8 @@ std::optional<dh_helper_state> session_edge_presence(dh_helper_state state,
 }
 
 std::string release_row() {
-    return "DeskHopPlus Helper " + std::to_string(DH_VERSION_MAJOR) + "." +
-           std::to_string(DH_VERSION_MINOR);
+    return "DeskHopPlus Helper " + std::to_string(DH_HELPER_VERSION_MAJOR) + "." +
+           std::to_string(DH_HELPER_VERSION_MINOR);
 }
 
 namespace {

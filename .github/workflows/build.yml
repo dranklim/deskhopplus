@@ -10,16 +10,105 @@ on:
       # v1.2 release went out with a red page test because of it).
       - zh-cn
       - helper-config
-    # A v* tag runs the same three builds and then the release job (#203).
+    # Tag conventions:
+    #   v*        — full release (firmware + helpers)
+    #   fw-v*     — firmware-only release (deskhop.uf2)
+    #   helper-v* — helper-only release (deskhopplus-helper-windows.exe)
     tags:
       - 'v*'
+      - 'fw-v*'
+      - 'helper-v*'
   pull_request:
     branches: 
       - main
   workflow_dispatch:
 
 jobs:
+  # Decide which targets need to run for this push/tag:
+  # - fw-v* tags build & release firmware only
+  # - helper-v* tags build & release Windows helper only
+  # - v* tags and workflow_dispatch build everything
+  # - branch pushes / PRs build only the targets whose inputs changed
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      firmware: ${{ steps.detect.outputs.firmware }}
+      windows_helper: ${{ steps.detect.outputs.windows_helper }}
+      release_mode: ${{ steps.detect.outputs.release_mode }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect affected targets
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          fw=false
+          win=false
+          mode=none
+
+          case "${GITHUB_REF}" in
+            refs/tags/fw-v*)
+              fw=true; win=false; mode=fw
+              ;;
+            refs/tags/helper-v*)
+              fw=false; win=true; mode=helper
+              ;;
+            refs/tags/v*)
+              fw=true; win=true; mode=all
+              ;;
+            *)
+              if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+                fw=true; win=true
+              else
+                if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+                  base="${{ github.event.pull_request.base.sha }}"
+                else
+                  base="${{ github.event.before }}"
+                fi
+                if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] \
+                   || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+                  fw=true; win=true
+                else
+                  while IFS= read -r f; do
+                    [ -z "$f" ] && continue
+                    case "$f" in
+                      src/core/dh_version.h)
+                        diff_text="$(git diff -U0 "$base" "${GITHUB_SHA}" -- src/core/dh_version.h)"
+                        if printf '%s\n' "$diff_text" | grep -qE '^[+-].*DH_FW_VERSION_'; then
+                          fw=true
+                        fi
+                        if printf '%s\n' "$diff_text" | grep -qE '^[+-].*DH_HELPER_VERSION_'; then
+                          win=true
+                        fi
+                        ;;
+                      src/core/*|tests/*|test-vectors/*|.github/workflows/build.yml)
+                        fw=true; win=true
+                        ;;
+                      src/*|CMakeLists.txt|misc/*|disk/*|webconfig/*|Pico-PIO-USB/*|pico-sdk/*|tools/*)
+                        fw=true
+                        ;;
+                      helpers/windows/*)
+                        win=true
+                        ;;
+                    esac
+                  done < <(git diff --name-only "$base" "${GITHUB_SHA}")
+                fi
+              fi
+              ;;
+          esac
+
+          echo "firmware=${fw}" >> "$GITHUB_OUTPUT"
+          echo "windows_helper=${win}" >> "$GITHUB_OUTPUT"
+          echo "release_mode=${mode}" >> "$GITHUB_OUTPUT"
+          echo "Detected: firmware=${fw} windows_helper=${win} release_mode=${mode}"
+
   build:
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-latest
     # This job runs in about two minutes. The cap is here because installing the
     # ARM toolchain is the one step that has hung outright (run #30, 14 minutes
@@ -216,6 +305,8 @@ jobs:
   # Windows, so no other runner can check that *its* AES-256-GCM produces the
   # bytes on the wire (#113).
   windows-helper:
+    needs: changes
+    if: needs.changes.outputs.windows_helper == 'true'
     runs-on: windows-latest
     steps:
 
@@ -277,7 +368,8 @@ jobs:
   # multiple attempts", failing an otherwise green run — and a fork ships the
   # firmware and the Windows helper, not the Mac one.
   helper:
-    if: github.repository == 'myn/deskhopplus'
+    needs: changes
+    if: github.repository == 'myn/deskhopplus' && needs.changes.outputs.release_mode != 'fw'
     runs-on: macos-latest
     steps:
 
@@ -378,11 +470,11 @@ jobs:
     # so the condition below would never be reached without it.
     if: |
       !cancelled() &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      needs.build.result == 'success' &&
-      needs.windows-helper.result == 'success' &&
+      needs.changes.outputs.release_mode != 'none' &&
+      (needs.changes.outputs.firmware != 'true' || needs.build.result == 'success') &&
+      (needs.changes.outputs.windows_helper != 'true' || needs.windows-helper.result == 'success') &&
       (needs.helper.result == 'success' || needs.helper.result == 'skipped')
-    needs: [build, windows-helper, helper]
+    needs: [changes, build, windows-helper, helper]
     runs-on: ubuntu-latest
     # The one job that writes to the repository, so the one job with the
     # permission. Every other job keeps the default token.
@@ -408,9 +500,8 @@ jobs:
       shell: bash
       run: ./tools/check-release-tag.sh "$GITHUB_REF_NAME"
 
-    # All three, flattened into one directory: the artifact names carry the
-    # run number, the file names inside do not, and none of them collide.
-    - name: Download the three builds
+    # Download whichever builds ran for this release tag (fw-v*, helper-v*, or v*).
+    - name: Download the builds
       uses: actions/download-artifact@v4
       with:
         pattern: deskhop-*
@@ -421,20 +512,25 @@ jobs:
       shell: bash
       run: |
         mkdir release
-        # Upstream's README names the image deskhopplus.uf2; this fork's README
-        # names it deskhop.uf2, and a user here reads that one.
-        if [ "$GITHUB_REPOSITORY" = "myn/deskhopplus" ]; then
-            mv dist/deskhop.uf2 release/deskhopplus.uf2
-        else
-            mv dist/deskhop.uf2 release/deskhop.uf2
+        if [ -f dist/deskhop.uf2 ]; then
+            # Upstream's README names the image deskhopplus.uf2; this fork's README
+            # names it deskhop.uf2, and a user here reads that one.
+            if [ "$GITHUB_REPOSITORY" = "myn/deskhopplus" ]; then
+                mv dist/deskhop.uf2 release/deskhopplus.uf2
+            else
+                mv dist/deskhop.uf2 release/deskhop.uf2
+            fi
         fi
-        mv dist/deskhop-helper.exe release/deskhopplus-helper-windows.exe
+        if [ -f dist/deskhop-helper.exe ]; then
+            mv dist/deskhop-helper.exe release/deskhopplus-helper-windows.exe
+        fi
         # The macOS helper is built only in the upstream repository, which is
         # the only one whose macOS job runs; a fork has nothing to ship here.
         if [ -f dist/deskhopplus-helper-macos.zip ]; then
             mv dist/deskhopplus-helper-macos.zip release/
         fi
         ls -l release
+        [ -n "$(ls -A release)" ] || { echo "no release files produced" >&2; exit 1; }
 
     # --verify-tag: the tag must already be on the remote, which pushing it
     # guarantees. --notes-from-tag: the notes are the annotated tag's message,

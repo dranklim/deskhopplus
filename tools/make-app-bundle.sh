@@ -41,10 +41,10 @@ out="${2:?usage: $0 <binary> <out-dir>}"
 header="$(dirname "${BASH_SOURCE[0]}")/../src/core/dh_version.h"
 
 # The same two lines CMakeLists.txt and check-release-tag.sh parse.
-major="$(sed -n 's/^#define DH_VERSION_MAJOR \([0-9][0-9]*\).*/\1/p' "$header")"
-minor="$(sed -n 's/^#define DH_VERSION_MINOR \([0-9][0-9]*\).*/\1/p' "$header")"
+major="$(sed -n 's/^#define DH_HELPER_VERSION_MAJOR \([0-9][0-9]*\).*/\1/p' "$header")"
+minor="$(sed -n 's/^#define DH_HELPER_VERSION_MINOR \([0-9][0-9]*\).*/\1/p' "$header")"
 [ -n "$major" ] && [ -n "$minor" ] \
-    || { echo "could not read DH_VERSION_MAJOR/MINOR from $header" >&2; exit 1; }
+    || { echo "could not read DH_HELPER_VERSION_MAJOR/MINOR from $header" >&2; exit 1; }
 version="$major.$minor"
 
 app="$out/deskhopplus-helper.app"

@@ -24,6 +24,8 @@
 #include <string>
 #include <vector>
 
+#include "dh_version.h"
+
 #include "output_dispatch.h"
 #include "words.h"
 
@@ -356,11 +358,13 @@ static void a_state_reaches_the_tray_in_words() {
           "a state this helper has words for is not reported as unknown");
 }
 
-/* The greyed first row of the tray menu (#199). The literal, not
-   DH_VERSION_MAJOR spelled back out: this is the release the helper claims to
-   be, and it moves with src/core/dh_version.h. */
+/* The greyed first row of the tray menu (#199): must match DH_HELPER_VERSION_*
+   from src/core/dh_version.h. */
 static void the_helper_names_its_release() {
-    CHECK(words::release_row() == "DeskHopPlus Helper 1.21",
+    const std::string expected = "DeskHopPlus Helper " +
+                                 std::to_string(DH_HELPER_VERSION_MAJOR) + "." +
+                                 std::to_string(DH_HELPER_VERSION_MINOR);
+    CHECK(words::release_row() == expected,
           "the menu's first row names the helper and its release");
 }
 
