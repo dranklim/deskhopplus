@@ -155,7 +155,7 @@ FLASH THIS  /path/to/deskhopplus/build/deskhop.uf2
   version  1102  (v1.2, crc 0xd9981727)
 ```
 
-This matters because only board **A** is flashed directly; board B follows it over the inter-board link. B pulls when A reports a newer version, or — since the heartbeat began carrying the running image's checksum — when the version is equal and the image differs. So an ordinary rebuild reaches both boards on its own. **Bump `DH_VERSION_MINOR` in `src/core/dh_version.h` to put an *older* image on the pair**, which is never pulled whatever its checksum. A pair left split presents different USB descriptors to the two computers, so confirm both moved rather than assuming.
+This matters because only board **A** is flashed directly; board B follows it over the inter-board link. B pulls only when A reports a **newer** firmware version and never on an older one; an equal version is not pulled either (a hand flash is never overwritten at an equal version). So an ordinary rebuild at the same version does not reach both boards on its own: **bump `DH_FW_VERSION_MINOR` in `src/core/dh_version.h` to carry a new build across the pair**. An older image is never pulled whatever its checksum, so putting one on the pair means building it with a higher version number. Firmware and helper versions are independent (`DH_FW_VERSION_*` / `DH_HELPER_VERSION_*` in the same header). A pair left split presents different USB descriptors to the two computers, so confirm both moved rather than assuming.
 
 The timestamp is the artifact's mtime, so an incremental build with no changed inputs won't move it — the same bytes, the same file, correctly left alone. Because that looks identical to a build that never ran, the line says which happened:
 
