@@ -4,8 +4,8 @@
 
 # Does a release tag name the version in src/core/dh_version.h? (#203)
 #
-#   ./tools/check-release-tag.sh v1.21-zh-cn       (full release, checks DH_FW_VERSION_*)
-#   ./tools/check-release-tag.sh fw-v1.21-zh-cn    (firmware-only, checks DH_FW_VERSION_*)
+#   ./tools/check-release-tag.sh v1.21-zh-cn        (full release, checks DH_FW_VERSION_*)
+#   ./tools/check-release-tag.sh v1.21-fw           (firmware-only, checks DH_FW_VERSION_*)
 #   ./tools/check-release-tag.sh helper-v1.21-zh-cn (helper-only, checks DH_HELPER_VERSION_*)
 #
 # The release job runs this before it downloads or publishes anything, so a
@@ -23,8 +23,8 @@ tag="${1:?usage: $0 <tag>}"
 header=src/core/dh_version.h
 
 case "$tag" in
-    fw-v*)
-        prefix="fw-v"
+    v*-fw)
+        prefix="v"
         macro_prefix="DH_FW_VERSION"
         ;;
     helper-v*)
@@ -36,7 +36,7 @@ case "$tag" in
         macro_prefix="DH_FW_VERSION"
         ;;
     *)
-        printf 'tag %s must start with v, fw-v, or helper-v\n' "$tag" >&2
+        printf 'tag %s must start with v (vX.Y or vX.Y-fw) or helper-v\n' "$tag" >&2
         exit 1
         ;;
 esac

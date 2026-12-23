@@ -12,11 +12,14 @@ on:
       - helper-config
     # Tag conventions:
     #   v*        — full release (firmware + helpers)
-    #   fw-v*     — firmware-only release (deskhop.uf2)
+    #   v*-fw     — firmware-only release (deskhop.uf2)
     #   helper-v* — helper-only release (deskhopplus-helper-windows.exe)
+    #
+    # Firmware-only tags keep the leading `v` so GitHub's Releases page sorts
+    # them as SemVer alongside full releases; a `fw-v*` tag sorts below every
+    # `v*` tag on the same day.
     tags:
       - 'v*'
-      - 'fw-v*'
       - 'helper-v*'
   pull_request:
     branches: 
@@ -25,7 +28,7 @@ on:
 
 jobs:
   # Decide which targets need to run for this push/tag:
-  # - fw-v* tags build & release firmware only
+  # - v*-fw tags build & release firmware only
   # - helper-v* tags build & release Windows helper only
   # - v* tags and workflow_dispatch build everything
   # - branch pushes / PRs build only the targets whose inputs changed
@@ -51,7 +54,7 @@ jobs:
           mode=none
 
           case "${GITHUB_REF}" in
-            refs/tags/fw-v*)
+            refs/tags/v*-fw)
               fw=true; win=false; mode=fw
               ;;
             refs/tags/helper-v*)
@@ -500,7 +503,7 @@ jobs:
       shell: bash
       run: ./tools/check-release-tag.sh "$GITHUB_REF_NAME"
 
-    # Download whichever builds ran for this release tag (fw-v*, helper-v*, or v*).
+    # Download whichever builds ran for this release tag (v*-fw, helper-v*, or v*).
     - name: Download the builds
       uses: actions/download-artifact@v4
       with:
@@ -551,8 +554,8 @@ jobs:
         fi
         tag="$GITHUB_REF_NAME"
         case "$tag" in
-            fw-v*)
-                ver="${tag#fw-v}"
+            v*-fw)
+                ver="${tag#v}"
                 ver="${ver%%-*}"
                 title="v${ver}: Firmware v${ver}"
                 ;;
