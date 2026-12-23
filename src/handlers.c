@@ -636,13 +636,22 @@ void handle_heartbeat_msg(uart_packet_t *packet, device_t *state) {
        the peer is there. */
     peer_fw_record(&state->peer_fw, peers.version, peers.checksum, time_us_64());
 
-    /* Newer peer board, or the same version carrying a different image — the
-       second being what kills the version tax on the dev loop (#91). Board B
-       follows board A and never the other way round, so two boards that
-       disagree at one version cannot both start pulling; fw_upgrade.h has the
-       whole rule. Asking unconditionally is safe: a transfer already running
-       answers no. */
-    if (!fw_upgrade_should_pull(&state->fw, ours, peers, state->board_role == OUTPUT_B))
+    /* A *newer* peer board only. The equal-version case of #91 — board B
+       following board A whenever the two images differ at one version — is
+       off here. fw_upgrade.h says plainly what it costs: the following board's
+       own image is not safe from its peer. A board flashed by hand is exactly
+       that board, and the role is what makes it worse: board_autoprobe()
+       decides A or B from the board-to-board UART pin (setup.c), so flashing
+       the keyboard board with the other one unpowered — the obvious way to do
+       it — makes the freshly flashed board come up as B, receive one
+       heartbeat, and pull the other board's older image over what was just
+       written. Written at 252 KB while running from RAM; a stall halfway is a
+       board that does not come back. #91's convenience is not worth a hand
+       flash being invisible.
+       Propagating a build still works, by the version bump every release has:
+       the older board pulls from the newer, and the newer one never pulls.
+       Asking unconditionally is safe: a transfer already running answers no. */
+    if (!fw_upgrade_should_pull(&state->fw, ours, peers, false))
         return;
 
     /* It is? Ok, kick off the firmware upgrade.

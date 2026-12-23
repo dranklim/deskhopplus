@@ -200,10 +200,11 @@ print(f"{version}  (v{(version - 100) // 1000}.{(version - 100) % 1000}, crc {cr
 PY
 )"
         printf '  version   %s\n' "$v"
-        printf '\n  Board B follows board A on a newer version, or on the %ssame%s version\n' "$bold" "$off"
-        printf '  carrying a different image (#91) — so a rebuild propagates as it is.\n'
-        printf '  Bump DH_VERSION_MINOR in src/core/dh_version.h to flash something %solder%s onto\n' "$bold" "$off"
-        printf '  the pair, and to move board A, which never follows B.\n'
+        printf '\n  The older board pulls the newer one over: board B follows board A on a %snewer%s\n' "$bold" "$off"
+        printf '  version. A hand flash is never overwritten — the same-version follow of #91 is\n'
+        printf '  off here, because board_autoprobe() makes the board flashed with the other one\n'
+        printf '  unpowered come up as board B and pull its peer over itself. So bump\n'
+        printf '  DH_VERSION_MINOR in src/core/dh_version.h to carry a build across the pair.\n'
     fi
 }
 

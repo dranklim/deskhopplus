@@ -298,6 +298,36 @@ static void test_every_earlier_configuration_is_carried_over(void) {
           "the second seam is unset, so the board crosses where it used to");
 }
 
+/* A configuration sector that matches nothing this firmware knows — erased, or
+   a half-written sector from another firmware — must still boot. The path is
+   `config_resolve`: stored (no) -> migrated from a layout it names (no) ->
+   the defaults compiled into the image. Neither branch reads the sector for
+   anything but to reject it, and a boot writes no flash, so what is in the
+   sector is left alone until someone saves. */
+static void test_a_sector_that_matches_nothing_still_boots(void) {
+    struct {
+        const char *what;
+        int fill;   /* -1 keeps the 0xff an erased sector holds */
+    } cases[] = {{"erased", -1}, {"nonsense", 0x5a}};
+    for (unsigned int i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        sim_flash_init();
+        memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
+        if (cases[i].fill >= 0)
+            memset(sim_flash() + FLASH_LAYOUT_CONFIG_OFFSET, cases[i].fill,
+                   FLASH_LAYOUT_SECTOR);
+
+        sim_boot();
+        check(state->config.version == CURRENT_CONFIG_VERSION,
+              "a board whose configuration sector matches no layout still runs this firmware");
+        check(state->config.magic_header == CONFIG_MAGIC_HEADER &&
+                  state->config.checksum == default_config.checksum,
+              "and runs the defaults the image carries, not what the sector said");
+        check(memcmp(sim_flash() + FLASH_LAYOUT_CONFIG_OFFSET, &state->config,
+                     sizeof(config_t)) != 0,
+              "the boot left the configuration sector alone rather than saving over it");
+    }
+}
+
 static void test_old_configuration_is_carried_over(void) {
     sim_flash_init();
     memset(sim_flash(), 0xff, FLASH_LAYOUT_TOTAL);
@@ -861,6 +891,7 @@ int main(void) {
 
     test_settings_round_trip();
     test_old_configuration_is_carried_over();
+    test_a_sector_that_matches_nothing_still_boots();
     test_mouse_report_reaches_the_host();
     test_crossing_uses_the_stored_screens();
     test_seam_pixel_alignment();

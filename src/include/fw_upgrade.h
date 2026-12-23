@@ -212,6 +212,13 @@ typedef struct {
  * `BOARD_ROLE == OUTPUT_B`, so board A leads and board B follows, matching
  * the workflow where A is the board a host can flash directly.
  *
+ * **Fork note: handle_heartbeat_msg passes false here, so nothing follows at an
+ * equal version.** The paragraph below is why: the case is a hand flash of the
+ * following board silently overwritten by its peer, and board_autoprobe() makes
+ * that the *usual* result of flashing one board with the other unpowered. A
+ * build still reaches the other board through the version bump every release
+ * carries — the older board pulls from the newer, and never the other way.
+ *
  * **What this costs, stated plainly: at equal version the following board's
  * own image is not safe from its peer.** Two cases reach that, and neither is
  * hypothetical.
