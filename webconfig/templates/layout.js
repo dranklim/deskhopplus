@@ -222,11 +222,21 @@ function fieldsFromLayout(layout) {
     let chain = o.chain;
     if (ms.length > 1) {
       const dx = ms[1].x-ms[0].x, dy = ms[1].y-ms[0].y;
-      // A monitor beside Main names the axis. One at a corner says nothing:
-      // Chain Direction is the order the OS lays its screens in, and a desk
-      // cannot answer that, so it keeps the answer the board already holds.
+      // A monitor beside Main names the axis. One at a corner names both, but
+      // the OS lays a chain in one order, and the board walks it to reach that
+      // screen: the direction that does not face the other computer is the one
+      // whose chain the helper can follow. Keep the board's answer when it is
+      // already one of those; otherwise take the free one, horizontally first.
       if (dx && !dy) chain = dx < 0 ? 1 : 2;
       else if (dy && !dx) chain = dy < 0 ? 4 : 5;
+      else if (dx && dy) {
+        const candidates = [dx < 0 ? 1 : 2, dy < 0 ? 4 : 5];
+        const facing = directions.map(d => i ? opposite[d] : d);
+        const free = candidates.filter(d => !facing.includes(d));
+        const choices = free.length ? free : candidates;
+        if (!choices.includes(chain))
+          chain = free.length ? free[0] : (Math.abs(dx) >= Math.abs(dy) ? candidates[0] : candidates[1]);
+      }
     }
     fields[base+1] = ms.length; fields[98+i] = chain;
   }

@@ -410,6 +410,78 @@ static void the_two_sides_of_a_seam_must_be_the_same_segment(void) {
             failures++;
 }
 
+/* A main screen's right edge is the seam onto B's second screen; the helper
+   places the cursor there even though B's two screens share no rows. */
+static void a_main_right_reaches_b_screen_two(void) {
+    device_t state = desk(DESK_SEAM_HALF, DESK_SEAM_HALF, DH_SLIP_MODE_MIRROR);
+    state.active_output = 0;
+    state.relative_mouse = false;
+    state.config.output[0].screen_index = 1;
+    state.pointer_y = 16000;
+    cursor_px = DESK_MAIN_W - 1;
+    cursor_py = DESK_MAIN_H / 2;
+    queries_sent = true;
+    places_count = 0;
+    served_places = 0;
+    last_query_id = 0;
+
+    do_screen_switch(&state, RIGHT);
+    for (int round = 0; round < 8; round++) {
+        const bool served = serve_the_helper(&state, state.active_output ? 1 : 0);
+        mouse_crossing_task(&state, 0);
+        if (!served) break;
+    }
+    queries_sent = false;
+
+    if (state.active_output != 1 || state.config.output[1].screen_index != 2)
+        fprintf(stderr, "FAIL: A main right did not select B's second screen (active %d, B screen %d)\n",
+                state.active_output, state.config.output[1].screen_index), failures++;
+    if (places_count != 1 || places[0].output != 1 || places[0].screen != 2 ||
+        places[0].chain != DH_DIRECTION_RIGHT || places[0].border != DH_DIRECTION_LEFT)
+        fprintf(stderr, "FAIL: A main right did not place the cursor on B's second screen\n"),
+            failures++;
+    if (screen_of_cursor() != 1 || cursor_px != DESK_SECOND_X)
+        fprintf(stderr, "FAIL: A main right left the Windows cursor on screen %d at %d,%d\n",
+                screen_of_cursor() + 1, cursor_px, cursor_py), failures++;
+}
+
+/* B's main screen to its second screen is a monitor-chain crossing. The
+   second screen hangs wholly above the main one, so a relative report cannot
+   move the Windows cursor across; the helper has to place it. */
+static void b_main_right_reaches_b_screen_two(void) {
+    device_t state = desk(DESK_SEAM_HALF, DESK_SEAM_HALF, DH_SLIP_MODE_MIRROR);
+    state.active_output = 1;
+    state.relative_mouse = false;
+    state.config.output[1].screen_index = 1;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = MAX_SCREEN_COORD / 2;
+    cursor_px = DESK_MAIN_W - 1;
+    cursor_py = DESK_MAIN_H / 2;
+    queries_sent = true;
+    places_count = 0;
+    served_places = 0;
+    last_query_id = 0;
+
+    do_screen_switch(&state, RIGHT);
+    for (int round = 0; round < 8; round++) {
+        const bool served = serve_the_helper(&state, state.active_output ? 1 : 0);
+        mouse_crossing_task(&state, 0);
+        if (!served) break;
+    }
+    queries_sent = false;
+
+    if (state.config.output[1].screen_index != 2)
+        fprintf(stderr, "FAIL: B main right did not advance to B screen 2 (got %d)\n",
+                state.config.output[1].screen_index), failures++;
+    if (places_count != 1 || places[0].output != 1 || places[0].screen != 2 ||
+        places[0].chain != DH_DIRECTION_RIGHT || places[0].border != DH_DIRECTION_LEFT)
+        fprintf(stderr, "FAIL: B main right did not ask the helper to place the cursor on screen 2\n"),
+            failures++;
+    if (screen_of_cursor() != 1 || cursor_px != DESK_SECOND_X)
+        fprintf(stderr, "FAIL: B main right left the Windows cursor on screen %d at %d,%d\n",
+                screen_of_cursor() + 1, cursor_px, cursor_py), failures++;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--table") == 0) {
         /* Both sides of the seam, or the default pair; and which height setting. */
@@ -430,6 +502,8 @@ int main(int argc, char **argv) {
     the_other_two_height_settings();
     the_segment_edge_decides();
     the_two_sides_of_a_seam_must_be_the_same_segment();
+    a_main_right_reaches_b_screen_two();
+    b_main_right_reaches_b_screen_two();
     if (failures) return 1;
     puts("real_desk_test: all checks passed");
     return 0;

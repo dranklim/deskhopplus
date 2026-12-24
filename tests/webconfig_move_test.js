@@ -80,8 +80,8 @@ roundTrip(oneSeam(filled({11:1, 41:2, 98:2, 99:2,
  * Two seams on one computer (v1.4): A2 | A main | B1, with B2 below A main. A
  * meets B on its right and below it, and each seam names the screen it lands
  * on — so the downward crossing lands on B's screen 2, not on whichever screen
- * B's cursor was last on. Chain Direction is the OS's order and is kept as it
- * is: a diagonal pair of boxes cannot say what that order is.
+ * B's cursor was last on. B2's corner keeps the chain direction B already has
+ * when it is one of the corner's axes and does not face A.
  */
 const corner = filled({11:2, 41:2, 98:1, 99:5, 17:2, 47:1,
   207:1, 208:1, 209:5, 210:1, 211:2, 212:1, 213:1, 214:4, 215:2, 216:1,
@@ -92,6 +92,36 @@ roundTrip(corner, 'two seams at a corner');
 assert.deepEqual(positionsOf(corner), [[[1,0],[0,0]], [[2,0],[1,1]]], 'the corner layout as drawn');
 assert.deepEqual(JSON.parse(JSON.stringify(context.layoutFromFields(corner).bands.map(b => [b.direction, b.start, b.end]))),
   [[2, [2,0], [2,1]], [5, [1,1], [2,1]]], 'the two bands lie on two different edges');
+
+/*
+ * A diagonal second screen of B must not leave B's Chain Direction pointing at
+ * A: the helper walks B's chain from its main screen to place the cursor, so a
+ * chain that does not lead to B2 leaves the cursor on B1. A2 | A1 | B2 over B1
+ * has A's bands right and below A1; B faces left and top, so B's chain is right.
+ */
+const diagonalB = filled({11:2, 41:2, 98:1, 99:2, 17:2, 47:1,
+  207:1, 208:2, 209:5, 210:1, 211:1, 212:2, 213:1, 214:4, 215:1, 216:1,
+  140:1, 141:0, 142:65535, 143:1, 144:0, 145:65535,
+  152:2, 153:0, 154:65535, 155:1, 156:0, 157:65535,
+  217:2, 218:5, 221:1, 222:4});
+roundTrip(diagonalB, 'diagonal B with its chain pointing right');
+assert.deepEqual(positionsOf(diagonalB), [[[1,0],[0,0]], [[1,1],[2,0]]],
+  'the diagonal B layout as drawn');
+for (const stale of [0, 1, 4, 5]) {
+  const fields = {...diagonalB, 99:stale};
+  assert.match(context.layoutFromFields(fields).note, /^Custom values/,
+    `a diagonal B chain of ${stale} is custom`);
+  // Drag B2 down beside B1 (a row, so the chain is right), then back to the
+  // corner: the second gesture writes the chain the corner requires.
+  const down = move(fields, {output:'B', monitor:2, dx:0, dy:1});
+  assert.equal(down.refused, undefined, `B2 down from stale chain ${stale}`);
+  assert.equal(down.fields[99], 2, `B2 down sets B's chain right from ${stale}`);
+  const up = move(down.fields, {output:'B', monitor:2, dx:0, dy:-1});
+  assert.equal(up.refused, undefined, `B2 back up from stale chain ${stale}`);
+  assert.deepEqual({...up.fields}, diagonalB,
+    `B2 back up repairs the stale chain ${stale}`);
+  assert.equal(up.layout.note, '', `the repaired diagonal is not custom (${stale})`);
+}
 
 // Label moves. A gesture is the output letter and the block's shift in boxes.
 function move(fields, gesture) {

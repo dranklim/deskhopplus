@@ -917,7 +917,165 @@ static void test_virtual_desktops_remain_local(void) {
           "do_screen_switch did not return locally to the border-adjacent monitor");
 }
 
+/* A Windows chain crossing from the main screen relies on the next relative
+   report to move the cursor across when the two screens overlap in rows. When
+   the next screen hangs wholly above or below it there is no row to cross on,
+   so the helper places the cursor on its facing edge instead (#323). */
+static void test_windows_chain_crossing_on_rows_that_do_not_meet(void) {
+    device_t state = side_by_side_state();
+    state.config.output[0].os = WINDOWS;
+    state.config.output[0].screen_count = 2;
+    state.config.output[0].screen_index = 1;
+    state.config.output[0].chain_direction = DH_DIRECTION_RIGHT;
+    state.config.output[0].monitor_size[0] = (dh_monitor_size_t){2048, 1152};
+    state.config.output[0].monitor_size[1] = (dh_monitor_size_t){1920, 1200};
+    state.config.output[0].monitor_offset[1] = -1396;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = MAX_SCREEN_COORD / 2;
+    seam_ranges_answer_their_border(&state);
+    global_state = state;
+    placements = 0;
+
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.config.output[0].screen_index == 2 && state.relative_mouse,
+          "Windows chain forward did not select the second screen");
+    CHECK(placements == 1 && placed_output == 0 && placed_screen == 2 &&
+              placed_border == DH_DIRECTION_LEFT,
+          "a second screen hanging above did not get a helper placement on its facing edge");
+
+    /* Level screens of the same size still cross on the next relative report:
+       the helper must not jump the cursor for an ordinary chain walk (#317). */
+    state = side_by_side_state();
+    state.config.output[0].os = WINDOWS;
+    state.config.output[0].screen_count = 2;
+    state.config.output[0].screen_index = 1;
+    state.config.output[0].chain_direction = DH_DIRECTION_RIGHT;
+    state.config.output[0].monitor_size[0] = (dh_monitor_size_t){2048, 1152};
+    state.config.output[0].monitor_offset[1] = 0;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = MAX_SCREEN_COORD / 2;
+    seam_ranges_answer_their_border(&state);
+    global_state = state;
+    placements = 0;
+
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.config.output[0].screen_index == 2 && state.relative_mouse,
+          "Windows chain forward did not select the second aligned screen");
+    CHECK(placements == 0 && state.chain_place_pending == DH_DIRECTION_RIGHT,
+          "a level Windows chain crossing placed before the next push could cross");
+}
+
+/* The reporter's desk has hidden Advanced geometry fields left at zero, so the
+   board cannot tell screens apart. A chain crossing onto a relative Windows
+   screen waits for the next push along the chain; across-chain motion leaves
+   it waiting, and the push asks the helper to place the cursor and reads it
+   back before motion resumes. */
+static void test_windows_unknown_chain_places_on_the_next_push(void) {
+    device_t state = side_by_side_state();
+    state.active_output = 0;
+    state.config.output[0].os = WINDOWS;
+    state.config.output[0].screen_count = 2;
+    state.config.output[0].screen_index = 1;
+    state.config.output[0].chain_direction = DH_DIRECTION_RIGHT;
+    state.relative_mouse = false;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 12345;
+    seam_ranges_answer_their_border(&state);
+    global_state = state;
+    placement_query_available = true;
+    placements = 0;
+    emitted_count = 0;
+
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.config.output[0].screen_index == 2 && state.relative_mouse &&
+              placements == 0 && state.chain_place_pending == DH_DIRECTION_RIGHT,
+          "unknown-geometry Windows chain crossing placed before the next push");
+
+    mouse_values_t across = {.move_y = -10};
+    const int16_t before_y = state.pointer_y;
+    CHECK(update_mouse_position(&state, &across) == NONE && state.pointer_y != before_y &&
+              across.move_y == -10 && state.chain_place_pending == DH_DIRECTION_RIGHT &&
+              placements == 0,
+          "across-chain movement did not leave the pending placement waiting");
+
+    mouse_values_t forward = {.move_x = 10};
+    CHECK(update_mouse_position(&state, &forward) == NONE && forward.move_x == 0 &&
+              placements == 1 && placed_output == 0 && placed_screen == 2 &&
+              placed_chain == DH_DIRECTION_RIGHT && placed_border == DH_DIRECTION_LEFT &&
+              state.cursor_crossing.kind == CURSOR_CROSSING_CHAIN_PLACEMENT &&
+              state.chain_place_pending == DH_DIRECTION_NONE,
+          "push along the chain did not ask the helper to place the cursor");
+    const uint16_t expected = (uint16_t)(
+        ((uint32_t)state.pointer_y * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
+        MAX_SCREEN_COORD);
+    CHECK(placed_position == expected,
+          "deferred Windows chain placement did not keep the across-chain coordinate");
+    const int16_t along = (int16_t)(
+        ((uint32_t)placed_position * MAX_SCREEN_COORD + 32767u) / DH_SEAM_POSITION_MAX);
+    CHECK(apply_helper_cursor_position(&state, 0, 2, MIN_SCREEN_COORD, along,
+                                       placement_query_id),
+          "deferred Windows chain placement readback was refused");
+    CHECK(state.pointer_x == MIN_SCREEN_COORD && state.pointer_y == along &&
+              state.config.output[0].screen_index == 2,
+          "deferred Windows chain placement readback did not sync the estimate");
+    mouse_crossing_task(&state, 1);
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_IDLE,
+          "deferred Windows chain placement stayed in flight after readback");
+
+    mouse_values_t next = {.move_x = 10};
+    CHECK(update_mouse_position(&state, &next) == NONE && next.move_x == 10 &&
+              state.pointer_x > MIN_SCREEN_COORD,
+          "motion stayed held after the helper confirmed placement");
+
+    /* Pushing back along the chain forgets the pending placement. */
+    state = side_by_side_state();
+    state.active_output = 0;
+    state.config.output[0].os = WINDOWS;
+    state.config.output[0].screen_count = 2;
+    state.config.output[0].screen_index = 1;
+    state.config.output[0].chain_direction = DH_DIRECTION_RIGHT;
+    state.relative_mouse = false;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 12345;
+    seam_ranges_answer_their_border(&state);
+    global_state = state;
+    placement_query_available = true;
+    placements = 0;
+    do_screen_switch(&state, RIGHT);
+    mouse_values_t back = {.move_x = -10};
+    (void)update_mouse_position(&state, &back);
+    CHECK(state.chain_place_pending == DH_DIRECTION_NONE && placements == 0,
+          "a push back along the chain placed the cursor instead of forgetting the pending placement");
+
+    /* A helper that never answers releases motion without crossing. */
+    state = side_by_side_state();
+    state.active_output = 0;
+    state.config.output[0].os = WINDOWS;
+    state.config.output[0].screen_count = 2;
+    state.config.output[0].screen_index = 1;
+    state.config.output[0].chain_direction = DH_DIRECTION_RIGHT;
+    state.relative_mouse = false;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 12345;
+    seam_ranges_answer_their_border(&state);
+    global_state = state;
+    placement_query_available = true;
+    placements = 0;
+    do_screen_switch(&state, RIGHT);
+    forward = (mouse_values_t){.move_x = 10};
+    (void)update_mouse_position(&state, &forward);
+    mouse_crossing_task(&state, 30000);
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_IDLE &&
+              state.config.output[0].screen_index == 2,
+          "timed-out deferred Windows chain placement forced a crossing or stayed stuck");
+    next = (mouse_values_t){.move_x = 10};
+    CHECK(update_mouse_position(&state, &next) == NONE && next.move_x == 10,
+          "timed-out deferred Windows chain placement kept holding motion");
+    placement_query_available = false;
+}
+
 static void test_windows_chain_back_waits_for_the_os_cursor_edge(void) {
+
     device_t state = side_by_side_state();
     state.config.output[0].os = WINDOWS;
     state.config.output[0].screen_index = 2;
@@ -1565,6 +1723,8 @@ int main(void) {
     test_helper_arrival_does_not_walk();
     test_update_and_switch_at_the_public_mouse_seam();
     test_virtual_desktops_remain_local();
+    test_windows_chain_crossing_on_rows_that_do_not_meet();
+    test_windows_unknown_chain_places_on_the_next_push();
     test_windows_chain_back_waits_for_the_os_cursor_edge();
     test_windows_chain_readback_timeout_does_not_force_a_crossing();
     test_windows_chain_timeout_brings_the_pointer_back_on_screen();

@@ -92,6 +92,8 @@ static bool select_cursor_screen(device_t *state, uint8_t output, uint8_t screen
     if (output > OUTPUT_B || output != state->active_output || screen == 0 ||
         screen > state->config.output[output].screen_count)
         return false;
+    if (state->config.output[output].screen_index != screen)
+        state->chain_place_pending = DH_DIRECTION_NONE;
     state->config.output[output].screen_index = screen;
     const uint8_t os = state->config.output[output].os;
     state->relative_mouse = os == WINDOWS && screen > 1;
@@ -147,6 +149,39 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
     if (query_id == 0 && screen != state->config.output[output].screen_index) {
         cursor_crossing_exit();
         return false;
+    }
+    /* A deferred Windows chain placement: the helper has put the cursor on
+       the far screen (or told us where it really is) and answered the query
+       that followed the PLACE. Take the answer as the estimate, in the pixel
+       the helper placed when its size is known (#323), and release motion. */
+    if (crossing->kind == CURSOR_CROSSING_CHAIN_PLACEMENT) {
+        if (!select_cursor_screen(state, output, screen)) {
+            cursor_crossing_exit();
+            return false;
+        }
+        state->pointer_x = x;
+        state->pointer_y = y;
+        if (screen == crossing->target_screen) {
+            const bool vertical_travel =
+                dh_direction_is_vertical((dh_direction_t)crossing->direction);
+            const int32_t span =
+                dh_screen_pixels(&state->config.output[output], !vertical_travel, screen);
+            if (span > 0) {
+                const int32_t px = dh_place_along(crossing->target_position, span);
+                const int16_t units = (int16_t)(
+                    (px * (MAX_SCREEN_COORD + 1) + span - 1) / span);
+                if (vertical_travel)
+                    state->pointer_x = units;
+                else
+                    state->pointer_y = units;
+            }
+        }
+        crossing->phase = CURSOR_CROSSING_REANCHORED;
+        const uint8_t direction = crossing->direction;
+        cursor_crossing_exit();
+        cursor_trace_event(state, DH_CURSOR_TRACE_RESPONSE, query_id, x, y, direction,
+                           DH_MOUSE_TRANSITION_NONE);
+        return true;
     }
     /* A screen of this same computer has taken the cursor: in Windows a
        relative cursor is moved by counts, and the second monitor's left edge
@@ -450,6 +485,9 @@ static void keep_chain_perp(device_t *state, const output_t *output, uint32_t to
 
 static void switch_virtual_desktop(device_t *state, output_t *output, int new_index, int direction) {
     const dh_mouse_coordinates_t pointer = {.x = state->pointer_x, .y = state->pointer_y};
+    const uint32_t source_screen = (uint32_t)output->screen_index;
+    const int32_t source_across = dh_mouse_along_seam((dh_direction_t)direction, pointer);
+    const bool chain_vertical = dh_direction_is_vertical((dh_direction_t)direction);
     switch (output->os) {
         case MACOS:
             walk_one_screen(state, pointer, direction);
@@ -500,7 +538,44 @@ static void switch_virtual_desktop(device_t *state, output_t *output, int new_in
     state->pointer_y = (int16_t)entry.y;
     keep_chain_perp(state, output, (uint32_t)new_index,
                     dh_direction_is_vertical((dh_direction_t)direction));
-    (void)select_cursor_screen(state, (uint8_t)output->number, (uint8_t)new_index);
+    const bool selected =
+        select_cursor_screen(state, (uint8_t)output->number, (uint8_t)new_index);
+    /* A Windows monitor hung wholly above or below its neighbour shares no row
+       it can cross on, so the next relative report cannot move the cursor onto
+       it: Windows stops the cursor at the edge it is on. With the helper on,
+       place it on the far screen's facing edge, the way a seam crossing does,
+       and start the relative estimate at the pixel the helper placed it on
+       (#323). When the board's geometry cannot prove the rows are apart, the
+       placement waits for the next push along the chain: an aligned pair
+       crosses on that report by itself, so the helper stays out of the way of
+       an ordinary chain walk (#317), and a push across the chain places it
+       then. Without the helper switch_virtual_desktop() has already walked it. */
+    if (selected && state->relative_mouse && output->os == WINDOWS &&
+        channel_output_helper_present((uint8_t)output->number)) {
+        if (!dh_screen_chain_shares_row(output, source_screen, (uint32_t)new_index,
+                                        chain_vertical, source_across)) {
+            const int32_t along = chain_vertical ? state->pointer_x : state->pointer_y;
+            const uint16_t position = (uint16_t)(
+                ((uint32_t)along * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
+                MAX_SCREEN_COORD);
+            channel_place_cursor((uint8_t)output->number, (uint8_t)new_index,
+                                 output->chain_direction,
+                                 (uint8_t)dh_opposite_direction((dh_direction_t)direction),
+                                 position);
+            const int32_t span = dh_screen_pixels(output, !chain_vertical, (uint32_t)new_index);
+            if (span) {
+                const int32_t px = dh_place_along(position, span);
+                const int16_t units = (int16_t)(
+                    (px * (MAX_SCREEN_COORD + 1) + span - 1) / span);
+                if (chain_vertical)
+                    state->pointer_x = units;
+                else
+                    state->pointer_y = units;
+            }
+        } else {
+            state->chain_place_pending = (uint8_t)direction;
+        }
+    }
 }
 
 #define ACCEL_POINTS 7
@@ -754,6 +829,68 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
         values->move_y = 0;
         state->mouse_buttons = values->buttons;
         return NONE;
+    }
+
+    /* A chain crossing onto a relative Windows screen whose geometry cannot
+       prove the rows are apart (#317). Keep the estimate until the user moves
+       along the chain: a push across the chain asks the helper to place the
+       cursor on the far edge and reads it back before motion resumes, while
+       motion across the chain leaves the pending placement for later. An
+       opposite push means the user is going back, so forget it. */
+    if (state->chain_place_pending != DH_DIRECTION_NONE) {
+        const uint8_t pending = state->chain_place_pending;
+        output_t *pending_output = &state->config.output[state->active_output];
+        if (!state->relative_mouse || pending_output->os != WINDOWS ||
+            pending_output->screen_index < 2 ||
+            !channel_output_helper_present((uint8_t)pending_output->number)) {
+            state->chain_place_pending = DH_DIRECTION_NONE;
+        } else {
+            const bool vertical = dh_direction_is_vertical((dh_direction_t)pending);
+            const int32_t along_move = vertical ? values->move_y : values->move_x;
+            const int32_t across_move = vertical ? values->move_x : values->move_y;
+            const bool forward = pending == RIGHT || pending == BOTTOM ? along_move > 0
+                                                                       : along_move < 0;
+            const bool backward = pending == RIGHT || pending == BOTTOM ? along_move < 0
+                                                                        : along_move > 0;
+            if (forward && unsigned_magnitude(along_move) >= unsigned_magnitude(across_move)) {
+                const int32_t along =
+                    vertical ? state->pointer_x : state->pointer_y;
+                const uint16_t position = (uint16_t)(
+                    ((uint32_t)along * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
+                    MAX_SCREEN_COORD);
+                const uint8_t query_id = next_cursor_query_id(state);
+                cursor_crossing_enter();
+                state->cursor_crossing = (cursor_crossing_t){
+                    .phase = CURSOR_CROSSING_WAITING,
+                    .kind = CURSOR_CROSSING_CHAIN_PLACEMENT,
+                    .direction = pending,
+                    .output = state->active_output,
+                    .query_id = query_id,
+                    .target_screen = pending_output->screen_index,
+                    .target_position = position,
+                    .started_us = time_us_32(),
+                };
+                cursor_crossing_exit();
+                state->chain_place_pending = DH_DIRECTION_NONE;
+                if (channel_place_cursor_correlated(
+                        state->active_output, pending_output->screen_index,
+                        pending_output->chain_direction,
+                        (uint8_t)dh_opposite_direction((dh_direction_t)pending),
+                        position, query_id)) {
+                    values->move_x = 0;
+                    values->move_y = 0;
+                    state->mouse_buttons = values->buttons;
+                    return NONE;
+                }
+                cursor_crossing_enter();
+                if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+                    state->cursor_crossing.query_id == query_id)
+                    cursor_crossing_clear(state);
+                cursor_crossing_exit();
+            } else if (backward && unsigned_magnitude(along_move) >= unsigned_magnitude(across_move)) {
+                state->chain_place_pending = DH_DIRECTION_NONE;
+            }
+        }
     }
 
     /* An overshoot kept for a relative chain switch (below) is spent by
@@ -1164,12 +1301,14 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
  * screen, so that is where its cursor will be; macOS keeps the screen it was
  * left on. Either way relative mode follows that screen (#310). */
 void cursor_output_switched(device_t *state) {
+    state->chain_place_pending = DH_DIRECTION_NONE;
     const output_t *output = &state->config.output[state->active_output];
     (void)select_cursor_screen(state, state->active_output,
                                output->os == WINDOWS ? 1 : (uint8_t)output->screen_index);
 }
 
 void do_screen_switch(device_t *state, int direction) {
+    state->chain_place_pending = DH_DIRECTION_NONE;
     cursor_crossing_enter();
     /* A screen sync is a question, not a crossing in flight: a push that does
        cross while its answer is out must not be swallowed. */
@@ -1246,6 +1385,14 @@ void mouse_crossing_task(device_t *state, uint32_t now_us) {
     const cursor_crossing_kind_t kind = crossing->kind;
     const uint8_t target_screen = crossing->target_screen;
     const bool unconfirmed_chain = kind == CURSOR_CROSSING_CHAIN_REANCHOR && timed_out;
+    if (kind == CURSOR_CROSSING_CHAIN_PLACEMENT) {
+        cursor_crossing_clear(state);
+        cursor_crossing_exit();
+        if (timed_out)
+            cursor_trace_event(state, DH_CURSOR_TRACE_TIMEOUT, timeout_query_id, 0, 0,
+                               timeout_direction, DH_MOUSE_TRANSITION_NONE);
+        return;
+    }
     if (kind == CURSOR_CROSSING_MACOS_PLACEMENT &&
         crossing->phase == CURSOR_CROSSING_REANCHORED) {
         cursor_crossing_clear(state);

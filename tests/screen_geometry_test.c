@@ -222,6 +222,66 @@ int main(void) {
           "the same screen keeps its coordinate");
 
 
+    /* ---- can relative motion on Windows cross the chain here? ---- */
+
+    /* The reported desk: B's screen 2 hangs wholly above its main screen, so
+       no row of one has pixels on the other; a relative report stops at the
+       edge and the helper has to place the cursor. */
+    output_t desk_b = {0};
+    desk_b.monitor_size[0] = (dh_monitor_size_t){2048, 1152};
+    desk_b.monitor_size[1] = (dh_monitor_size_t){1920, 1200};
+    desk_b.monitor_offset[1] = -1396;
+    check(!dh_screen_chain_shares_row(&desk_b, 1, 2, false, 0),
+          "a screen wholly above shares no row at its top");
+    check(!dh_screen_chain_shares_row(&desk_b, 1, 2, false, 16384),
+          "a screen wholly above shares no row in its middle");
+    check(!dh_screen_chain_shares_row(&desk_b, 1, 2, false, MAX_SCREEN_COORD),
+          "a screen wholly above shares no row at its bottom");
+    check(!dh_screen_chain_shares_row(&desk_b, 2, 1, false, 16384),
+          "and the same coming back down");
+
+    /* Screens of different sizes hung offset: only rows that are on the target
+       screen cross by relative motion. */
+    output_t offset_chain = {0};
+    offset_chain.monitor_size[0] = (dh_monitor_size_t){3840, 2160};
+    offset_chain.monitor_size[1] = (dh_monitor_size_t){2560, 1440};
+    offset_chain.monitor_offset[1] = 360;
+    check(!dh_screen_chain_shares_row(&offset_chain, 1, 2, false, 1024),
+          "a row above the lower screen cannot cross to it");
+    check(dh_screen_chain_shares_row(&offset_chain, 1, 2, false, 8192),
+          "a row 540 down the main screen is 180 down the lower screen");
+    check(!dh_screen_chain_shares_row(&offset_chain, 1, 2, false, 28672),
+          "a row below the lower screen cannot cross to it");
+    check(dh_screen_chain_shares_row(&offset_chain, 2, 1, false, 8192),
+          "and the lower screen's middle row is on the main screen");
+
+    /* A top/bottom chain carries x across it, and the widths and offsets are
+       what decide whether the columns overlap. */
+    output_t wide_chain = {0};
+    wide_chain.monitor_size[0] = (dh_monitor_size_t){1920, 1080};
+    wide_chain.monitor_size[1] = (dh_monitor_size_t){1280, 1080};
+    wide_chain.monitor_offset[1] = 200;
+    check(!dh_screen_chain_shares_row(&wide_chain, 1, 2, true, 1024),
+          "a column left of the narrower screen cannot cross to it");
+    check(dh_screen_chain_shares_row(&wide_chain, 1, 2, true, 8192),
+          "a column 480 across the main screen is 280 across the narrower one");
+    check(!dh_screen_chain_shares_row(&wide_chain, 1, 2, true, 30000),
+          "a column right of the narrower screen cannot cross to it");
+
+    /* No sizes saved: keep the old behaviour rather than place blindly. */
+    output_t unknown_sizes = {0};
+    check(dh_screen_chain_shares_row(&unknown_sizes, 1, 2, false, 0) &&
+              dh_screen_chain_shares_row(&unknown_sizes, 1, 2, false, MAX_SCREEN_COORD),
+          "geometry unknown leaves the relative crossing as it was");
+
+    /* A main size alone does not prove the second screen level: its size and
+       offset sat at their defaults in every configuration written before the
+       per-screen fields existed. */
+    output_t implicit_second = {0};
+    implicit_second.monitor_size[0] = (dh_monitor_size_t){2048, 1152};
+    check(dh_screen_chain_shares_row(&implicit_second, 1, 2, false, 16384),
+          "a second screen without a size of its own is still unknown");
+
     /* ---- across the seam between the two computers (#29) ---- */
 
     output_t left = {0}, right = {0};

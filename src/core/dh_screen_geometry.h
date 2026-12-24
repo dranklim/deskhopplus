@@ -51,6 +51,26 @@ int32_t dh_screen_chain_keep(const output_t *output, uint32_t from_screen, uint3
                              bool chain_vertical, int32_t units);
 
 /*
+ * Can the OS carry the cursor from one screen of a chain to the next with a
+ * relative report at this coordinate?
+ *
+ * Windows only moves a relatively driven cursor onto a neighbour of the screen
+ * it is on; a report along the chain stops at the edge when the next screen has
+ * no pixels at the cursor's coordinate across the chain. Two screens hung
+ * wholly above and below one another share no row, so a cursor on one cannot be
+ * moved to the other by relative motion at all, and the caller has to place it.
+ *
+ * `units` is the coordinate across the chain on `from_screen`, before
+ * dh_screen_chain_keep carries it. True is also returned when either screen
+ * has no size of its own, because default sizes and a default offset of 0
+ * cannot prove the screens are level: the caller then waits for the next
+ * report along the chain, as it does when the rows overlap, before asking the
+ * helper to place the cursor.
+ */
+bool dh_screen_chain_shares_row(const output_t *output, uint32_t from_screen,
+                                uint32_t to_screen, bool chain_vertical, int32_t units);
+
+/*
  * The coordinate to keep when a cursor slips off one screen of a computer onto
  * another of its screens without crossing a seam — the answer named the screen
  * the OS dropped the cursor on, and the user is following it there.

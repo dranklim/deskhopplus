@@ -60,6 +60,29 @@ int32_t dh_screen_chain_keep(const output_t *output, uint32_t from_screen, uint3
     return (int32_t)(kept > MAX_SCREEN_COORD ? MAX_SCREEN_COORD : kept);
 }
 
+bool dh_screen_chain_shares_row(const output_t *output, uint32_t from_screen,
+                                uint32_t to_screen, bool chain_vertical, int32_t units) {
+    const uint32_t from = screen_index_of(from_screen);
+    const uint32_t to = screen_index_of(to_screen);
+    if (from == to)
+        return true;
+    /* Only sizes the configuration holds for both screens prove anything:
+       a screen left at 0 falls back to the main screen's size, and the
+       default offset is also 0, so it cannot say whether the screens are
+       level or hung above/below one another. */
+    const dh_monitor_size_t *from_size = &output->monitor_size[from];
+    const dh_monitor_size_t *to_size = &output->monitor_size[to];
+    if (!from_size->width || !from_size->height || !to_size->width || !to_size->height)
+        return true;
+    const bool across = !chain_vertical;
+    const uint16_t from_px = across ? from_size->height : from_size->width;
+    const uint16_t to_px = across ? to_size->height : to_size->width;
+    const int64_t global = (int64_t)output->monitor_offset[from] +
+                           (int64_t)units * from_px / SCREEN_UNITS;
+    const int64_t local = global - output->monitor_offset[to];
+    return local >= 0 && local < to_px;
+}
+
 int32_t dh_screen_slip_keep(const output_t *output, uint32_t from_screen, uint32_t to_screen,
                             bool chain_vertical, int32_t units, uint8_t mode) {
     const uint32_t from = screen_index_of(from_screen);

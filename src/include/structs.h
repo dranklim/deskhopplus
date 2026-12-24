@@ -87,6 +87,10 @@ typedef enum {
     CURSOR_CROSSING_SOURCE_REANCHOR = 0,
     CURSOR_CROSSING_CHAIN_REANCHOR,
     CURSOR_CROSSING_MACOS_PLACEMENT,
+    /* A Windows chain crossing onto a relative screen waits for the next push
+       along the chain, asks the helper to place the cursor on the far edge and
+       reads it back before letting motion resume. */
+    CURSOR_CROSSING_CHAIN_PLACEMENT,
     /* A push at an edge that answers nothing, in relative mode: asks the
        helper which screen the cursor is really on, and crosses from there if
        the push becomes a crossing once the screen is right. It never places
@@ -215,6 +219,7 @@ typedef struct {
     uint8_t output_arrival_guard;
     uint16_t output_arrival_reverse;
     uint8_t next_cursor_query_id;
+    uint8_t chain_place_pending; /* DH_DIRECTION_NONE or the chord a chain crossing waits on */
 
     /* Sleep sync's sender side (#287), plus the other computer's sleep as
        its heartbeat tells it (#304): sleep_sync_task (core 1) and

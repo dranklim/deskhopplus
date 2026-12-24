@@ -43,6 +43,7 @@ typedef enum {
     CURSOR_CROSSING_SOURCE_REANCHOR = 0,
     CURSOR_CROSSING_CHAIN_REANCHOR,
     CURSOR_CROSSING_MACOS_PLACEMENT,
+    CURSOR_CROSSING_CHAIN_PLACEMENT,
     CURSOR_CROSSING_SCREEN_SYNC,
 } cursor_crossing_kind_t;
 
@@ -83,6 +84,7 @@ typedef struct {
     uint8_t output_arrival_guard;
     uint16_t output_arrival_reverse;
     uint8_t next_cursor_query_id;
+    uint8_t chain_place_pending;
 } device_t;
 
 typedef enum {
