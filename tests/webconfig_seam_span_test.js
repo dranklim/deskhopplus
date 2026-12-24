@@ -80,6 +80,30 @@ context.setSeamSpan(1, 0.75, 0.25);
 assert.equal(pattern(fields()), '16384-49151 | 16384-49151',
   'the ends are ordered (0.75 of 65535 rounds to 49151)');
 
+// The reported diagonal desk: A2 | A main | B2 over B main. Seam 1 is B2's
+// left edge against A main's right (A main's upper half crosses to A); the
+// other half of that edge is B's own chain back to B main. Trimming seam 1 to
+// its upper half must leave the layout in the same place and seam 2 whole.
+const diagonal = {11:2, 41:2, 98:1, 99:2, 17:2, 47:1,
+  207:1, 208:2, 209:5, 210:1, 211:1, 212:2, 213:1, 214:4, 215:1, 216:1,
+  140:1, 141:0, 142:65535, 143:1, 144:0, 145:65535,
+  152:2, 153:0, 154:65535, 155:1, 156:0, 157:65535,
+  217:2, 218:5, 221:1, 222:4};
+setFields(diagonal);
+context.setSeamSpan(1, 0, 0.5);
+const diagonalHalf = fields();
+assert.equal(`${diagonalHalf[141]}-${diagonalHalf[142]} | ${diagonalHalf[153]}-${diagonalHalf[154]}`,
+  '0-32768 | 0-32768', 'upper half of the B2/A main seam writes both sides');
+assert.equal(`${diagonalHalf[144]}-${diagonalHalf[145]} | ${diagonalHalf[156]}-${diagonalHalf[157]}`,
+  '0-65535 | 0-65535', 'the other seam stays whole');
+const diagonalLayout = context.layoutFromFields(diagonalHalf);
+assert.deepEqual(JSON.parse(JSON.stringify(diagonalLayout.outputs.map(o => o.monitors))),
+  [[{number:1, x:1, y:0}, {number:2, x:0, y:0}],
+   [{number:1, x:1, y:1}, {number:2, x:2, y:0}]],
+  'trimming the seam does not move the boxes');
+assert.deepEqual(JSON.parse(JSON.stringify(diagonalLayout.bands.map(b => [b.direction]))),
+  [[2], [5]], 'both seams remain');
+
 // A screen hung wholly above the other: the two sides' numbers are not the
 // same, because the part of each edge that faces the other is not in the same
 // place on both — and that is still one height, not a stretch.

@@ -160,9 +160,15 @@ static bool serve_the_helper(device_t *state, uint8_t output) {
             const dh_display_rect *r = &desk_rects[which];
             const uint16_t nx = normalized(cursor_px, r->x, r->width);
             const uint16_t ny = normalized(cursor_py, r->y, r->height);
-            printf("    helper answers: screen=%d x=%u y=%u (pixel %d,%d)\n", which + 1, nx, ny,
-                   cursor_px, cursor_py);
-            (void)apply_helper_cursor_position(state, output, (uint8_t)(which + 1), nx, ny,
+            /* channel_lifecycle_position() maps the helper's 0..65535 answer
+               onto the board's 0..32767 pointer units before applying it. */
+            const int16_t bx = (int16_t)(((uint32_t)nx * MAX_SCREEN_COORD + 32767u) /
+                                         DH_SEAM_POSITION_MAX);
+            const int16_t by = (int16_t)(((uint32_t)ny * MAX_SCREEN_COORD + 32767u) /
+                                         DH_SEAM_POSITION_MAX);
+            printf("    helper answers: screen=%d x=%u y=%u (board %d,%d pixel %d,%d)\n",
+                   which + 1, nx, ny, bx, by, cursor_px, cursor_py);
+            (void)apply_helper_cursor_position(state, output, (uint8_t)(which + 1), bx, by,
                                                query_id);
             did_work = true;
         }
@@ -231,10 +237,22 @@ struct landing {
 };
 
 /* The user's own move: the cursor is on B's second screen, at `height` of that
-   edge, and they slide left off it. */
-static struct landing slide_left_off_screen_two(uint16_t seam_end, uint16_t a_seam_end, uint8_t mode,
-                                                int height, bool print) {
+   edge, and they slide left off it. `windows_slips` chooses what the helper
+   finds when it answers: the main screen after Windows dropped the relative
+   cursor there, or the second screen when the screens share no row and the
+   relative push stopped at the edge it was already on. */
+static struct landing slide_left_off_screen_two_from(uint16_t seam_end, uint16_t a_seam_end,
+                                                     uint8_t mode, int height, bool print,
+                                                     bool windows_slips, bool known_geometry) {
     device_t state = desk(seam_end, a_seam_end, mode);
+    if (!known_geometry) {
+        state.config.output[0].monitor_size[0] = (dh_monitor_size_t){0, 0};
+        state.config.output[0].monitor_size[1] = (dh_monitor_size_t){0, 0};
+        state.config.output[1].monitor_size[0] = (dh_monitor_size_t){0, 0};
+        state.config.output[1].monitor_size[1] = (dh_monitor_size_t){0, 0};
+        state.config.output[0].monitor_offset[1] = 0;
+        state.config.output[1].monitor_offset[1] = 0;
+    }
     state.pointer_x = 0;
     state.pointer_y = (int16_t)height;
 
@@ -252,9 +270,11 @@ static struct landing slide_left_off_screen_two(uint16_t seam_end, uint16_t a_se
                       (int)state.cursor_crossing.phase, state.active_output,
                       state.config.output[1].screen_index);
 
-    /* Windows has already put the cursor on the main monitor's top-right by the
-       time the helper answers (the log's own answers). */
-    if (state.cursor_crossing.phase == CURSOR_CROSSING_WAITING)
+    /* When the relative push could slip onto the main monitor, Windows has
+       already put the cursor on its top-right by the time the helper answers
+       (the log's own answers). When the screens share no row, the cursor
+       stayed on the second screen at the edge it was pushed against. */
+    if (windows_slips && state.cursor_crossing.phase == CURSOR_CROSSING_WAITING)
         windows_slip_onto_main();
 
     for (int round = 0; round < 8; round++) {
@@ -277,6 +297,11 @@ static struct landing slide_left_off_screen_two(uint16_t seam_end, uint16_t a_se
         printf("    -> lands on output %c screen %d at pixel %d,%d (%s)\n", out.output ? 'B' : 'A',
                out.screen, out.px, out.py, which < 0 ? "off every monitor" : "on a monitor");
     return out;
+}
+
+static struct landing slide_left_off_screen_two(uint16_t seam_end, uint16_t a_seam_end,
+                                                uint8_t mode, int height, bool print) {
+    return slide_left_off_screen_two_from(seam_end, a_seam_end, mode, height, print, true, true);
 }
 
 /* ---- what the desk asked for --------------------------------------------- */
@@ -482,6 +507,60 @@ static void b_main_right_reaches_b_screen_two(void) {
                 screen_of_cursor() + 1, cursor_px, cursor_py), failures++;
 }
 
+/* When the second screen hangs wholly above the main one, Windows cannot walk
+   the relative cursor from one to the other with a left push: the cursor stops
+   on the second screen's left edge. The lower part of the edge belongs to B's
+   own main screen, so the board must take the chain back itself and place the
+   cursor on B's main right edge, spread out — not wait for a slip Windows
+   cannot make. */
+static void the_lower_part_returns_to_b_when_windows_cannot_slip(void) {
+    struct {
+        int height, low_row, high_row;
+    } cases[] = {
+        {MAX_SCREEN_COORD, 0, 4},
+        {24000, 200, 340},
+        {18000, 505, 560},
+    };
+    for (int i = 0; i < 3; i++) {
+        const struct landing landed = slide_left_off_screen_two_from(
+            DESK_SEAM_HALF, DESK_SEAM_HALF, DH_SLIP_MODE_MIRROR, cases[i].height, i == 2, false,
+            true);
+        if (landed.output != 1 || landed.screen != 1)
+            fprintf(stderr, "FAIL: height %d of the edge, with the cursor still on screen 2, "
+                            "did not land on B's main screen (output %c screen %d)\n",
+                    cases[i].height, landed.output ? 'B' : 'A', landed.screen),
+                failures++;
+        if (landed.py < cases[i].low_row || landed.py > cases[i].high_row)
+            fprintf(stderr, "FAIL: height %d of the edge, with the cursor still on screen 2, "
+                            "landed at row %d of B's main screen, not in rows %d..%d\n",
+                    cases[i].height, landed.py, cases[i].low_row, cases[i].high_row),
+                failures++;
+    }
+}
+
+/* The per-screen sizes and offsets can be left unset. The board cannot prove
+   the rows are apart then, but the chain back still needs to arrive on B's main
+   screen spread over its height, the same way the forward crossing does. */
+static void the_lower_part_spreads_without_saved_screen_sizes(void) {
+    const int heights[] = {MAX_SCREEN_COORD, 24000, 18000};
+    for (int i = 0; i < 3; i++) {
+        const struct landing landed = slide_left_off_screen_two_from(
+            DESK_SEAM_HALF, DESK_SEAM_HALF, DH_SLIP_MODE_MIRROR, heights[i], i == 1, false,
+            false);
+        const int wanted = heights[i] * (DESK_MAIN_H - 1) / MAX_SCREEN_COORD;
+        if (landed.output != 1 || landed.screen != 1)
+            fprintf(stderr, "FAIL: height %d without saved screen sizes did not land on B's "
+                            "main screen (output %c screen %d)\n",
+                    heights[i], landed.output ? 'B' : 'A', landed.screen),
+                failures++;
+        if (landed.py < wanted - 8 || landed.py > wanted + 8)
+            fprintf(stderr, "FAIL: height %d without saved screen sizes landed at row %d of B's "
+                            "main screen, not near row %d\n",
+                    heights[i], landed.py, wanted),
+                failures++;
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--table") == 0) {
         /* Both sides of the seam, or the default pair; and which height setting. */
@@ -499,6 +578,8 @@ int main(int argc, char **argv) {
 
     the_upper_part_of_the_edge_crosses_to_a();
     the_lower_part_of_the_edge_stays_on_b();
+    the_lower_part_returns_to_b_when_windows_cannot_slip();
+    the_lower_part_spreads_without_saved_screen_sizes();
     the_other_two_height_settings();
     the_segment_edge_decides();
     the_two_sides_of_a_seam_must_be_the_same_segment();

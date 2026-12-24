@@ -229,8 +229,16 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
         const bool relative_slip = state->relative_mouse &&
                                    channel_output_helper_present((uint8_t)(1 - output)) &&
                                    under_a_seam;
-        if (relative_slip ||
-            position_is_on_the_far_edge(crossing, x, y, state->config.jump_threshold)) {
+        /* A relative screen outside its seam is the user sliding off onto this
+           computer's own main screen, and the answer saying so is the truth to
+           follow: the slip is placed at the edge and height the user was at.
+           The far-edge rule belongs to an absolute screen, or to a height the
+           seam covers — there the OS cursor is put back on the seam so the
+           crossing can finish. */
+        const bool far_edge_slip =
+            (!state->relative_mouse || under_a_seam) &&
+            position_is_on_the_far_edge(crossing, x, y, state->config.jump_threshold);
+        if (relative_slip || far_edge_slip) {
             if (relative_slip)
                 (void)channel_place_cursor(output, source->screen_index,
                                            source->chain_direction, slip_direction, position);
@@ -475,8 +483,17 @@ static dh_mouse_coordinates_t walk_landing(device_t *state, const output_t *outp
 static void keep_chain_perp(device_t *state, const output_t *output, uint32_t to_screen,
                             bool chain_vertical) {
     const int32_t units = chain_vertical ? state->pointer_x : state->pointer_y;
-    const int32_t kept = dh_screen_chain_keep(output, output->screen_index, to_screen,
-                                             chain_vertical, units);
+    const uint32_t from_screen = output->screen_index;
+    /* Screens that hang wholly above or below one another share no row the OS
+       can carry: use the same height setting a slip between them uses, so the
+       cursor is spread over the screen that took it instead of collapsing to
+       one row. Screens with rows in common keep dh_screen_chain_keep's exact
+       row. */
+    const int32_t kept =
+        dh_screen_chain_shares_row(output, from_screen, to_screen, chain_vertical, units)
+            ? dh_screen_chain_keep(output, from_screen, to_screen, chain_vertical, units)
+            : dh_screen_slip_keep(output, from_screen, to_screen, chain_vertical, units,
+                                  state->config.seam_slip_mode);
     if (chain_vertical)
         state->pointer_x = (int16_t)kept;
     else
@@ -488,6 +505,7 @@ static void switch_virtual_desktop(device_t *state, output_t *output, int new_in
     const uint32_t source_screen = (uint32_t)output->screen_index;
     const int32_t source_across = dh_mouse_along_seam((dh_direction_t)direction, pointer);
     const bool chain_vertical = dh_direction_is_vertical((dh_direction_t)direction);
+    const bool was_relative = state->relative_mouse;
     switch (output->os) {
         case MACOS:
             walk_one_screen(state, pointer, direction);
@@ -550,9 +568,12 @@ static void switch_virtual_desktop(device_t *state, output_t *output, int new_in
        crosses on that report by itself, so the helper stays out of the way of
        an ordinary chain walk (#317), and a push across the chain places it
        then. Without the helper switch_virtual_desktop() has already walked it. */
-    if (selected && state->relative_mouse && output->os == WINDOWS &&
+    if (selected && output->os == WINDOWS &&
+        (was_relative || state->relative_mouse) &&
         channel_output_helper_present((uint8_t)output->number)) {
-        if (!dh_screen_chain_shares_row(output, source_screen, (uint32_t)new_index,
+        const bool back_to_absolute = was_relative && !state->relative_mouse;
+        if (back_to_absolute ||
+            !dh_screen_chain_shares_row(output, source_screen, (uint32_t)new_index,
                                         chain_vertical, source_across)) {
             const int32_t along = chain_vertical ? state->pointer_x : state->pointer_y;
             const uint16_t position = (uint16_t)(
@@ -572,7 +593,7 @@ static void switch_virtual_desktop(device_t *state, output_t *output, int new_in
                 else
                     state->pointer_y = units;
             }
-        } else {
+        } else if (state->relative_mouse) {
             state->chain_place_pending = (uint8_t)direction;
         }
     }
@@ -606,11 +627,41 @@ static uint8_t seam_target_screen(const output_t *output, int direction) {
     return 0;
 }
 
-uint16_t get_jump_threshold(output_t *output, enum screen_pos_e direction) {
+/* A seam that covers only part of its edge blocks the rest of it. Where that
+   edge is also the way back along this computer's own chain, the uncovered part
+   is a chain crossing: the lower half of B's second screen going left belongs
+   to B's main screen, not to a refused output crossing. Returns the transition
+   itself, before the held-button rule keeps an output crossing from dragging a
+   window between computers: a chain crossing stays on this computer. */
+static dh_mouse_transition_t seam_or_chain_transition(const device_t *state,
+                                                      const output_t *output, int direction,
+                                                      dh_mouse_transition_t transition) {
+    if (transition != DH_MOUSE_TRANSITION_OUTPUT || output->screen_index <= 1 ||
+        (dh_direction_t)direction !=
+            dh_opposite_direction((dh_direction_t)output->chain_direction))
+        return transition;
+    const dh_mouse_coordinates_t pointer = {.x = state->pointer_x, .y = state->pointer_y};
+    const int32_t along = dh_mouse_along_seam((dh_direction_t)direction, pointer);
+    const uint16_t normalized = (uint16_t)(
+        ((uint32_t)along * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) / MAX_SCREEN_COORD);
+    const output_t *target = &state->config.output[1 - state->active_output];
+    dh_seam_entry_t ignored;
+    if (dh_seam_resolve_crossing(output->seam_ranges, target->seam_ranges, (uint8_t)direction,
+                                 output->screen_index, output->screen_count,
+                                 target->screen_count, normalized,
+                                 &ignored) == DH_SEAM_CROSSING_BLOCKED)
+        return DH_MOUSE_TRANSITION_CHAIN_BACK;
+    return transition;
+}
+
+static uint16_t jump_threshold_for(const device_t *state, output_t *output,
+                                   enum screen_pos_e direction) {
     const dh_mouse_layout_t layout = mouse_layout_for(output);
-    return dh_mouse_jump_threshold_for(&layout, output->screen_index, output->screen_count,
-                                       (dh_direction_t)direction,
-                                       global_state.config.jump_threshold);
+    const dh_mouse_transition_t transition = seam_or_chain_transition(
+        state, output, direction,
+        dh_mouse_transition_for(&layout, output->screen_index, output->screen_count,
+                                (dh_direction_t)direction));
+    return transition == DH_MOUSE_TRANSITION_OUTPUT ? state->config.jump_threshold : 0;
 }
 
 typedef struct {
@@ -626,9 +677,10 @@ static dh_mouse_transition_t actionable_transition_for(
         state->boot_mouse_mode[state->active_output])
         return DH_MOUSE_TRANSITION_NONE;
     const dh_mouse_layout_t layout = mouse_layout_for(output);
-    const dh_mouse_transition_t transition = dh_mouse_transition_for(
-        &layout, output->screen_index, output->screen_count,
-        (dh_direction_t)direction);
+    const dh_mouse_transition_t transition = seam_or_chain_transition(
+        state, output, direction,
+        dh_mouse_transition_for(&layout, output->screen_index, output->screen_count,
+                                (dh_direction_t)direction));
     return transition == DH_MOUSE_TRANSITION_OUTPUT && buttons
                ? DH_MOUSE_TRANSITION_NONE
                : transition;
@@ -683,6 +735,7 @@ static bool query_source_cursor(device_t *state, int direction,
 }
 
 static screen_boundary_crossing_t screen_boundary_crossing(
+    const device_t *state,
     output_t *output,
     int position,
     int offset,
@@ -693,7 +746,7 @@ static screen_boundary_crossing_t screen_boundary_crossing(
     if (offset == 0)
         return (screen_boundary_crossing_t){.direction = NONE};
 
-    const int threshold = get_jump_threshold(output, direction);
+    const int threshold = jump_threshold_for(state, output, direction);
     const int next_position = position + offset;
 
     if (next_position < MIN_SCREEN_COORD - threshold)
@@ -926,9 +979,9 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
                                               &state->windows_part_pixel[state->active_output][1]);
     }
     const screen_boundary_crossing_t horizontal =
-        screen_boundary_crossing(current, state->pointer_x, offset_x, LEFT, RIGHT);
+        screen_boundary_crossing(state, current, state->pointer_x, offset_x, LEFT, RIGHT);
     const screen_boundary_crossing_t vertical =
-        screen_boundary_crossing(current, state->pointer_y, offset_y, TOP, BOTTOM);
+        screen_boundary_crossing(state, current, state->pointer_y, offset_y, TOP, BOTTOM);
     bool horizontal_actionable =
         actionable_transition_for(state, current, horizontal.direction, values->buttons) !=
         DH_MOUSE_TRANSITION_NONE;

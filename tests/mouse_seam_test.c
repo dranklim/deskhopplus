@@ -1074,6 +1074,67 @@ static void test_windows_unknown_chain_places_on_the_next_push(void) {
     placement_query_available = false;
 }
 
+/* The upper half of a trimmed seam crosses to the other computer; the rest of
+   that edge is the way back along this computer's own chain. With the cursor
+   below the segment, the edge is a chain crossing (no jump threshold, and a
+   held button does not stop it), and the board places the cursor on its own
+   main screen's facing edge at the same height. */
+static void test_windows_split_seam_lower_half_takes_the_chain_back(void) {
+    device_t state = side_by_side_state();
+    state.active_output = 0;
+    state.config.output[0].os = WINDOWS;
+    state.config.output[0].screen_count = 2;
+    state.config.output[0].screen_index = 2;
+    state.config.output[0].chain_direction = DH_DIRECTION_RIGHT;
+    state.config.output[0].border_direction = DH_DIRECTION_LEFT;
+    state.config.output[0].border_screen = 2;
+    state.config.output[0].border_target_screen = 1;
+    state.config.output[0].seam_ranges[0] = (dh_seam_range_t){
+        .screen_index = 2, .direction = DH_DIRECTION_LEFT,
+        .start = 0, .end = 32768,
+    };
+    state.config.output[1].seam_ranges[0] = (dh_seam_range_t){
+        .screen_index = 1, .direction = DH_DIRECTION_RIGHT,
+        .start = 0, .end = 32768,
+    };
+    state.config.jump_threshold = 300;
+    state.relative_mouse = true;
+    state.pointer_x = MIN_SCREEN_COORD;
+    state.pointer_y = 20000;
+    global_state = state;
+    source_query_available = true;
+    source_queries = 0;
+    placements = 0;
+    mouse_values_t movement = {.move_x = -1, .buttons = 1};
+
+    const enum screen_pos_e direction = update_mouse_position(&state, &movement);
+    CHECK(direction == LEFT,
+          "lower part of a trimmed seam did not cross with the jump threshold out of the way");
+    CHECK(state.pointer_x < MIN_SCREEN_COORD,
+          "relative chain back did not keep its overshoot past the edge");
+
+    do_screen_switch(&state, direction);
+    CHECK(state.config.output[0].screen_index == 2 && state.relative_mouse &&
+              source_queries == 1 && placements == 0,
+          "lower-part seam crossing did not wait for the source cursor readback");
+    CHECK(apply_helper_cursor_position(&state, 0, 2, MIN_SCREEN_COORD, 20000,
+                                       source_query_id),
+          "source cursor still on screen 2 at the edge was refused");
+    mouse_crossing_task(&state, 1);
+
+    const uint16_t expected = (uint16_t)(
+        ((uint32_t)20000 * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) / MAX_SCREEN_COORD);
+    CHECK(state.config.output[0].screen_index == 1 && !state.relative_mouse,
+          "lower part of the seam did not chain back to the main screen");
+    CHECK(placements == 1 && placed_output == 0 && placed_screen == 1 &&
+              placed_chain == DH_DIRECTION_RIGHT && placed_border == DH_DIRECTION_RIGHT &&
+              placed_position == expected,
+          "chain-back did not place the cursor on the main screen's facing edge at that height");
+    CHECK(state.pointer_x == MAX_SCREEN_COORD && state.pointer_y == 20000,
+          "chain-back did not leave the estimate on the main screen at that height");
+    source_query_available = false;
+}
+
 static void test_windows_chain_back_waits_for_the_os_cursor_edge(void) {
 
     device_t state = side_by_side_state();
@@ -1725,6 +1786,7 @@ int main(void) {
     test_virtual_desktops_remain_local();
     test_windows_chain_crossing_on_rows_that_do_not_meet();
     test_windows_unknown_chain_places_on_the_next_push();
+    test_windows_split_seam_lower_half_takes_the_chain_back();
     test_windows_chain_back_waits_for_the_os_cursor_edge();
     test_windows_chain_readback_timeout_does_not_force_a_crossing();
     test_windows_chain_timeout_brings_the_pointer_back_on_screen();
