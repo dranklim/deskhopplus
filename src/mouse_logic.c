@@ -74,6 +74,32 @@ static bool position_confirms_pending_placement(const device_t *state, int16_t x
     }
 }
 
+/* A screen sync keeps the pointer coordinate along the queried edge in
+   target_position; this value marks a question whose pointer has moved since
+   it was asked, even if it came back to the same spot before the answer. */
+#define CURSOR_SYNC_STALE_POSITION UINT16_MAX
+
+/* Is the pointer still at the position a screen sync asked about? The push
+   that asked was clamped to that edge (it crossed nothing, so no overshoot was
+   kept), and the question was asked about that edge at that height. If the
+   pointer has moved along the edge, left it, or moved at all since, the user
+   has moved on and a late answer describes a moment that is over. */
+static bool position_is_at_the_queried_edge(const cursor_crossing_t *crossing, int16_t x,
+                                            int16_t y) {
+    if (crossing->target_position == CURSOR_SYNC_STALE_POSITION)
+        return false;
+    const bool vertical = dh_direction_is_vertical((dh_direction_t)crossing->direction);
+    if ((uint16_t)(vertical ? x : y) != crossing->target_position)
+        return false;
+    switch (crossing->direction) {
+        case LEFT: return x == MIN_SCREEN_COORD;
+        case RIGHT: return x == MAX_SCREEN_COORD;
+        case TOP: return y == MIN_SCREEN_COORD;
+        case BOTTOM: return y == MAX_SCREEN_COORD;
+        default: return false;
+    }
+}
+
 /* Is this a position on the edge of its screen that faces away from the way
    the cursor was travelling — where a cursor sits when the OS has just handed
    it to a screen of the same computer further back? */
@@ -100,16 +126,44 @@ static bool select_cursor_screen(device_t *state, uint8_t output, uint8_t screen
     return true;
 }
 
+/* A peer board's absolute mouse report moves this board's pointer. Take the
+   crossing lock and mark a waiting screen-sync question stale when the pointer
+   actually moved, so away-and-back peer movement cannot make its late answer
+   look fresh. */
+void cursor_set_pointer_from_peer(device_t *state, int16_t x, int16_t y) {
+    cursor_crossing_enter();
+    const bool moved = state->pointer_x != x || state->pointer_y != y;
+    state->pointer_x = x;
+    state->pointer_y = y;
+    if (moved && state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC) {
+        if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING)
+            state->cursor_crossing.target_position = CURSOR_SYNC_STALE_POSITION;
+        else if (state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED)
+            state->cursor_crossing.phase = CURSOR_CROSSING_CANCELLED;
+    }
+    cursor_crossing_exit();
+}
+
 bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t screen,
                                   int16_t x, int16_t y, uint8_t query_id) {
     if (output > OUTPUT_B)
         return false;
-    cursor_crossing_enter();
+    /* Serialize with an in-flight movement report on the other core: the
+       report computes from the pointer and may switch screens, so the answer
+       takes effect either before the report starts or after it finishes. */
+    for (;;) {
+        cursor_crossing_enter();
+        if (!state->mouse_report_active)
+            break;
+        cursor_crossing_exit();
+        sleep_us(1);
+    }
     cursor_crossing_t *crossing = &state->cursor_crossing;
     const cursor_crossing_phase_t phase = crossing->phase;
     if ((phase == CURSOR_CROSSING_WAITING &&
          (query_id == 0 || crossing->output != output || crossing->query_id != query_id)) ||
-        (query_id != 0 && phase != CURSOR_CROSSING_WAITING)) {
+        (query_id != 0 && phase != CURSOR_CROSSING_WAITING) ||
+        (query_id == 0 && phase != CURSOR_CROSSING_IDLE)) {
         cursor_crossing_exit();
         return false;
     }
@@ -127,12 +181,30 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
        A push that still answers nothing after the correction changes nothing at
        all, so the same report does not ask twice. */
     if (crossing->kind == CURSOR_CROSSING_SCREEN_SYNC) {
+        if (query_id == 0) {
+            cursor_crossing_exit();
+            return false;
+        }
+        if (!position_is_at_the_queried_edge(crossing, state->pointer_x, state->pointer_y)) {
+            /* The user has already moved off the edge or along it: a late
+               answer must not rewind the pointer to where Windows dropped the
+               cursor or replay the old push from a screen the cursor is not
+               on. Clear the question: an in-flight report must still apply. */
+            const uint8_t direction = crossing->direction;
+            *crossing = (cursor_crossing_t){.phase = CURSOR_CROSSING_IDLE};
+            cursor_crossing_exit();
+            cursor_trace_event(state, DH_CURSOR_TRACE_CANCEL, query_id, x, y, direction,
+                               DH_MOUSE_TRANSITION_NONE);
+            return true;
+        }
         const uint8_t before = state->config.output[output].screen_index;
         const bool moved = screen != before;
-        if (select_cursor_screen(state, output, screen)) {
-            state->pointer_x = x;
-            state->pointer_y = y;
+        if (!select_cursor_screen(state, output, screen)) {
+            cursor_crossing_exit();
+            return false;
         }
+        state->pointer_x = x;
+        state->pointer_y = y;
         crossing->phase = moved ? CURSOR_CROSSING_REANCHORED : CURSOR_CROSSING_CANCELLED;
         cursor_crossing_exit();
         cursor_trace_event(state, DH_CURSOR_TRACE_RESPONSE, query_id, x, y, crossing->direction,
@@ -696,11 +768,12 @@ static uint8_t next_cursor_query_id(device_t *state) {
     return state->next_cursor_query_id;
 }
 
-static bool query_source_cursor(device_t *state, int direction,
-                                dh_mouse_transition_t transition,
-                                cursor_crossing_kind_t kind) {
+/* The caller holds the crossing lock: every step stays atomic with the
+   check-and-cross that asked the question. */
+static bool query_source_cursor_locked(device_t *state, int direction,
+                                       dh_mouse_transition_t transition,
+                                       cursor_crossing_kind_t kind) {
     const uint8_t query_id = next_cursor_query_id(state);
-    cursor_crossing_enter();
     state->cursor_crossing = (cursor_crossing_t){
         .phase = CURSOR_CROSSING_WAITING,
         .kind = kind,
@@ -708,30 +781,40 @@ static bool query_source_cursor(device_t *state, int direction,
         .output = state->active_output,
         .query_id = query_id,
         .target_screen = (uint8_t)state->config.output[state->active_output].screen_index,
+        /* A screen sync remembers where along the queried edge it was asked:
+           an answer after the pointer moved along that edge is stale too. */
+        .target_position = kind == CURSOR_CROSSING_SCREEN_SYNC
+                               ? (uint16_t)(dh_direction_is_vertical((dh_direction_t)direction)
+                                                ? state->pointer_x
+                                                : state->pointer_y)
+                               : 0,
         .started_us = time_us_32(),
     };
-    cursor_crossing_exit();
     cursor_trace_event(state, DH_CURSOR_TRACE_QUERY, query_id, 0, 0,
                        (uint8_t)direction, (uint8_t)transition);
     const cursor_query_result_t result = channel_query_cursor(state->active_output, query_id);
     if (result != CURSOR_QUERY_UNAVAILABLE) {
-        if (result == CURSOR_QUERY_SENT) {
-            cursor_crossing_enter();
-            if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
-                state->cursor_crossing.query_id == query_id)
-                state->cursor_crossing.query_sent = true;
-            cursor_crossing_exit();
-        }
+        if (result == CURSOR_QUERY_SENT &&
+            state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+            state->cursor_crossing.query_id == query_id)
+            state->cursor_crossing.query_sent = true;
         return true;
     }
-    cursor_crossing_enter();
     if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
         state->cursor_crossing.query_id == query_id)
         cursor_crossing_clear(state);
-    cursor_crossing_exit();
     cursor_trace_event(state, DH_CURSOR_TRACE_CANCEL, query_id, 0, 0,
                        (uint8_t)direction, (uint8_t)transition);
     return false;
+}
+
+static bool query_source_cursor(device_t *state, int direction,
+                                dh_mouse_transition_t transition,
+                                cursor_crossing_kind_t kind) {
+    cursor_crossing_enter();
+    const bool started = query_source_cursor_locked(state, direction, transition, kind);
+    cursor_crossing_exit();
+    return started;
 }
 
 static screen_boundary_crossing_t screen_boundary_crossing(
@@ -846,10 +929,79 @@ static bool sync_would_change_the_answer(const output_t *output, enum screen_pos
     return false;
 }
 
-static void sync_source_screen(device_t *state, enum screen_pos_e direction) {
+/* Is this report still the push that asked the screen sync? The report must
+   travel in the queried direction, dominate any cross-axis component, and any
+   cross-axis motion must be clamped at the edge (a slightly diagonal hand at a
+   corner is still the same push; an inward cross-axis move changes the along
+   coordinate and makes the question stale). */
+static bool sync_axis_would_cross(device_t *state, output_t *current, int32_t move,
+                                  int16_t position, bool vertical, int16_t buttons) {
+    if (move == 0)
+        return false;
+    int32_t offset;
+    if (state->relative_mouse) {
+        int8_t part = state->windows_part_pixel[state->active_output][vertical ? 1 : 0];
+        offset = dh_windows_estimate_offset(
+            position, move, current->pointer_speed,
+            (uint16_t)dh_screen_pixels(current, vertical, current->screen_index),
+            vertical ? current->speed_y : current->speed_x, &part);
+    } else {
+        offset = (int32_t)round(move * (vertical ? current->speed_y : current->speed_x));
+    }
+    const screen_boundary_crossing_t boundary = screen_boundary_crossing(
+        state, current, position, offset, vertical ? TOP : LEFT, vertical ? BOTTOM : RIGHT);
+    if (boundary.direction == NONE)
+        return false;
+    if ((uint8_t)boundary.direction == state->output_arrival_guard &&
+        state->output_arrival_reverse + unsigned_magnitude(move) <=
+            state->config.jump_threshold)
+        return false;
+    return actionable_transition_for(state, current, boundary.direction, buttons) !=
+           DH_MOUSE_TRANSITION_NONE;
+}
+
+static bool sync_push_continues(device_t *state, uint8_t direction,
+                                int32_t move_x, int32_t move_y, int16_t x, int16_t y,
+                                int16_t buttons) {
+    const uint32_t mx = unsigned_magnitude(move_x);
+    const uint32_t my = unsigned_magnitude(move_y);
+    const bool cross_clamped_y =
+        move_y < 0 ? y == MIN_SCREEN_COORD : move_y > 0 ? y == MAX_SCREEN_COORD : true;
+    const bool cross_clamped_x =
+        move_x < 0 ? x == MIN_SCREEN_COORD : move_x > 0 ? x == MAX_SCREEN_COORD : true;
+    output_t *current = &state->config.output[state->active_output];
+    if (sync_axis_would_cross(state, current, move_x, x, false, buttons) ||
+        sync_axis_would_cross(state, current, move_y, y, true, buttons))
+        return false;
+    switch (direction) {
+        case RIGHT: return move_x > 0 && mx >= my && cross_clamped_y;
+        case LEFT: return move_x < 0 && mx >= my && cross_clamped_y;
+        case BOTTOM: return move_y > 0 && my >= mx && cross_clamped_x;
+        case TOP: return move_y < 0 && my >= mx && cross_clamped_x;
+        default: return false;
+    }
+}
+
+static void send_mouse_report(device_t *state, mouse_values_t *values) {
+    mouse_report_t report = create_mouse_report(state, values);
+    output_mouse_report(&report, state);
+}
+
+static void sync_source_screen(device_t *state, enum screen_pos_e direction,
+                               bool may_replace_stale) {
+    /* A stale screen sync is still waiting for an answer that can no longer
+       be used. A new push at an edge may replace it with the question that
+       push needs, or that push would never be resolved. */
+    cursor_crossing_enter();
+    const cursor_crossing_phase_t phase = state->cursor_crossing.phase;
+    const bool stale_sync =
+        phase == CURSOR_CROSSING_WAITING &&
+        state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+        state->cursor_crossing.target_position == CURSOR_SYNC_STALE_POSITION;
+    cursor_crossing_exit();
     if (direction == NONE || !state->relative_mouse || state->switch_lock ||
         state->gaming_mode || state->boot_mouse_mode[state->active_output] ||
-        state->cursor_crossing.phase != CURSOR_CROSSING_IDLE ||
+        (phase != CURSOR_CROSSING_IDLE && !(stale_sync && may_replace_stale)) ||
         !channel_output_helper_present(state->active_output) ||
         !sync_would_change_the_answer(&state->config.output[state->active_output], direction))
         return;
@@ -857,23 +1009,52 @@ static void sync_source_screen(device_t *state, enum screen_pos_e direction) {
                               CURSOR_CROSSING_SCREEN_SYNC);
 }
 
-enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values) {
+static void do_screen_switch_locked(device_t *state, int direction);
+
+static enum screen_pos_e update_mouse_position_internal(device_t *state,
+                                                        mouse_values_t *values,
+                                                        bool send_report) {
     /* A relative-source output crossing is a short transaction: its helper
        must report the OS cursor before seam mapping can finish. Fast diagonal
        packets can otherwise take a monitor-chain seam while that query is in
        flight, changing screen_index underneath the pending output crossing.
        Hold positional motion until the transaction resolves, while still
        forwarding buttons, wheel and pan through create_mouse_report(). */
-    /* A screen sync is a question, not a crossing: holding motion for it would
-       freeze the pointer for the whole timeout whenever the answer is slow or
-       never comes. do_screen_switch exempts it from "in flight" for the same
-       reason. */
+    /* A screen sync waiting for its answer is a question, not a crossing:
+       holding motion for it would freeze the pointer for the whole timeout
+       whenever the answer is slow or never comes. When its answer moves the
+       screen, hold motion until mouse_crossing_task has made the crossing it
+       was asked about, so no report slips between the answer and the replay.
+       A cancelled or unanswered sync is not a crossing at all.
+       do_screen_switch makes the same distinction. */
+    const int32_t input_move_x = values->move_x;
+    const int32_t input_move_y = values->move_y;
+    int16_t start_x = 0;
+    int16_t start_y = 0;
     cursor_crossing_enter();
-    const bool crossing_pending = state->cursor_crossing.phase != CURSOR_CROSSING_IDLE &&
-                                  state->cursor_crossing.kind != CURSOR_CROSSING_SCREEN_SYNC;
+    start_x = state->pointer_x;
+    start_y = state->pointer_y;
+    const bool screen_sync_replay =
+        state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+        state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED;
+    const bool crossing_pending =
+        state->cursor_crossing.phase != CURSOR_CROSSING_IDLE &&
+        (state->cursor_crossing.kind != CURSOR_CROSSING_SCREEN_SYNC || screen_sync_replay);
     const uint8_t pending_query_id = state->cursor_crossing.query_id;
     const uint8_t pending_direction = state->cursor_crossing.direction;
-    cursor_crossing_exit();
+    const uint8_t pending_sync_id =
+        state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+                state->cursor_crossing.phase == CURSOR_CROSSING_WAITING
+            ? state->cursor_crossing.query_id : 0;
+    /* A screen sync question is about the push that asked it. Any new motion
+       other than a clamped continuation of that push makes it stale before the
+       report is computed, so an answer arriving during this report cannot be
+       accepted and then discard the report. */
+    if (pending_sync_id != 0 &&
+        (input_move_x != 0 || input_move_y != 0) &&
+        !sync_push_continues(state, pending_direction, input_move_x, input_move_y,
+                             start_x, start_y, values->buttons))
+        state->cursor_crossing.target_position = CURSOR_SYNC_STALE_POSITION;
     if (crossing_pending) {
         cursor_trace_event(state, DH_CURSOR_TRACE_INPUT, pending_query_id,
                            values->move_x, values->move_y, pending_direction,
@@ -881,8 +1062,19 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
         values->move_x = 0;
         values->move_y = 0;
         state->mouse_buttons = values->buttons;
+        if (send_report)
+            send_mouse_report(state, values);
+        cursor_crossing_exit();
         return NONE;
     }
+    cursor_crossing_exit();
+
+    /* If a screen sync answer resolves this report while it is being worked
+       out, the report is dropped and these side effects must be dropped with
+       it; otherwise a bounce guard would be cleared by a report that never
+       moved the pointer. */
+    const uint8_t arrival_guard_before = state->output_arrival_guard;
+    const uint16_t arrival_reverse_before = state->output_arrival_reverse;
 
     /* A chain crossing onto a relative Windows screen whose geometry cannot
        prove the rows are apart (#317). Keep the estimate until the user moves
@@ -906,50 +1098,92 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
             const bool backward = pending == RIGHT || pending == BOTTOM ? along_move < 0
                                                                         : along_move > 0;
             if (forward && unsigned_magnitude(along_move) >= unsigned_magnitude(across_move)) {
-                const int32_t along =
-                    vertical ? state->pointer_x : state->pointer_y;
-                const uint16_t position = (uint16_t)(
-                    ((uint32_t)along * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
-                    MAX_SCREEN_COORD);
-                const uint8_t query_id = next_cursor_query_id(state);
                 cursor_crossing_enter();
-                state->cursor_crossing = (cursor_crossing_t){
-                    .phase = CURSOR_CROSSING_WAITING,
-                    .kind = CURSOR_CROSSING_CHAIN_PLACEMENT,
-                    .direction = pending,
-                    .output = state->active_output,
-                    .query_id = query_id,
-                    .target_screen = pending_output->screen_index,
-                    .target_position = position,
-                    .started_us = time_us_32(),
-                };
-                cursor_crossing_exit();
-                state->chain_place_pending = DH_DIRECTION_NONE;
-                if (channel_place_cursor_correlated(
-                        state->active_output, pending_output->screen_index,
-                        pending_output->chain_direction,
-                        (uint8_t)dh_opposite_direction((dh_direction_t)pending),
-                        position, query_id)) {
-                    values->move_x = 0;
-                    values->move_y = 0;
-                    state->mouse_buttons = values->buttons;
-                    return NONE;
+                /* A screen-sync answer may have moved the screen and left a
+                   replay owed while this report was being worked out; that
+                   replay wins and the pending placement waits for a later
+                   report. A waiting question is not in flight and may be
+                   replaced by the placement. */
+                const bool replay_owed =
+                    state->cursor_crossing.phase != CURSOR_CROSSING_IDLE &&
+                    (state->cursor_crossing.kind != CURSOR_CROSSING_SCREEN_SYNC ||
+                     state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED);
+                if (!replay_owed && state->chain_place_pending == (uint8_t)pending) {
+                    const int32_t along =
+                        vertical ? state->pointer_x : state->pointer_y;
+                    const uint16_t position = (uint16_t)(
+                        ((uint32_t)along * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
+                        MAX_SCREEN_COORD);
+                    const uint8_t query_id = next_cursor_query_id(state);
+                    state->cursor_crossing = (cursor_crossing_t){
+                        .phase = CURSOR_CROSSING_WAITING,
+                        .kind = CURSOR_CROSSING_CHAIN_PLACEMENT,
+                        .direction = pending,
+                        .output = state->active_output,
+                        .query_id = query_id,
+                        .target_screen = pending_output->screen_index,
+                        .target_position = position,
+                        .started_us = time_us_32(),
+                    };
+                    state->chain_place_pending = DH_DIRECTION_NONE;
+                    cursor_crossing_exit();
+                    if (channel_place_cursor_correlated(
+                            state->active_output, pending_output->screen_index,
+                            pending_output->chain_direction,
+                            (uint8_t)dh_opposite_direction((dh_direction_t)pending),
+                            position, query_id)) {
+                        values->move_x = 0;
+                        values->move_y = 0;
+                        state->mouse_buttons = values->buttons;
+                        if (send_report) {
+                            cursor_crossing_enter();
+                            send_mouse_report(state, values);
+                            cursor_crossing_exit();
+                        }
+                        return NONE;
+                    }
+                    cursor_crossing_enter();
+                    if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+                        state->cursor_crossing.query_id == query_id)
+                        cursor_crossing_clear(state);
+                    cursor_crossing_exit();
+                } else {
+                    cursor_crossing_exit();
                 }
-                cursor_crossing_enter();
-                if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
-                    state->cursor_crossing.query_id == query_id)
-                    cursor_crossing_clear(state);
-                cursor_crossing_exit();
             } else if (backward && unsigned_magnitude(along_move) >= unsigned_magnitude(across_move)) {
                 state->chain_place_pending = DH_DIRECTION_NONE;
             }
         }
     }
 
+    /* A screen sync answered while this report was being worked out: hold
+       it, and let mouse_crossing_task complete the crossing from the answer's
+       position rather than overwrite that position with this report. */
+    cursor_crossing_enter();
+    const bool sync_resolved =
+        pending_sync_id != 0 &&
+        state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+        state->cursor_crossing.query_id == pending_sync_id &&
+        state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED;
     /* An overshoot kept for a relative chain switch (below) is spent by
        now: the switch happened, or it timed out and did not. */
-    state->pointer_x = (int16_t)move_and_keep_on_screen(state->pointer_x, 0);
-    state->pointer_y = (int16_t)move_and_keep_on_screen(state->pointer_y, 0);
+    if (!sync_resolved) {
+        state->pointer_x = (int16_t)move_and_keep_on_screen(state->pointer_x, 0);
+        state->pointer_y = (int16_t)move_and_keep_on_screen(state->pointer_y, 0);
+    } else {
+        state->output_arrival_guard = arrival_guard_before;
+        state->output_arrival_reverse = arrival_reverse_before;
+    }
+    if (sync_resolved) {
+        values->move_x = 0;
+        values->move_y = 0;
+        state->mouse_buttons = values->buttons;
+        if (send_report)
+            send_mouse_report(state, values);
+        cursor_crossing_exit();
+        return NONE;
+    }
+    cursor_crossing_exit();
 
     output_t *current = &state->config.output[state->active_output];
     /* A relative report carries the raw counts, with neither acceleration
@@ -962,6 +1196,8 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
                                                                    values->move_y);
     int offset_x = round(values->move_x * acceleration * (current->speed_x >> reduce_speed));
     int offset_y = round(values->move_y * acceleration * (current->speed_y >> reduce_speed));
+    const int8_t part_x_before = state->windows_part_pixel[state->active_output][0];
+    const int8_t part_y_before = state->windows_part_pixel[state->active_output][1];
     /* Windows moves a relative cursor by its own maths; copy it when the
        pointer speed and monitor size are saved (#312). */
     if (state->relative_mouse) {
@@ -1050,6 +1286,29 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
             values->move_y = 0;
     }
 
+    /* Commit the pointer under the crossing lock: a screen sync answer that
+       arrived while this report was being worked out must win over the
+       report, and a report that does move the pointer makes any still-waiting
+       screen sync stale in the same step, leaving no window in between. */
+    cursor_crossing_enter();
+    const bool sync_resolved_now =
+        pending_sync_id != 0 &&
+        state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+        state->cursor_crossing.query_id == pending_sync_id &&
+        state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED;
+    if (sync_resolved_now) {
+        state->windows_part_pixel[state->active_output][0] = part_x_before;
+        state->windows_part_pixel[state->active_output][1] = part_y_before;
+        state->output_arrival_guard = arrival_guard_before;
+        state->output_arrival_reverse = arrival_reverse_before;
+        values->move_x = 0;
+        values->move_y = 0;
+        state->mouse_buttons = values->buttons;
+        if (send_report)
+            send_mouse_report(state, values);
+        cursor_crossing_exit();
+        return NONE;
+    }
     /* A crossing report chooses one seam below, but it may have overshot both
        axes near a corner. Keep every crossing axis at its last valid position
        so the unchosen seam cannot become a synthetic exact corner on the next
@@ -1069,16 +1328,64 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
         else
             state->pointer_x = (int16_t)(state->pointer_x + offset_x);
     }
+    if (pending_sync_id != 0 &&
+        state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+        state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+        state->cursor_crossing.query_id == pending_sync_id &&
+        (state->pointer_x != start_x || state->pointer_y != start_y))
+        state->cursor_crossing.target_position = CURSOR_SYNC_STALE_POSITION;
     state->mouse_buttons = values->buttons;
+    /* Send the report before asking a new question: an answer can then only
+       follow the report it belongs after, never overtake it. */
+    if (send_report)
+        send_mouse_report(state, values);
+    /* In the report path the crossing this report chose runs here, before the
+       lock is dropped, so an answer cannot change the screen between the report
+       that decided it and the switch that carries it out. */
+    if (send_report && direction != NONE)
+        do_screen_switch_locked(state, direction);
+    cursor_crossing_exit();
     /* Nothing crosses here — but the push was at an edge, and in relative mode
        that is the one symptom of the estimate being on a screen the cursor has
        left. Ask. */
-    if (direction == NONE && (vertical.direction != NONE || horizontal.direction != NONE))
-        sync_source_screen(state,
-                           vertical.direction != NONE &&
-                                   (horizontal.direction == NONE ||
-                                    vertical.overshoot > horizontal.overshoot)
-                               ? vertical.direction : horizontal.direction);
+    if (direction == NONE && (vertical.direction != NONE || horizontal.direction != NONE)) {
+        const enum screen_pos_e edge_direction =
+            vertical.direction != NONE &&
+                    (horizontal.direction == NONE || vertical.overshoot > horizontal.overshoot)
+                ? vertical.direction : horizontal.direction;
+        /* Ask when the push reaches the edge or is held there. A drag that
+           only slides along an edge changes neither the edge coordinate nor
+           the pointer's distance from it, so it neither asks nor replaces the
+           question on every report. */
+        const bool unchanged =
+            state->pointer_x == start_x && state->pointer_y == start_y;
+        const bool reached_edge =
+            dh_direction_is_vertical((dh_direction_t)edge_direction)
+                ? state->pointer_y != start_y : state->pointer_x != start_x;
+        sync_source_screen(state, edge_direction, unchanged || reached_edge);
+    }
+    return direction;
+}
+
+enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values) {
+    cursor_crossing_enter();
+    state->mouse_report_active = true;
+    cursor_crossing_exit();
+    const enum screen_pos_e direction = update_mouse_position_internal(state, values, false);
+    cursor_crossing_enter();
+    state->mouse_report_active = false;
+    cursor_crossing_exit();
+    return direction;
+}
+
+enum screen_pos_e process_mouse_position(device_t *state, mouse_values_t *values) {
+    cursor_crossing_enter();
+    state->mouse_report_active = true;
+    cursor_crossing_exit();
+    const enum screen_pos_e direction = update_mouse_position_internal(state, values, true);
+    cursor_crossing_enter();
+    state->mouse_report_active = false;
+    cursor_crossing_exit();
     return direction;
 }
 
@@ -1199,6 +1506,7 @@ static void walk_to_arrival_screen(device_t *state, const output_t *target,
         state->pointer_x = (int16_t)entry.x;
 }
 
+/* The caller holds the crossing lock. */
 static void cross_screen(device_t *state, int direction, bool source_resolved) {
     output_t *output = &state->config.output[state->active_output];
     const dh_mouse_transition_t transition = actionable_transition_for(
@@ -1209,8 +1517,8 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                    coordinate is only an estimate. Resolve the seam only after
                    the source helper has reported the OS cursor position. */
                 if (state->relative_mouse && !source_resolved &&
-                    query_source_cursor(state, direction, transition,
-                                        CURSOR_CROSSING_SOURCE_REANCHOR))
+                    query_source_cursor_locked(state, direction, transition,
+                                               CURSOR_CROSSING_SOURCE_REANCHOR))
                     break;
                 output_t *target = &state->config.output[1 - state->active_output];
                 const int along = dh_mouse_along_seam(
@@ -1295,8 +1603,8 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
         case DH_MOUSE_TRANSITION_CHAIN_BACK:
         case DH_MOUSE_TRANSITION_CHAIN_FORWARD:
             if (output->os == WINDOWS && state->relative_mouse && !source_resolved &&
-                query_source_cursor(state, direction, transition,
-                                    CURSOR_CROSSING_CHAIN_REANCHOR))
+                query_source_cursor_locked(state, direction, transition,
+                                           CURSOR_CROSSING_CHAIN_REANCHOR))
                 break;
             if (output->os == MACOS) {
                 const uint8_t target_screen = dh_mouse_next_screen_index(
@@ -1315,7 +1623,6 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                     ((uint32_t)kept * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
                     MAX_SCREEN_COORD);
                 const uint8_t query_id = next_cursor_query_id(state);
-                cursor_crossing_enter();
                 state->cursor_crossing = (cursor_crossing_t){
                     .phase = CURSOR_CROSSING_WAITING,
                     .kind = CURSOR_CROSSING_MACOS_PLACEMENT,
@@ -1326,17 +1633,14 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                     .target_position = normalized,
                     .started_us = time_us_32(),
                 };
-                cursor_crossing_exit();
                 if (channel_place_cursor_correlated(
                         state->active_output, target_screen, output->chain_direction,
                         (uint8_t)dh_opposite_direction((dh_direction_t)direction),
                         normalized, query_id))
                     break;
-                cursor_crossing_enter();
                 if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
                     state->cursor_crossing.query_id == query_id)
                     cursor_crossing_clear(state);
-                cursor_crossing_exit();
             }
             switch_virtual_desktop(state, output,
                                   dh_mouse_next_screen_index(transition, output->screen_index),
@@ -1360,16 +1664,28 @@ void cursor_output_switched(device_t *state) {
                                output->os == WINDOWS ? 1 : (uint8_t)output->screen_index);
 }
 
-void do_screen_switch(device_t *state, int direction) {
+/* The caller holds the crossing lock, so the pending check and the crossing
+   it permits cannot be split by a helper answer. */
+static void do_screen_switch_locked(device_t *state, int direction) {
     state->chain_place_pending = DH_DIRECTION_NONE;
-    cursor_crossing_enter();
-    /* A screen sync is a question, not a crossing in flight: a push that does
-       cross while its answer is out must not be swallowed. */
-    const bool pending = state->cursor_crossing.phase != CURSOR_CROSSING_IDLE &&
-                         state->cursor_crossing.kind != CURSOR_CROSSING_SCREEN_SYNC;
-    cursor_crossing_exit();
+    /* A screen sync waiting for its answer, or cancelled without moving the
+       screen, is not a crossing in flight: a push that does cross then must
+       not be swallowed. Only an answered sync whose replay is still owed is
+       held, until mouse_crossing_task has completed it. */
+    const bool screen_sync_replay =
+        state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+        state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED;
+    const bool pending =
+        state->cursor_crossing.phase != CURSOR_CROSSING_IDLE &&
+        (state->cursor_crossing.kind != CURSOR_CROSSING_SCREEN_SYNC || screen_sync_replay);
     if (!pending)
         cross_screen(state, direction, false);
+}
+
+void do_screen_switch(device_t *state, int direction) {
+    cursor_crossing_enter();
+    do_screen_switch_locked(state, direction);
+    cursor_crossing_exit();
 }
 
 void mouse_crossing_task(device_t *state, uint32_t now_us) {
@@ -1396,7 +1712,8 @@ void mouse_crossing_task(device_t *state, uint32_t now_us) {
     }
     if (crossing->phase == CURSOR_CROSSING_WAITING &&
         (crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR ||
-         crossing->kind == CURSOR_CROSSING_CHAIN_REANCHOR) &&
+         crossing->kind == CURSOR_CROSSING_CHAIN_REANCHOR ||
+         crossing->kind == CURSOR_CROSSING_SCREEN_SYNC) &&
         !crossing->query_sent) {
         const uint8_t retry_output = crossing->output;
         const uint8_t retry_query_id = crossing->query_id;
@@ -1407,7 +1724,8 @@ void mouse_crossing_task(device_t *state, uint32_t now_us) {
         crossing = &state->cursor_crossing;
         if (crossing->phase != CURSOR_CROSSING_WAITING ||
             (crossing->kind != CURSOR_CROSSING_SOURCE_REANCHOR &&
-             crossing->kind != CURSOR_CROSSING_CHAIN_REANCHOR) ||
+             crossing->kind != CURSOR_CROSSING_CHAIN_REANCHOR &&
+             crossing->kind != CURSOR_CROSSING_SCREEN_SYNC) ||
             crossing->output != retry_output || crossing->query_id != retry_query_id) {
             cursor_crossing_exit();
             return;
@@ -1460,9 +1778,9 @@ void mouse_crossing_task(device_t *state, uint32_t now_us) {
         return;
     }
     /* Completion runs synchronously on core 1. Retire the query before emitting
-       effects, so every return (including a changed layout) releases motion. */
+       effects, without releasing the lock, so no position readback can land
+       between retirement and the replay it is retiring for. */
     cursor_crossing_clear(state);
-    cursor_crossing_exit();
     if (timed_out)
         cursor_trace_event(state, DH_CURSOR_TRACE_TIMEOUT, timeout_query_id, 0, 0,
                            timeout_direction,
@@ -1471,14 +1789,17 @@ void mouse_crossing_task(device_t *state, uint32_t now_us) {
                                      state, &state->config.output[state->active_output],
                                      (enum screen_pos_e)direction, state->mouse_buttons)
                                : DH_MOUSE_TRANSITION_OUTPUT);
-    if (unconfirmed_chain)
+    if (unconfirmed_chain) {
+        cursor_crossing_exit();
         return;
+    }
     if (kind == CURSOR_CROSSING_MACOS_PLACEMENT) {
         output_t *output = &state->config.output[state->active_output];
         switch_virtual_desktop(state, output, target_screen, direction);
     } else {
         cross_screen(state, direction, true);
     }
+    cursor_crossing_exit();
 }
 
 void mouse_crossing_query_unavailable(device_t *state, uint8_t output, uint8_t query_id) {

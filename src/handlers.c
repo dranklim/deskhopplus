@@ -248,10 +248,8 @@ void handle_mouse_abs_uart_msg(uart_packet_t *packet, device_t *state) {
     mouse_report_t *mouse_report = (mouse_report_t *)packet->data;
     queue_mouse_report(mouse_report, state);
 
-    if (mouse_report->mode != BOOT_RELATIVE) {
-        state->pointer_x = mouse_report->x;
-        state->pointer_y = mouse_report->y;
-    }
+    if (mouse_report->mode == ABSOLUTE || mouse_report->mode == TOUCH)
+        cursor_set_pointer_from_peer(state, mouse_report->x, mouse_report->y);
     state->mouse_buttons   = mouse_report->buttons;
 
     state->last_activity[BOARD_ROLE] = time_us_64();

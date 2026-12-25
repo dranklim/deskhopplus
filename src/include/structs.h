@@ -216,6 +216,7 @@ typedef struct {
     /* A relative-mode output crossing waiting for the source helper's true
        cursor position before its seam mapping is resolved (#30). */
     cursor_crossing_t cursor_crossing;
+    volatile bool mouse_report_active;
     uint8_t output_arrival_guard;
     uint16_t output_arrival_reverse;
     uint8_t next_cursor_query_id;

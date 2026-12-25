@@ -73,18 +73,10 @@ void process_mouse_report(uint8_t *raw_report, int len, uint8_t itf, hid_interfa
         return;
     }
 
-    /* Calculate and update mouse pointer movement. */
-    enum screen_pos_e switch_direction = update_mouse_position(state, &values);
-
-    /* Create the report for the output PC based on the updated values */
-    mouse_report_t report = create_mouse_report(state, &values);
-
-    /* Move the mouse, depending where the output is supposed to go */
-    output_mouse_report(&report, state);
-
-    /* We use the mouse to switch outputs, if switch_direction is LEFT or RIGHT */
-    if (switch_direction != NONE)
-        do_screen_switch(state, switch_direction);
+    /* Calculate, update and deliver the report, and carry out any crossing it
+       chose, under the cursor-crossing lock so a helper answer cannot overtake
+       the report or change the screen between the decision and the switch. */
+    (void)process_mouse_position(state, &values);
 }
 
 /* ==================================================== *

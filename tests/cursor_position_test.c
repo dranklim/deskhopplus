@@ -8,17 +8,22 @@
 /* mouse.h drags in the flash hardware headers, which the tests do not have. */
 void do_screen_switch(device_t *, int);
 enum screen_pos_e update_mouse_position(device_t *, mouse_values_t *);
+enum screen_pos_e process_mouse_position(device_t *, mouse_values_t *);
 
 device_t global_state;
 static int failures;
 
 static mouse_report_t reports_sent[8];
+static uint8_t reports_sent_active_output[8];
+static bool reports_sent_relative[8];
 static int reports_sent_count;
 
 void output_mouse_report(mouse_report_t *report, device_t *state) {
-    (void)state;
-    if (reports_sent_count < 8)
+    if (reports_sent_count < 8) {
         reports_sent[reports_sent_count] = *report;
+        reports_sent_active_output[reports_sent_count] = state->active_output;
+        reports_sent_relative[reports_sent_count] = state->relative_mouse;
+    }
     reports_sent_count++;
 }
 void set_active_output(device_t *state, uint8_t output) { state->active_output = output; }
@@ -446,6 +451,478 @@ static void test_a_push_at_an_outer_edge_asks_nothing(void) {
     queries_sent = false;
 }
 
+/* The user's trimmed diagonal desk: B's screen 2 left edge is the seam on its
+   upper half and B's own chain back on its lower half, with no saved screen
+   sizes or offsets (the helper's Windows maths is used as unset). */
+static device_t trimmed_desk(void) {
+    device_t state = the_desk();
+    output_t *b = &state.config.output[1];
+    output_t *a = &state.config.output[0];
+    b->speed_x = 16;
+    b->speed_y = 28;
+    b->monitor_size[0] = (dh_monitor_size_t){0, 0};
+    b->monitor_size[1] = (dh_monitor_size_t){0, 0};
+    b->monitor_offset[1] = 0;
+    a->monitor_size[0] = (dh_monitor_size_t){0, 0};
+    a->monitor_size[1] = (dh_monitor_size_t){0, 0};
+    a->monitor_offset[1] = 0;
+    b->seam_ranges[0] = (dh_seam_range_t){2, DH_DIRECTION_LEFT, 0, 32768};
+    a->seam_ranges[0] = (dh_seam_range_t){1, DH_DIRECTION_RIGHT, 0, 32768};
+    return state;
+}
+
+/* Touching a screen's outer edge asks a screen sync, and the user can move
+   on before the answer comes back. At B's second screen the right edge has no
+   seam of its own, but B's main screen chains right onto it, so a right push
+   there asks where the cursor really is. Sliding left before the answer
+   arrives puts the Windows cursor on B's main screen at its top-right corner,
+   and the late answer names that screen and corner. Believing it rewound the
+   board's own height on B's second screen to the top, and the push the answer
+   was asked about was replayed from the main screen, leaving the pointer in
+   B's upper half — where a left slide is the seam onto A. An answer that comes
+   after the pointer has left the edge it was asked about is stale: it must
+   not move the screen, the pointer or replay the old push. */
+static void test_a_stale_screen_sync_answer_does_not_rewind_the_pointer(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000; /* the lower half of B's second screen */
+    queries_sent = true;
+    last_query_id = 0;
+    places_count = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+              state.cursor_crossing.direction == RIGHT,
+          "a right push at the outer edge did not ask which screen the cursor is on");
+    const uint8_t sync_query = last_query_id;
+    CHECK(sync_query != 0, "the screen sync carried no query id");
+
+    mouse_values_t left = {.move_x = -20};
+    for (int i = 0; i < 10; i++)
+        CHECK(update_mouse_position(&state, &left) == NONE,
+              "the left slide crossed while still away from the edge");
+    const int16_t x_before = state.pointer_x;
+    CHECK(x_before < MAX_SCREEN_COORD - 1000 && state.pointer_y == 18000,
+          "the left slide did not carry the pointer off the right edge at that height");
+
+    /* The helper's late answer: Windows has put the relative cursor on B's
+       main screen at the top-right corner closest to the edge it left. */
+    (void)apply_helper_cursor_position(&state, 1, 1, MAX_SCREEN_COORD, 0, sync_query);
+    CHECK(state.config.output[1].screen_index == 2,
+          "a stale screen sync rewound the screen to B's main screen");
+    CHECK(state.pointer_x == x_before && state.pointer_y == 18000,
+          "a stale screen sync rewound the pointer to the OS cursor's corner");
+    mouse_crossing_task(&state, 0);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse,
+          "a stale screen sync replayed the old right push into B's other screen");
+    CHECK(state.pointer_y == 18000,
+          "a stale screen sync left the pointer at the OS cursor's corner height");
+    queries_sent = false;
+}
+
+/* Moving along the edge while a screen sync is out makes its answer stale
+   too: the question was asked at the old height, and the late answer must
+   not carry that old corner position back onto the pointer. */
+static void test_a_screen_sync_answer_after_moving_along_the_edge_is_stale(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+    places_count = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC && sync_query != 0,
+          "a right push at the outer edge did not ask which screen the cursor is on");
+
+    mouse_values_t down = {.move_y = 20};
+    for (int i = 0; i < 5; i++)
+        CHECK(update_mouse_position(&state, &down) == NONE,
+              "moving down along the edge crossed something");
+    const int16_t y_before = state.pointer_y;
+    CHECK(state.pointer_x == MAX_SCREEN_COORD && y_before > 18000,
+          "the downward move did not carry the pointer along the edge");
+
+    (void)apply_helper_cursor_position(&state, 1, 1, MAX_SCREEN_COORD, 0, sync_query);
+    CHECK(state.config.output[1].screen_index == 2,
+          "an answer after moving along the edge rewound the screen");
+    CHECK(state.pointer_x == MAX_SCREEN_COORD && state.pointer_y == y_before,
+          "an answer after moving along the edge rewound the pointer height");
+    mouse_crossing_task(&state, 0);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse && state.pointer_y == y_before,
+          "an answer after moving along the edge replayed the old push");
+    queries_sent = false;
+}
+
+/* With no question out, even a push that arrives diagonally at an edge the
+   pointer already sits on must ask: there is no existing question to protect
+   from replacement, and stopping there would otherwise leave the screen
+   unsynced. */
+static void test_a_diagonal_push_along_an_edge_asks_when_idle(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+
+    mouse_values_t diagonal = {.move_x = 20, .move_y = 20};
+    CHECK(update_mouse_position(&state, &diagonal) == NONE,
+          "a diagonal push along B's second screen outer edge crossed something");
+    CHECK(state.pointer_x == MAX_SCREEN_COORD && state.pointer_y > 18000,
+          "the diagonal push did not move along the edge");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+              state.cursor_crossing.direction == RIGHT && last_query_id != 0,
+          "the first push along the edge did not ask which screen the cursor is on");
+    queries_sent = false;
+}
+
+/* The report that first carries the pointer onto the edge must ask, even
+   though it moved the pointer: if the user stops there, no later report will
+   repeat the push. A drag along the edge afterwards must not re-ask. */
+static void test_reaching_the_edge_asks_once_even_when_the_report_moved(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = (int16_t)(MAX_SCREEN_COORD - 100);
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "reaching B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    CHECK(state.pointer_x == MAX_SCREEN_COORD,
+          "the report did not reach the edge");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+              state.cursor_crossing.direction == RIGHT && sync_query != 0,
+          "the report that reached the edge did not ask which screen the cursor is on");
+
+    mouse_values_t down = {.move_y = 20};
+    CHECK(update_mouse_position(&state, &down) == NONE,
+          "dragging along the edge crossed something");
+    CHECK(last_query_id == sync_query &&
+              state.cursor_crossing.query_id == sync_query,
+          "dragging along the edge replaced the screen sync question");
+    queries_sent = false;
+}
+
+/* The production report path delivers the report and runs the crossing it
+   chose as one locked step: the report must go out while the old output is
+   still active, then the switch must be visible before the call returns, with
+   no report-active window left behind. */
+static void test_process_report_delivers_before_switching_and_clears_active(void) {
+    device_t state = the_desk();
+    give_a_its_speeds(&state);
+    state.active_output = 0;
+    state.relative_mouse = false;
+    state.config.output[0].screen_index = 1;
+    state.pointer_y = MAX_SCREEN_COORD;
+    queries_sent = true;
+    reports_sent_count = 0;
+
+    mouse_values_t down = {.move_y = 300};
+    CHECK(process_mouse_position(&state, &down) == BOTTOM,
+          "the production path did not choose the bottom crossing");
+    CHECK(reports_sent_count >= 1,
+          "the production path did not deliver the report");
+    CHECK(reports_sent_active_output[0] == 0,
+          "the report was delivered after the screen switch instead of before it");
+    CHECK(state.active_output == 1,
+          "the production path did not carry out the crossing it chose");
+    CHECK(!state.mouse_report_active,
+          "the production path left the report-active flag set");
+    queries_sent = false;
+}
+
+/* Any movement makes a screen sync answer stale, even if the pointer comes
+   back to the exact spot before the answer arrives: the question was about a
+   push that is over. */
+static void test_a_screen_sync_answer_after_moving_away_and_back_is_stale(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+    places_count = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC && sync_query != 0,
+          "a right push at the outer edge did not ask which screen the cursor is on");
+
+    mouse_values_t left = {.move_x = -20};
+    CHECK(update_mouse_position(&state, &left) == NONE,
+          "the move off the edge crossed something");
+    CHECK(state.pointer_x < MAX_SCREEN_COORD, "the move off the edge did not move the pointer");
+    mouse_values_t back = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &back) == NONE,
+          "the move back to the edge crossed something");
+    CHECK(state.pointer_x == MAX_SCREEN_COORD && state.pointer_y == 18000,
+          "the move back did not return the pointer to the queried spot");
+
+    (void)apply_helper_cursor_position(&state, 1, 1, MAX_SCREEN_COORD, 0, sync_query);
+    CHECK(state.config.output[1].screen_index == 2,
+          "an answer after moving away and back rewound the screen");
+    CHECK(state.pointer_x == MAX_SCREEN_COORD && state.pointer_y == 18000,
+          "an answer after moving away and back rewound the pointer");
+    mouse_crossing_task(&state, 0);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse && state.pointer_y == 18000,
+          "an answer after moving away and back replayed the old push");
+    queries_sent = false;
+}
+
+/* An answer naming a screen the output does not have is not applied and
+   leaves no replay owed: the question stays waiting for a real answer. */
+static void test_an_invalid_screen_answer_does_not_leave_a_replay_owed(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    CHECK(!apply_helper_cursor_position(&state, 1, 9, MAX_SCREEN_COORD, 0, sync_query),
+          "an answer naming a nonexistent screen was accepted");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              state.config.output[1].screen_index == 2 &&
+              state.pointer_x == MAX_SCREEN_COORD && state.pointer_y == 18000,
+          "an invalid screen answer left the screen sync changed");
+
+    mouse_values_t away = {.move_x = -20};
+    CHECK(update_mouse_position(&state, &away) == NONE,
+          "a report after an invalid answer crossed something");
+    CHECK(away.move_x == -20 && state.pointer_x < MAX_SCREEN_COORD,
+          "an invalid answer held motion as if a replay were owed");
+    queries_sent = false;
+}
+
+/* Slightly diagonal reports while holding the edge are still that push when
+   the cross-axis motion is clamped: they must not starve the screen sync by
+   replacing its question on every report. */
+static void test_a_slightly_diagonal_held_push_at_a_corner_stays_fresh(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = MIN_SCREEN_COORD;
+    queries_sent = true;
+    last_query_id = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    mouse_values_t diagonal = {.move_x = 20, .move_y = -1};
+    CHECK(update_mouse_position(&state, &diagonal) == NONE,
+          "a slightly diagonal held push crossed something");
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+              state.cursor_crossing.query_id == sync_query &&
+              state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              state.cursor_crossing.target_position == MIN_SCREEN_COORD,
+          "a slightly diagonal held push made the screen sync stale");
+
+    CHECK(apply_helper_cursor_position(&state, 1, 1, MAX_SCREEN_COORD, 0, sync_query),
+          "the answer while holding a slightly diagonal push was refused");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_REANCHORED,
+          "the answer did not leave the screen sync ready to replay");
+    queries_sent = false;
+}
+
+/* A screen sync that answers with the same screen has nothing to replay:
+   motion continues at once instead of being held until the next task tick. */
+static void test_a_cancelled_screen_sync_does_not_hold_motion(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC && sync_query != 0,
+          "a right push at the outer edge did not ask which screen the cursor is on");
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MAX_SCREEN_COORD, 18000, sync_query),
+          "the same-screen answer at the queried edge was refused");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_CANCELLED,
+          "the same-screen answer did not cancel the screen sync");
+
+    mouse_values_t away = {.move_x = -20};
+    CHECK(update_mouse_position(&state, &away) == NONE,
+          "moving away from a cancelled screen sync crossed something");
+    CHECK(away.move_x == -20 && state.pointer_x < MAX_SCREEN_COORD,
+          "a cancelled screen sync held motion");
+    queries_sent = false;
+}
+
+/* A stale screen sync still waiting cannot resolve the new push that made it
+   stale: a push at another unanswerable edge asks its own question. */
+static void test_a_new_push_replaces_a_stale_screen_sync_question(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t first_query = last_query_id;
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC && first_query != 0,
+          "a right push at the outer edge did not ask which screen the cursor is on");
+
+    mouse_values_t left = {.move_x = -20};
+    CHECK(update_mouse_position(&state, &left) == NONE, "the move off the edge crossed");
+    CHECK(state.cursor_crossing.target_position != 18000,
+          "the move off the edge left the screen sync fresh");
+
+    mouse_values_t up = {.move_y = -20};
+    uint8_t second_query = first_query;
+    for (int i = 0; i < 80 && second_query == first_query; i++) {
+        (void)update_mouse_position(&state, &up);
+        if (state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+            state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC)
+            second_query = state.cursor_crossing.query_id;
+    }
+    CHECK(second_query != first_query,
+          "a new unanswerable push did not replace the stale screen sync question");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+              state.cursor_crossing.direction == TOP &&
+              state.cursor_crossing.target_position == (uint16_t)state.pointer_x,
+          "the replacement question is not waiting fresh at the top edge");
+    queries_sent = false;
+}
+
+/* A clamped push on the other axis is a new push, not a continuation of the
+   one the screen sync asked about: the late answer for the old push is stale. */
+static void test_a_clamped_push_across_the_sync_axis_makes_the_screen_sync_stale(void) {
+    device_t state = trimmed_desk();
+    /* No TOP seam anywhere on B: the upward push must not replace the stale
+       question with a fresh one, so this exercises the stale rejection. */
+    state.config.output[1].border_direction_2 = DH_DIRECTION_NONE;
+    state.config.output[1].seam_ranges[1] = (dh_seam_range_t){0, DH_DIRECTION_NONE, 0, 0};
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = MIN_SCREEN_COORD;
+    queries_sent = true;
+    last_query_id = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC && sync_query != 0,
+          "a right push at the outer edge did not ask which screen the cursor is on");
+
+    mouse_values_t up = {.move_y = -20};
+    CHECK(update_mouse_position(&state, &up) == NONE,
+          "a clamped upward push at the top-right corner crossed something");
+    CHECK(state.pointer_x == MAX_SCREEN_COORD && state.pointer_y == MIN_SCREEN_COORD,
+          "the clamped upward push moved the pointer");
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+              state.cursor_crossing.query_id == sync_query &&
+              state.cursor_crossing.phase == CURSOR_CROSSING_WAITING,
+          "the clamped push replaced or resolved the stale question instead of marking it stale");
+
+    (void)apply_helper_cursor_position(&state, 1, 1, MAX_SCREEN_COORD, 0, sync_query);
+    CHECK(state.config.output[1].screen_index == 2,
+          "a late answer rewound the screen after a new clamped push");
+    CHECK(state.pointer_x == MAX_SCREEN_COORD && state.pointer_y == MIN_SCREEN_COORD,
+          "a late answer moved the pointer after a new clamped push");
+    mouse_crossing_task(&state, 0);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2,
+          "a late answer replayed the old push after a new clamped push");
+    queries_sent = false;
+}
+
+/* Holding the queried push outward is still the same push: clamped repeats
+   do not make the answer stale, and the answer keeps the user's height. */
+static void test_a_continued_push_does_not_make_the_screen_sync_stale(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    mouse_values_t again = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &again) == NONE,
+          "holding the outward push crossed something");
+
+    CHECK(apply_helper_cursor_position(&state, 1, 1, MAX_SCREEN_COORD, 0, sync_query),
+          "the answer while holding the push was refused as stale");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_REANCHORED &&
+              state.config.output[1].screen_index == 1,
+          "the answer did not leave the screen sync ready to replay");
+    mouse_crossing_task(&state, 0);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse,
+          "the completed crossing did not land on B's second screen");
+    queries_sent = false;
+}
+
+/* Once a screen sync answer moves the pointer, no report may move again
+   before mouse_crossing_task has made the crossing the answer asked for:
+   that crossing replays the old push from the answered position. */
+static void test_the_pointer_is_held_between_a_screen_sync_answer_and_completion(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+    places_count = 0;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(update_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC && sync_query != 0,
+          "a right push at the outer edge did not ask which screen the cursor is on");
+    CHECK(apply_helper_cursor_position(&state, 1, 1, MAX_SCREEN_COORD, 0, sync_query),
+          "the answer at the queried edge was refused");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_REANCHORED &&
+              state.config.output[1].screen_index == 1,
+          "the answer did not leave the screen sync ready to replay");
+    CHECK(!apply_helper_cursor_position(&state, 1, 2, 0, 0, 0),
+          "an uncorrelated placement refresh was accepted into the screen sync");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_REANCHORED &&
+              state.config.output[1].screen_index == 1 && state.pointer_y == 0,
+          "an uncorrelated placement refresh disturbed the screen sync replay");
+
+    mouse_values_t away = {.move_x = -20};
+    CHECK(update_mouse_position(&state, &away) == NONE,
+          "a report between the answer and its completion crossed something");
+    CHECK(away.move_x == 0 && away.move_y == 0,
+          "a report between the answer and its completion was not held");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_REANCHORED &&
+              state.config.output[1].screen_index == 1 &&
+              state.pointer_x == MAX_SCREEN_COORD && state.pointer_y == 0,
+          "a report between the answer and its completion disturbed the answered position");
+
+    mouse_crossing_task(&state, 0);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse,
+          "completion did not replay the push from the answered screen");
+    queries_sent = false;
+}
+
 /* A screen sync is a question, not a crossing: the pointer keeps moving while
    the answer is out. Holding it would freeze the cursor for the whole timeout
    every time the answer is slow or never arrives — and that push crosses
@@ -497,6 +974,19 @@ int main(void) {
     test_a_push_at_an_edge_with_no_seam_on_its_own_screen_changes_nothing();
     test_a_push_at_an_outer_edge_asks_nothing();
     test_the_pointer_is_not_held_while_a_screen_sync_is_out();
+    test_a_stale_screen_sync_answer_does_not_rewind_the_pointer();
+    test_a_screen_sync_answer_after_moving_along_the_edge_is_stale();
+    test_reaching_the_edge_asks_once_even_when_the_report_moved();
+    test_a_diagonal_push_along_an_edge_asks_when_idle();
+    test_process_report_delivers_before_switching_and_clears_active();
+    test_a_screen_sync_answer_after_moving_away_and_back_is_stale();
+    test_the_pointer_is_held_between_a_screen_sync_answer_and_completion();
+    test_a_cancelled_screen_sync_does_not_hold_motion();
+    test_an_invalid_screen_answer_does_not_leave_a_replay_owed();
+    test_a_new_push_replaces_a_stale_screen_sync_question();
+    test_a_clamped_push_across_the_sync_axis_makes_the_screen_sync_stale();
+    test_a_continued_push_does_not_make_the_screen_sync_stale();
+    test_a_slightly_diagonal_held_push_at_a_corner_stays_fresh();
     if (failures) return 1;
     puts("cursor_position_test: all checks passed");
     return 0;

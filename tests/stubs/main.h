@@ -81,6 +81,7 @@ typedef struct {
     bool relative_mouse;
     int8_t windows_part_pixel[NUM_SCREENS][2];
     cursor_crossing_t cursor_crossing;
+    volatile bool mouse_report_active;
     uint8_t output_arrival_guard;
     uint16_t output_arrival_reverse;
     uint8_t next_cursor_query_id;
@@ -102,6 +103,7 @@ typedef struct {
 #define OUTPUT_A 0
 #define OUTPUT_B 1
 static inline uint32_t time_us_32(void) { return 0; }
+static inline void sleep_us(uint32_t us) { (void)us; }
 typedef int critical_section_t;
 static inline void critical_section_init(critical_section_t *lock) { (void)lock; }
 static inline void critical_section_enter_blocking(critical_section_t *lock) { (void)lock; }
