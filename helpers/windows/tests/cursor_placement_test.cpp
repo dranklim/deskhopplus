@@ -28,6 +28,7 @@ namespace {
 
 struct FakeDesktop {
     bool secure = false;
+    bool foreground_available = true;
     bool higher_integrity = false;
     std::string foreground_detail = "pid=42 Taskmgr.exe integrity=0x3000 own=0x2000";
     bool set_succeeds = true;
@@ -48,9 +49,9 @@ struct FakeDesktop {
         return CursorPlacement::Platform{
             [this]() { return secure; },
             [this](std::string &detail) {
-                if (!higher_integrity) return false;
+                if (!foreground_available) return false;
                 detail = foreground_detail;
-                return true;
+                return higher_integrity;
             },
             [this](int32_t x, int32_t y, std::string &detail) {
                 set_calls++;
@@ -138,6 +139,7 @@ void test_a_normal_placement_places_and_answers_queries() {
 void test_secure_desktop_refuses_and_answers_queries_at_once() {
     FakeDesktop fake;
     fake.secure = true;
+    fake.higher_integrity = true;
     std::vector<std::string> logs;
     Responses responses;
     CursorPlacement placement = make_placement(fake, logs, responses);
@@ -154,6 +156,8 @@ void test_secure_desktop_refuses_and_answers_queries_at_once() {
           "a secure-desktop refusal carried the wrong reason");
     CHECK(!logs.empty() && logs.back().find("secure desktop") != std::string::npos,
           "a secure-desktop refusal did not log its reason");
+    CHECK(logs.back().find("Taskmgr.exe") != std::string::npos,
+          "a secure-desktop refusal did not log the foreground window");
 
     query_and_check(placement, responses, 0, 1,
                     "a post-refusal query on the secure desktop was not answered at once");
@@ -199,6 +203,8 @@ void test_an_unknown_monitor_refuses() {
               responses.items[0].second.size() == DH_PLACE_REFUSED_BODY_SIZE &&
               responses.items[0].second[0] == DH_PLACE_REFUSED_UNKNOWN_MONITOR,
           "a missing monitor did not send PLACE_REFUSED");
+    CHECK(!logs.empty() && logs.back().find("Taskmgr.exe") != std::string::npos,
+          "a missing-monitor refusal did not log the foreground window");
 
     query_and_check(placement, responses, 0, 1,
                     "a query after a missing-monitor refusal was not answered at once");
@@ -220,6 +226,8 @@ void test_a_refused_or_clamped_cursor_refuses_without_retry() {
               responses.items[0].second.size() == DH_PLACE_REFUSED_BODY_SIZE &&
               responses.items[0].second[0] == DH_PLACE_REFUSED_NOT_MOVED,
           "a failed SetCursorPos did not send PLACE_REFUSED");
+    CHECK(!logs.empty() && logs.back().find("Taskmgr.exe") != std::string::npos,
+          "a failed SetCursorPos refusal did not log the foreground window");
 
     fake.set_succeeds = true;
     query_and_check(placement, responses, 0, 1,

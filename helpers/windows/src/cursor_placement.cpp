@@ -59,7 +59,7 @@ DWORD process_integrity(HANDLE process) {
     std::vector<uint8_t> storage(size);
     DWORD rid = 0;
     if (size && GetTokenInformation(token, TokenIntegrityLevel, storage.data(), size, &size)) {
-        const auto *label = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(storage.data());
+        const auto *label = reinterpret_cast<const TOKEN_MANDATORY_LABEL *>(storage.data());
         PSID sid = label->Label.Sid;
         rid = *GetSidSubAuthority(sid, static_cast<DWORD>(*GetSidSubAuthorityCount(sid) - 1));
     }
@@ -179,14 +179,22 @@ bool CursorPlacement::received(uint8_t type, const uint8_t *body, size_t len) {
 }
 
 bool CursorPlacement::place(const dh_place &request, dh_place_refused_reason &reason) {
+    std::string foreground;
+    const bool higher_integrity =
+        platform_.foreground_is_higher_integrity &&
+        platform_.foreground_is_higher_integrity(foreground);
+    const auto with_foreground = [&foreground](std::string message) {
+        if (!foreground.empty())
+            message += "; foreground: " + foreground;
+        return message;
+    };
     if (platform_.secure_desktop_active && platform_.secure_desktop_active()) {
         reason = DH_PLACE_REFUSED_SECURE_DESKTOP;
-        log_("cursor placement abandoned while the secure desktop is active");
+        log_(with_foreground(
+            "cursor placement abandoned while the secure desktop is active"));
         return false;
     }
-    std::string foreground;
-    if (platform_.foreground_is_higher_integrity &&
-        platform_.foreground_is_higher_integrity(foreground)) {
+    if (higher_integrity) {
         reason = DH_PLACE_REFUSED_HIGHER_INTEGRITY;
         log_("cursor placement refused while a higher-integrity window has focus: " + foreground);
         return false;
@@ -194,14 +202,15 @@ bool CursorPlacement::place(const dh_place &request, dh_place_refused_reason &re
     POINT wanted{};
     if (!target(request, wanted)) {
         reason = DH_PLACE_REFUSED_UNKNOWN_MONITOR;
-        log_("cursor placement named a monitor outside the configured display chain");
+        log_(with_foreground(
+            "cursor placement named a monitor outside the configured display chain"));
         return false;
     }
     std::string detail;
     if (!platform_.set_cursor_and_verify ||
         !platform_.set_cursor_and_verify(wanted.x, wanted.y, detail)) {
         reason = DH_PLACE_REFUSED_NOT_MOVED;
-        log_("cursor placement refused: " + detail);
+        log_(with_foreground("cursor placement refused: " + detail));
         return false;
     }
     log_("cursor placement applied x=" + std::to_string(wanted.x) +

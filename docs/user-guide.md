@@ -610,12 +610,13 @@ Another keyboard-and-mouse sharing program is running. Deskflow did this on a Ma
 where it starts itself: it warps the cursor to the centre of the main screen and syncs clipboards
 on its own. Quit it. In Terminal, `pgrep -il deskflow` says whether it is running.
 
-### On Windows the cursor lands in the bottom-right corner
+### On Windows the cursor is not placed exactly behind an administrator window
 
-An administrator window or the secure desktop had focus when you crossed. Windows did not let the
-helper place the cursor, so DeskHopPlus walked it to the monitor you aimed at instead. It lands on
-that monitor, though an elevated app or UAC prompt may stop it reaching the exact entry pixel until
-you return to a normal window. The Windows helper's log records the refusal and its reason.
+An administrator window (a UAC prompt, an elevated app), or the secure desktop (a UAC prompt or
+the lock screen), had focus when you crossed. Windows does not let the helper move the cursor
+there, so the helper refuses the placement and the board walks the cursor to the arrival monitor
+with its own mouse reports. The cursor lands on the correct monitor, but it may be a few pixels
+off the seam until the next crossing. A normal foreground window returns to exact pixel placement.
 
 ### A managed Windows PC prompts, or refuses, when the DESKHOP drive appears
 
