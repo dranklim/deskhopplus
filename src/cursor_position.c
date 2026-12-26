@@ -15,6 +15,11 @@ void handle_cursor_position_msg(uart_packet_t *packet, device_t *state) {
                                        (int16_t)packet->data16[2], packet->data[6]);
 }
 
+void handle_cursor_refused_msg(uart_packet_t *packet, device_t *state) {
+    if (packet->data[0] <= OUTPUT_B)
+        cursor_placement_refused(state, packet->data[0], packet->data[1]);
+}
+
 void handle_cursor_query_unavailable_msg(uart_packet_t *packet, device_t *state) {
     mouse_crossing_query_unavailable(state, packet->data[0], packet->data[1]);
 }

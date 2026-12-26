@@ -32,6 +32,20 @@ int main(void) {
           "PLACE did not round-trip");
     CHECK(!dh_place_decode(body, sizeof body - 1, &decoded), "short PLACE was accepted");
 
+    const dh_place_refusal refusal = {
+        .reason = DH_PLACE_REFUSED_SECURE_DESKTOP,
+    };
+    uint8_t refusal_body[DH_PLACE_REFUSED_BODY_SIZE] = {0};
+    CHECK(dh_place_refusal_encode(&refusal, refusal_body, sizeof refusal_body),
+          "PLACE_REFUSED did not encode");
+    CHECK(refusal_body[0] == 2, "PLACE_REFUSED wire body changed");
+    dh_place_refusal decoded_refusal = {0};
+    CHECK(dh_place_refusal_decode(refusal_body, sizeof refusal_body, &decoded_refusal),
+          "PLACE_REFUSED did not decode");
+    CHECK(decoded_refusal.reason == refusal.reason, "PLACE_REFUSED did not round-trip");
+    CHECK(!dh_place_refusal_decode(refusal_body, 0, &decoded_refusal),
+          "short PLACE_REFUSED was accepted");
+
     const dh_position position = {.query_id = 7, .chain_index = 2, .x = 0x1234, .y = 0xabcd};
     uint8_t pos_body[DH_POSITION_BODY_SIZE] = {0};
     CHECK(dh_position_encode(&position, pos_body, sizeof pos_body),

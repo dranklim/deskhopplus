@@ -13,8 +13,17 @@ extern "C" {
 #endif
 
 #define DH_PLACE_BODY_SIZE 5u
+#define DH_PLACE_REFUSED_BODY_SIZE 1u
 #define DH_POS_QUERY_BODY_SIZE 1u
 #define DH_POSITION_BODY_SIZE 6u
+
+typedef enum {
+    DH_PLACE_REFUSED_UNSPECIFIED = 0,
+    DH_PLACE_REFUSED_HIGHER_INTEGRITY = 1,
+    DH_PLACE_REFUSED_SECURE_DESKTOP = 2,
+    DH_PLACE_REFUSED_UNKNOWN_MONITOR = 3,
+    DH_PLACE_REFUSED_NOT_MOVED = 4,
+} dh_place_refused_reason;
 
 typedef struct {
     uint8_t chain_index;
@@ -22,6 +31,10 @@ typedef struct {
     uint8_t border_direction;
     uint16_t entry_position;
 } dh_place;
+
+typedef struct {
+    uint8_t reason;
+} dh_place_refusal;
 
 typedef struct {
     uint8_t query_id;
@@ -45,6 +58,8 @@ typedef struct {
 
 bool dh_place_encode(const dh_place *, uint8_t *, size_t);
 bool dh_place_decode(const uint8_t *, size_t, dh_place *);
+bool dh_place_refusal_encode(const dh_place_refusal *, uint8_t *, size_t);
+bool dh_place_refusal_decode(const uint8_t *, size_t, dh_place_refusal *);
 bool dh_position_encode(const dh_position *, uint8_t *, size_t);
 bool dh_position_decode(const uint8_t *, size_t, dh_position *);
 /* The pixel along a `span`-pixel edge that a PLACE entry position puts the

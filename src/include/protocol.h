@@ -61,6 +61,9 @@ enum packet_type_e {
     /* Sleep sync: the active output's computer went to sleep (#287), or got
        input while asleep (#288). The payload byte is DH_SLEEP_SYNC_*. */
     SLEEP_SYNC_MSG = 38,
+    /* The target board's helper refused a PLACE; the packet goes to the board
+       that owns the mouse. data[0] is the output, data[1] the helper's reason. */
+    CURSOR_REFUSED_MSG = 39,
 };
 
 _Static_assert(KEYBOARD_REPORT_MSG == DH_KEYBOARD_PHYSICAL_PACKET,

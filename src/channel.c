@@ -200,6 +200,7 @@ void channel_config_wiped(void) {
  */
 void channel_link_lost(void) {
     channel_lifecycle_link_lost(&channel.lifecycle);
+    cursor_placement_forget_readbacks(&global_state);
 }
 
 /* Both callers — the chord and the peer's PAIR_WINDOW_MSG — run on core 1,
@@ -523,13 +524,18 @@ void channel_lifecycle_config_frame(void *context, uint8_t type, const uint8_t *
 void channel_lifecycle_position(void *context, const uint8_t *body, size_t body_len) {
     device_t *state = context;
     dh_position position;
+    if (!dh_position_decode(body, body_len, &position) || position.chain_index == 0 ||
+        position.chain_index > state->config.output[BOARD_ROLE].screen_count)
+        return;
     /* A response can arrive after the user has already crossed back.
        It describes this board's output, so applying it while the peer
        is active would rewind the global pointer to stale coordinates. */
-    if (state->active_output != BOARD_ROLE ||
-        !dh_position_decode(body, body_len, &position) || position.chain_index == 0 ||
-        position.chain_index > state->config.output[BOARD_ROLE].screen_count)
+    if (state->active_output != BOARD_ROLE) {
+        /* This answer can no longer serve the placement that asked for it.
+           Retire the debt before it can swallow a later session's q=0. */
+        cursor_placement_forget_readbacks(state);
         return;
+    }
     const int16_t pointer_x = (int16_t)(
         ((uint32_t)position.x * MAX_SCREEN_COORD + 32767u) / DH_SEAM_POSITION_MAX);
     const int16_t pointer_y = (int16_t)(
@@ -549,6 +555,24 @@ void channel_lifecycle_position(void *context, const uint8_t *body, size_t body_
     packet.data16[1] = (uint16_t)pointer_x;
     packet.data16[2] = (uint16_t)pointer_y;
     packet.data[6] = position.query_id;
+    (void)queue_uart_packet(&packet, state);
+}
+
+/* The helper that refused sits on this board, but the pending crossing and
+   its Walk belong to whichever board holds the mouse. Keep the local path
+   cross-core-safe through cursor_placement_refused(); relay the same decision
+   to the peer when the mouse is there (#324). */
+void channel_lifecycle_refusal(void *context, uint8_t reason) {
+    device_t *state = context;
+    const uint8_t output = (uint8_t)BOARD_ROLE;
+    if (state->mouse_connected) {
+        cursor_placement_refused(state, output, reason);
+        return;
+    }
+    uart_packet_t packet = {
+        .type = CURSOR_REFUSED_MSG,
+        .data = {output, reason},
+    };
     (void)queue_uart_packet(&packet, state);
 }
 
@@ -709,6 +733,11 @@ void channel_lifecycle_update_config(void *context, uint32_t now) {
 
 void channel_task(device_t *state) {
     const uint32_t now = channel_now_ms();
+    static bool helper_was_present;
+    const bool helper_present = channel_helper_present();
+    if (helper_was_present && !helper_present)
+        cursor_placement_forget_readbacks(state);
+    helper_was_present = helper_present;
     if (channel.config_wiped) {
         channel.config_wiped = false;
         channel_lifecycle_config_wiped(&channel.lifecycle, now);

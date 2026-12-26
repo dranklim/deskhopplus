@@ -556,7 +556,9 @@ bool Helper::start(HINSTANCE instance) {
     cursor_placement_ = std::make_unique<CursorPlacement>(
         [this](const std::string &message) { log(message); },
         [this](uint8_t type, const std::vector<uint8_t> &body) {
-            if (dispatch_.send_payload(type, body, "a cursor-position response") &&
+            const char *description = type == DH_MSG_PLACE_REFUSED ? "a refused placement"
+                                                                   : "a cursor-position response";
+            if (dispatch_.send_payload(type, body, description) &&
                 type == DH_MSG_POS_RESPONSE && !body.empty())
                 log("cursor response id=" + std::to_string(body[0]) + " sent");
         });
@@ -595,7 +597,7 @@ bool Helper::start(HINSTANCE instance) {
         if (dispatch_.peer_status(type, body, len)) return;
         /* A config field asked, written or stored over the session (0x12-0x19). */
         if (config_service_ && config_service_->received(type, body, len, now_ms())) return;
-        if (cursor_placement_->received(type, body, len, now_ms())) {
+        if (cursor_placement_->received(type, body, len)) {
             /* The cursor has come here, so the user is here and a paste is
                possible. Anything the clipboard was holding quietly is put to
                them now (#56). */

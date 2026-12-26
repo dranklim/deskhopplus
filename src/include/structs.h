@@ -111,6 +111,17 @@ typedef struct {
 } cursor_crossing_t;
 
 typedef struct {
+    bool outstanding;
+    bool refusal_pending;
+    uint8_t screen;
+    uint8_t travel;
+    uint8_t reason;
+    bool q0_readback;
+    /* Post-placement q=0 answers already obsoleted by a refusal Walk. */
+    uint8_t readbacks_to_ignore;
+} cursor_placement_pending_t;
+
+typedef struct {
     uint8_t kbd_dev_addr; // Address of the Keyboard device
     uint8_t kbd_instance; // Keyboard instance (d'uh - isn't this a useless comment)
 
@@ -221,6 +232,10 @@ typedef struct {
     uint16_t output_arrival_reverse;
     uint8_t next_cursor_query_id;
     uint8_t chain_place_pending; /* DH_DIRECTION_NONE or the chord a chain crossing waits on */
+    /* An answer this board's mouse still owes for a helper PLACE, one slot per
+       target output. Set by the mouse board and cleared by a later crossing or
+       Walk; a refusal from any other output is stale (#324). */
+    cursor_placement_pending_t cursor_placement_pending[NUM_SCREENS];
 
     /* Sleep sync's sender side (#287), plus the other computer's sleep as
        its heartbeat tells it (#304): sleep_sync_task (core 1) and

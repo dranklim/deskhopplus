@@ -3,12 +3,15 @@
 
 #include <stdio.h>
 
+#include "dh_place.h"
 #include "main.h"
+#include "protocol.h"
 
 /* mouse.h drags in the flash hardware headers, which the tests do not have. */
 void do_screen_switch(device_t *, int);
 enum screen_pos_e update_mouse_position(device_t *, mouse_values_t *);
 enum screen_pos_e process_mouse_position(device_t *, mouse_values_t *);
+void handle_cursor_refused_msg(uart_packet_t *, device_t *);
 
 device_t global_state;
 static int failures;
@@ -957,6 +960,43 @@ static void test_the_pointer_is_not_held_while_a_screen_sync_is_out(void) {
     queries_sent = false;
 }
 
+/* A refusal arrives on the helper's board. When the mouse is on the other
+   board, that board relays one inter-board packet and the mouse board performs
+   the same Walk as a local refusal (#324). */
+static void test_refusal_relayed_from_the_peer_walks_the_mouse_board(void) {
+    device_t state = the_desk();
+    state.active_output = 0;
+    state.config.output[0].screen_index = 1;
+    state.config.output[1].border_screen = 2;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 16000;
+    global_state = state;
+    reports_sent_count = 0;
+
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse && places_count == 1,
+          "peer-refusal setup did not enter Windows screen 2");
+    reports_sent_count = 0;
+    cursor_trace_test_clear();
+
+    uart_packet_t refused = {
+        .type = CURSOR_REFUSED_MSG,
+        .data = {1, DH_PLACE_REFUSED_SECURE_DESKTOP},
+    };
+    handle_cursor_refused_msg(&refused, &state);
+    mouse_crossing_task(&state, 1);
+
+    CHECK(reports_sent_count > 0 && reports_sent[0].mode == ABSOLUTE &&
+              reports_sent_active_output[0] == 1,
+          "relayed refusal did not Walk on the mouse board");
+    CHECK(test_cursor_trace_event_count == 1 &&
+              test_cursor_trace_events[0].event == DH_CURSOR_TRACE_REFUSED &&
+              test_cursor_trace_events[0].transition ==
+                  DH_CURSOR_TRACE_REFUSAL_WALKED,
+          "relayed refusal was not traced as a Walk");
+}
+
 int main(void) {
     test_windows_secondary_helper_position_selects_relative_reports();
     test_macos_secondary_helper_position_keeps_absolute_reports();
@@ -987,6 +1027,7 @@ int main(void) {
     test_a_clamped_push_across_the_sync_axis_makes_the_screen_sync_stale();
     test_a_continued_push_does_not_make_the_screen_sync_stale();
     test_a_slightly_diagonal_held_push_at_a_corner_stays_fresh();
+    test_refusal_relayed_from_the_peer_walks_the_mouse_board();
     if (failures) return 1;
     puts("cursor_position_test: all checks passed");
     return 0;

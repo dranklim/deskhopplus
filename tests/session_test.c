@@ -343,6 +343,15 @@ static void test_the_codecs_round_trip_the_golden_frames(void) {
               "re-encode mismatch");
     }
 
+    const struct vector *refused_v = find("place_refused_secure_desktop");
+    if (refused_v &&
+        decoded_body(refused_v->f[0], refused_v->len[0], &v, &body, &body_len)) {
+        CHECK(v.hdr.type == DH_MSG_PLACE_REFUSED, "place_refused_secure_desktop",
+              "wrong message type");
+        CHECK(body_len == 1 && body[0] == 2, "place_refused_secure_desktop",
+              "wrong refusal reason");
+    }
+
     /* The clipboard policy, both forms. There is no encoder to round-trip
        against — the board writes the byte inside dh_session_tick — so what is
        gated here is the decode: a flags byte read the wrong way round would
@@ -1053,6 +1062,16 @@ static void test_only_authenticated_traffic_is_liveness(void) {
         CHECK(s.present, "liveness", "not present while beating");
         CHECK(s.last_seen_ms == now, "liveness", "an authenticated beat was not liveness");
     }
+
+    now += DH_SESSION_HEARTBEAT_MS;
+    uint8_t refusal[MAX_BYTES];
+    const uint8_t refused_body[] = {2};
+    const size_t refusal_len = make_tagged(DH_MSG_PLACE_REFUSED, k_h2b, counter++, refused_body,
+                                           sizeof refused_body, refusal, sizeof refusal);
+    CHECK(feed(&s, refusal, refusal_len, now, reply, sizeof reply) == 0, "liveness",
+          "an authenticated refusal drew a reply");
+    CHECK(s.last_seen_ms == now, "liveness",
+          "an authenticated PLACE_REFUSED was not liveness");
 
     /* A beat that does not authenticate is not a sign of life. This is the
        whole of v2's narrowing, and it is the case v1 could not express. */
@@ -1900,6 +1919,10 @@ static void test_the_direction_toggles_map_onto_each_board(void) {
     CHECK(dh_clip_policy_for(1, true, true) == 0, "directions", "board B kept a direction");
 }
 
+static void test_place_refusal_bumps_the_protocol_version(void) {
+    CHECK(DH_PROTO_VERSION == 8u, "protocol", "PLACE_REFUSED did not bump the protocol gate");
+}
+
 int main(int argc, char **argv) {
     const char *frames = argc > 1 ? argv[1] : DH_TEST_VECTORS;
     const char *primitives = argc > 2 ? argv[2] : DH_PRIMITIVE_VECTORS;
@@ -1936,6 +1959,7 @@ int main(int argc, char **argv) {
     test_a_session_is_told_what_the_board_has_dropped();
     test_a_board_that_is_dropping_frames_still_beats();
     test_the_direction_toggles_map_onto_each_board();
+    test_place_refusal_bumps_the_protocol_version();
 
     if (failures) {
         printf("%d session check(s) failed\n", failures);

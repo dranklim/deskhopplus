@@ -77,6 +77,7 @@ extern "C" {
     X(DH_MSG_POS_RESPONSE, 0x22)     \
     X(DH_MSG_ARRIVAL, 0x23)          \
     X(DH_MSG_PEER_HELPER, 0x24)      \
+    X(DH_MSG_PLACE_REFUSED, 0x25)    \
     X(DH_MSG_CLIP_OFFER, 0x30)       \
     X(DH_MSG_CLIP_REQUEST, 0x31)     \
     X(DH_MSG_CLIP_CHUNK, 0x32)       \

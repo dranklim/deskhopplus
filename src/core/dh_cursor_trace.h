@@ -62,7 +62,16 @@ typedef enum {
     DH_CURSOR_TRACE_DEV_UNMOUNT,
     DH_CURSOR_TRACE_HOST_REPLUG,
     DH_CURSOR_TRACE_SLEEP_SYNC,
+    /* A helper refused a placement the board was owed (#324). query_id is
+       the reason, move_x the output, move_y the target screen, direction the
+       original travel, transition the refusal outcome below. */
+    DH_CURSOR_TRACE_REFUSED,
 } dh_cursor_trace_event_t;
+
+typedef enum {
+    DH_CURSOR_TRACE_REFUSAL_STALE = 0,
+    DH_CURSOR_TRACE_REFUSAL_WALKED = 1,
+} dh_cursor_trace_refusal_outcome_t;
 
 /* SLEEP_SYNC's query_id, and what its move_x holds. */
 typedef enum {

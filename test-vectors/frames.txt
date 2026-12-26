@@ -20,7 +20,7 @@
 #   hello_mac                  k_hello, counter 0
 #   helper to device (k_h2b)   heartbeat 0, pos_response 1, seal_offer 2, seal_accept 3,
 #                              seal_stale 4, the clipboard messages 5 through 11,
-#                              host_sleep 12
+#                              host_sleep 12, place_refused 13
 #   device to helper (k_b2h)   hello_ack 0, device_heartbeat 1, session_end 2/3/4,
 #                              listener_alert 5, place 6, pos_query 7,
 #                              clip_policy_both 8, clip_policy_receive_only 9,
@@ -31,8 +31,8 @@
 # message travels is not a property of its bytes — the tag is rewritten at each hop —
 # so one direction is enough to gate the layout.
 
-hello_mac                    | 01 00 3f 00 00 00 00 00 00 00 00 00 fa e3 14 6d 72 18 e1 08 43 c9 5f 65 94 4f 14 1e 07 00 01 00 01 00 04 0d f0 fe ca ef be ad de ca 5f 30 15 4a 8f 7c 61 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f
-hello_ack_ok                 | 02 00 36 00 00 00 00 00 00 00 00 00 dc ba 33 30 8f 02 ea ad 43 57 6b 25 0c 38 bd b2 0d f0 fe ca ef be ad de 07 00 00 01 00 04 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f
+hello_mac                    | 01 00 3f 00 00 00 00 00 00 00 00 00 43 95 36 8c eb 35 a6 be 71 d8 31 51 74 50 42 3c 08 00 01 00 01 00 04 0d f0 fe ca ef be ad de ca 5f 30 15 4a 8f 7c 61 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f
+hello_ack_ok                 | 02 00 36 00 00 00 00 00 00 00 00 00 68 e7 93 ce 31 45 7c 5c 6a 76 f2 bf f7 ea f6 ba 0d f0 fe ca ef be ad de 08 00 00 01 00 04 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f
 heartbeat                    | 05 00 18 00 00 00 00 00 00 00 00 00 27 16 96 9c e0 28 51 ef ab 46 6e 40 24 8b e1 81
 device_heartbeat             | 06 00 18 00 01 00 00 00 00 00 00 00 da 4c 18 18 29 fa 74 4f 99 61 11 71 63 3a 68 6a
 host_sleep_asleep            | 11 00 19 00 0c 00 00 00 00 00 00 00 88 30 fd 28 62 8f 04 df 2e 2f 44 56 ee f1 9b b1 01
@@ -47,8 +47,8 @@ pair_request                 | 08 00 48 00 0d f0 fe ca ef be ad de 51 5c 3d 6e b
 pair_grant                   | 09 00 48 00 0d f0 fe ca ef be ad de 1f 14 01 46 bf b1 b2 51 f8 4f 4d db e0 d4 cd cf d7 7a fd 98 4a 95 20 e3 57 94 02 1f 83 12 bb 9e ec 99 5a 08 b1 fa 77 04 df 3d cc 0b 50 a9 66 52 63 fb 77 11 f9 5f 9f 8a 44 9c 50 96 e4 7c 89 2b
 pair_refused_no_window       | 0a 00 09 00 0d f0 fe ca ef be ad de 00
 pair_refused_registered      | 0a 00 09 00 0d f0 fe ca ef be ad de 01
-hello_refused_version        | 0b 00 0b 00 0d f0 fe ca ef be ad de 07 00 02
-hello_refused_unpaired       | 0b 00 0b 00 0d f0 fe ca ef be ad de 07 00 03
+hello_refused_version        | 0b 00 0b 00 0d f0 fe ca ef be ad de 08 00 02
+hello_refused_unpaired       | 0b 00 0b 00 0d f0 fe ca ef be ad de 08 00 03
 cfg_get_field207             | 12 00 19 00 0d 00 00 00 00 00 00 00 f1 b5 c3 04 82 22 e0 7a e3 25 c9 87 8a 8b ac 6b cf
 cfg_value_ok                 | 13 00 22 00 0d 00 00 00 00 00 00 00 aa d9 be 06 46 a9 b1 e0 37 3f 87 0d d9 85 af b3 cf 00 05 00 00 00 00 00 00 00
 cfg_value_unknown_field      | 13 00 22 00 0e 00 00 00 00 00 00 00 99 96 0e cb 42 68 f0 39 73 aa 39 4c 53 3e 72 48 fa 01 00 00 00 00 00 00 00 00
@@ -62,6 +62,7 @@ pos_query                    | 21 00 18 00 07 00 00 00 00 00 00 00 fc 04 f0 b6 2
 arrival                      | 23 00 18 00 0b 00 00 00 00 00 00 00 e1 44 f7 2b 09 9c b9 bb 64 bd ca 9e 40 b8 9c 02
 peer_helper_session          | 24 00 19 00 0c 00 00 00 00 00 00 00 88 89 6e 19 0b 97 cf 3b c0 b5 fa 10 a9 1c 13 da 01
 pos_response_chain1          | 22 00 1d 00 01 00 00 00 00 00 00 00 f2 ef 33 e4 dc b0 b9 f8 0f 9f d3 10 89 fd f4 60 01 00 40 00 c0
+place_refused_secure_desktop | 25 00 19 00 0d 00 00 00 00 00 00 00 8b e2 a5 bd 54 4b 7c 36 01 96 e7 c6 eb 35 69 a0 02
 seal_offer                   | 37 00 6c 00 02 00 00 00 00 00 00 00 b6 57 47 20 2c 9e 50 ae dc 35 12 9c 13 1a 43 6c 44 33 22 11 20 21 22 23 24 25 26 27 28 29 2a 2b 2c 2d 2e 2f 26 1e fb d3 55 0c f0 68 ef 01 3e d7 36 6b a3 2f 5d 6f e5 57 b4 b2 ab ce 8a de 58 cb a1 68 a5 5e 17 88 a0 b2 9a 56 a6 ab ec 40 84 c0 c9 6b d3 dc bc a6 b5 07 f3 5d be a9 e9 85 70 84 79 d8 bd c9
 seal_accept                  | 38 00 6c 00 03 00 00 00 00 00 00 00 ae 8d 2a fd 0c 41 cc 66 1e ae 29 14 46 8a 7c 2b 44 33 22 11 30 31 32 33 34 35 36 37 38 39 3a 3b 3c 3d 3e 3f bd 57 14 b9 c2 04 00 41 1f 1e 51 db ff 63 64 7f 05 d1 d7 0b 55 fc 20 0c 6c ad 10 c2 f4 61 4d c1 e5 04 85 62 f7 31 f5 45 73 c0 42 24 d9 73 a9 16 a5 9f 52 6a 82 68 07 6f c1 cf a9 2a 5f 14 3f 19
 seal_stale                   | 39 00 1c 00 04 00 00 00 00 00 00 00 ac 85 5a 53 4b ca 63 9d 47 b2 ab cc 62 83 08 d2 44 33 22 11

@@ -548,8 +548,12 @@ int main(int argc, char **argv) {
     {
         CHECK(!dh_msg_is_bulk(DH_MSG_HELLO) && !dh_msg_is_bulk(DH_MSG_HEARTBEAT) &&
                   !dh_msg_is_bulk(DH_MSG_PAIR_GRANT) && !dh_msg_is_bulk(DH_MSG_PLACE) &&
-                  !dh_msg_is_bulk(DH_MSG_POS_RESPONSE),
+                  !dh_msg_is_bulk(DH_MSG_POS_RESPONSE) &&
+                  !dh_msg_is_bulk(DH_MSG_PLACE_REFUSED),
               "bands", "session/placement type claimed bulk");
+        CHECK(DH_MSG_PLACE_REFUSED == 0x25 && dh_msg_type_known(DH_MSG_PLACE_REFUSED) &&
+                  dh_msg_is_authenticated(DH_MSG_PLACE_REFUSED),
+              "bands", "PLACE_REFUSED is not an authenticated placement message");
         CHECK(dh_msg_is_bulk(DH_MSG_CLIP_OFFER) && dh_msg_is_bulk(DH_MSG_CLIP_CHUNK) &&
                   dh_msg_is_bulk(DH_MSG_CLIP_CREDIT),
               "bands", "bulk type not claimed bulk");

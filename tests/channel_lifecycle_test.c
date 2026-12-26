@@ -27,6 +27,13 @@ static uint8_t unavailable_id;
 void channel_lifecycle_position(void *context, const uint8_t *body, size_t len) {
     (void)context; (void)body; (void)len;
 }
+static int refusal_count;
+static uint8_t refusal_reason;
+void channel_lifecycle_refusal(void *context, uint8_t reason) {
+    (void)context;
+    refusal_count++;
+    refusal_reason = reason;
+}
 static int host_sleep_said = -1; /* -1: the hook was not called */
 void channel_lifecycle_host_sleep(void *context, bool asleep) {
     (void)context; host_sleep_said = asleep;
@@ -913,6 +920,25 @@ static void test_the_helpers_host_sleep_reaches_sleep_sync(void) {
     CHECK(host_sleep_said == 1);
 }
 
+/* A refused placement is a placement-band answer: it reaches the board only
+   under the session key, carries exactly one reason byte, and a malformed or
+   forged frame has no effect. */
+static void test_an_authenticated_refusal_reaches_the_board(void) {
+    init();
+    refusal_count = 0;
+    refusal_reason = 0xff;
+
+    helper_says_type(DH_MSG_PLACE_REFUSED, 0, (const uint8_t[]){DH_PLACE_REFUSED_SECURE_DESKTOP},
+                     1, false);
+    CHECK(refusal_count == 1 && refusal_reason == DH_PLACE_REFUSED_SECURE_DESKTOP);
+
+    helper_says_type(DH_MSG_PLACE_REFUSED, 1, NULL, 0, false);
+    helper_says_type(DH_MSG_PLACE_REFUSED, 2, (const uint8_t[]){1, 2}, 2, false);
+    helper_says_type(DH_MSG_PLACE_REFUSED, 3,
+                     (const uint8_t[]){DH_PLACE_REFUSED_NOT_MOVED}, 1, true);
+    CHECK(refusal_count == 1);
+}
+
 int main(void) {
     test_sustained_two_channel_chunks_preserve_tags_and_bytes();
     test_two_channels_share_one_transfer_credit_window();
@@ -941,6 +967,7 @@ int main(void) {
     test_peer_helper_status_follows_the_peer_heartbeat();
     test_each_session_is_told_the_peer_status();
     test_the_helpers_host_sleep_reaches_sleep_sync();
+    test_an_authenticated_refusal_reaches_the_board();
     test_config_frames_reach_the_board_only_over_the_session();
     puts("channel lifecycle tests passed");
     return 0;

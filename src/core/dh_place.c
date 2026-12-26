@@ -33,6 +33,20 @@ bool dh_place_decode(const uint8_t *body, size_t len, dh_place *place) {
     return true;
 }
 
+bool dh_place_refusal_encode(const dh_place_refusal *refusal, uint8_t *out, size_t cap) {
+    if (refusal == NULL || out == NULL || cap < DH_PLACE_REFUSED_BODY_SIZE)
+        return false;
+    out[0] = refusal->reason;
+    return true;
+}
+
+bool dh_place_refusal_decode(const uint8_t *body, size_t len, dh_place_refusal *refusal) {
+    if (body == NULL || refusal == NULL || len != DH_PLACE_REFUSED_BODY_SIZE)
+        return false;
+    refusal->reason = body[0];
+    return true;
+}
+
 bool dh_position_encode(const dh_position *position, uint8_t *out, size_t cap) {
     if (position == NULL || out == NULL || cap < DH_POSITION_BODY_SIZE)
         return false;

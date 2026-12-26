@@ -49,3 +49,16 @@ if (sleepActual !== sleepExpected) {
   console.error(`FAIL webconfig_cursor_trace: expected ${sleepExpected}; got ${sleepActual}`);
   process.exit(1);
 }
+
+/* A refused Windows placement (#324): reason 2 = secure desktop, output B,
+   target monitor 2, travel TOP, and outcome 1 = board Walk. */
+const refusalPacked = (4 << 4) | (1 << 11);
+const refusal = [16, 2, 1, 0, 2, 0, 0, 0, 0, 0,
+                 refusalPacked & 0xff, refusalPacked >> 8];
+const refusalExpected = "4: refused q=2 d=(1,2) p=(0,0) out=A screen=0 dir=4 " +
+                        "transition=walked phase=0 relative=0";
+const refusalActual = decode(4, refusal);
+if (refusalActual !== refusalExpected) {
+  console.error(`FAIL webconfig_cursor_trace: expected ${refusalExpected}; got ${refusalActual}`);
+  process.exit(1);
+}

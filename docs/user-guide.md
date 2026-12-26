@@ -612,9 +612,10 @@ on its own. Quit it. In Terminal, `pgrep -il deskflow` says whether it is runnin
 
 ### On Windows the cursor lands in the bottom-right corner
 
-An administrator window (a UAC prompt, an elevated app) had focus when you crossed. The helper may
-not move the cursor while such a window is in front, so it stays where the board parked it. Click
-a normal window; the next crossing is placed correctly.
+An administrator window or the secure desktop had focus when you crossed. Windows did not let the
+helper place the cursor, so DeskHopPlus walked it to the monitor you aimed at instead. It lands on
+that monitor, though an elevated app or UAC prompt may stop it reaching the exact entry pixel until
+you return to a normal window. The Windows helper's log records the refusal and its reason.
 
 ### A managed Windows PC prompts, or refuses, when the DESKHOP drive appears
 

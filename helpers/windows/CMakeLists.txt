@@ -252,6 +252,16 @@ if(WIN32)
   endif()
   add_test(NAME file_read COMMAND file_read_test)
 
+  # Cursor placement against injected system checks (#324).
+  add_executable(cursor_placement_test tests/cursor_placement_test.cpp
+                 src/cursor_placement.cpp)
+  target_link_libraries(cursor_placement_test PRIVATE dhcore user32)
+  target_include_directories(cursor_placement_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(MSVC)
+    target_compile_options(cursor_placement_test PRIVATE /WX)
+  endif()
+  add_test(NAME cursor_placement COMMAND cursor_placement_test)
+
   # The seal, through the cipher this helper actually ships (#113). Windows
   # only, because BCrypt is — and that is exactly why it is worth having: CNG's
   # AES-GCM agreeing with the golden vectors is a claim no other machine's
