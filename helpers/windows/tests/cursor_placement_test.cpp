@@ -16,12 +16,12 @@ using deskhop::CursorPlacement;
 
 static int failures;
 
-#define CHECK(condition, message)                                                       \
-    do {                                                                                \
-        if (!(condition)) {                                                             \
-            std::fprintf(stderr, "FAIL cursor placement: %s\n", message);               \
-            failures++;                                                                 \
-        }                                                                               \
+#define CHECK(condition, message)                                                     \
+    do {                                                                              \
+        if (!(condition)) {                                                           \
+            std::fprintf(stderr, "FAIL cursor placement: %s\n", message);             \
+            failures++;                                                               \
+        }                                                                             \
     } while (0)
 
 namespace {
@@ -48,9 +48,8 @@ struct FakeDesktop {
         return CursorPlacement::Platform{
             [this]() { return secure; },
             [this](std::string &detail) {
-                if (!higher_integrity) return false;
                 detail = foreground_detail;
-                return true;
+                return higher_integrity;
             },
             [this](int32_t x, int32_t y, std::string &detail) {
                 set_calls++;
@@ -131,8 +130,8 @@ void test_a_normal_placement_places_and_answers_queries() {
           "a normal placement did not target the left edge of screen 2");
     CHECK(responses.items.empty(), "a normal placement sent a refusal");
 
-    query_and_check(placement, responses, 7, 2,
-                    "a normal position query was not answered at once");
+    query_and_check(placement, responses, 0, 2,
+                    "a normal post-placement query was not answered at once");
 }
 
 void test_secure_desktop_refuses_and_answers_queries_at_once() {
@@ -154,6 +153,8 @@ void test_secure_desktop_refuses_and_answers_queries_at_once() {
           "a secure-desktop refusal carried the wrong reason");
     CHECK(!logs.empty() && logs.back().find("secure desktop") != std::string::npos,
           "a secure-desktop refusal did not log its reason");
+    CHECK(logs.back().find("Taskmgr.exe") != std::string::npos,
+          "a secure-desktop refusal did not log the foreground window");
 
     query_and_check(placement, responses, 0, 1,
                     "a post-refusal query on the secure desktop was not answered at once");
@@ -180,7 +181,7 @@ void test_a_higher_integrity_foreground_window_refuses_with_its_name() {
         if (line.find("Taskmgr.exe") != std::string::npos) named_window = true;
     CHECK(named_window, "the higher-integrity refusal log did not name the front window");
 
-    query_and_check(placement, responses, 3, 1,
+    query_and_check(placement, responses, 0, 1,
                     "a query over an administrator window was not answered at once");
 }
 
@@ -199,8 +200,10 @@ void test_an_unknown_monitor_refuses() {
               responses.items[0].second.size() == DH_PLACE_REFUSED_BODY_SIZE &&
               responses.items[0].second[0] == DH_PLACE_REFUSED_UNKNOWN_MONITOR,
           "a missing monitor did not send PLACE_REFUSED");
+    CHECK(!logs.empty() && logs.back().find("Taskmgr.exe") != std::string::npos,
+          "a missing-monitor refusal did not log the foreground window");
 
-    query_and_check(placement, responses, 4, 1,
+    query_and_check(placement, responses, 0, 1,
                     "a query after a missing-monitor refusal was not answered at once");
 }
 
@@ -218,11 +221,13 @@ void test_a_refused_or_clamped_cursor_refuses_without_retry() {
     CHECK(responses.items.size() == 1 &&
               responses.items[0].first == DH_MSG_PLACE_REFUSED &&
               responses.items[0].second.size() == DH_PLACE_REFUSED_BODY_SIZE &&
-              responses.items[0].second[0] == DH_PLACE_REFUSED_CURSOR_FAILED,
+              responses.items[0].second[0] == DH_PLACE_REFUSED_NOT_MOVED,
           "a failed SetCursorPos did not send PLACE_REFUSED");
+    CHECK(!logs.empty() && logs.back().find("Taskmgr.exe") != std::string::npos,
+          "a failed SetCursorPos refusal did not log the foreground window");
 
     fake.set_succeeds = true;
-    query_and_check(placement, responses, 5, 1,
+    query_and_check(placement, responses, 0, 1,
                     "a query after a failed SetCursorPos was not answered at once");
     CHECK(fake.set_calls == 1, "answering a query retried the refused placement");
 
@@ -232,7 +237,7 @@ void test_a_refused_or_clamped_cursor_refuses_without_retry() {
     CHECK(placement.received(DH_MSG_PLACE, second.data(), second.size()),
           "a clamped placement was not handled");
     CHECK(fake.set_calls == 2 && responses.items.size() == 3 &&
-              responses.items[2].second[0] == DH_PLACE_REFUSED_CURSOR_FAILED,
+              responses.items[2].second[0] == DH_PLACE_REFUSED_NOT_MOVED,
           "a clamped placement did not send PLACE_REFUSED");
 }
 

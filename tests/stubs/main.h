@@ -60,10 +60,14 @@ typedef struct {
 } cursor_crossing_t;
 
 typedef struct {
-    bool owed;
+    bool outstanding;
+    bool refusal_pending;
     uint8_t screen;
-    uint8_t direction;
-} place_owed_t;
+    uint8_t travel;
+    uint8_t reason;
+    bool q0_readback;
+    uint8_t readbacks_to_ignore;
+} cursor_placement_pending_t;
 
 typedef struct {
     struct {
@@ -92,8 +96,7 @@ typedef struct {
     uint16_t output_arrival_reverse;
     uint8_t next_cursor_query_id;
     uint8_t chain_place_pending;
-    place_owed_t place_owed[NUM_SCREENS];
-    uint8_t ignore_readback[NUM_SCREENS];
+    cursor_placement_pending_t cursor_placement_pending[NUM_SCREENS];
 } device_t;
 
 typedef enum {
@@ -107,6 +110,20 @@ typedef struct {
     union { uint8_t data[8]; uint16_t data16[4]; };
     uint8_t checksum;
 } uart_packet_t;
+
+typedef struct {
+    dh_cursor_trace_event_t event;
+    uint8_t query_id;
+    int16_t move_x;
+    int16_t move_y;
+    uint8_t direction;
+    uint8_t transition;
+} test_cursor_trace_event_t;
+
+#define TEST_CURSOR_TRACE_CAPACITY 32
+extern test_cursor_trace_event_t test_cursor_trace_events[TEST_CURSOR_TRACE_CAPACITY];
+extern int test_cursor_trace_event_count;
+void cursor_trace_test_clear(void);
 
 #define OUTPUT_A 0
 #define OUTPUT_B 1
@@ -126,12 +143,14 @@ bool channel_output_helper_present(uint8_t);
 void mouse_crossing_task(device_t *, uint32_t);
 void cursor_output_switched(device_t *);
 void mouse_crossing_query_unavailable(device_t *, uint8_t, uint8_t);
-void mouse_crossing_place_refused(device_t *, uint8_t);
 bool apply_helper_cursor_position(device_t *, uint8_t, uint8_t, int16_t, int16_t, uint8_t);
+void cursor_placement_forget_readbacks(device_t *);
 void cursor_crossing_init(void);
 void cursor_crossing_enter(void);
 void cursor_crossing_exit(void);
+void cursor_placement_refused(device_t *, uint8_t output, uint8_t reason);
 void handle_cursor_position_msg(uart_packet_t *, device_t *);
+void handle_cursor_refused_msg(uart_packet_t *, device_t *);
 void cursor_trace_event(const device_t *, dh_cursor_trace_event_t, uint8_t,
                         int16_t, int16_t, uint8_t, uint8_t);
 

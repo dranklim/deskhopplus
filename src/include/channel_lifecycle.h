@@ -177,8 +177,8 @@ void channel_lifecycle_step(channel_lifecycle *c, uint32_t now, void *context);
 
 /* Platform effects: pointer/config state, cross-core inbound handoff and UART. */
 void channel_lifecycle_position(void *context, const uint8_t *body, size_t len);
-/* The helper refused the latest PLACE; the reason is not needed to walk. */
-void channel_lifecycle_place_refused(void *context);
+/* The helper could not place the cursor and named why. */
+void channel_lifecycle_refusal(void *context, uint8_t reason);
 /* The helper said its computer went to sleep or woke (#293). */
 void channel_lifecycle_host_sleep(void *context, bool asleep);
 /*

@@ -40,6 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "dh_place.h"
 #include "main.h"
 
 #define MAX_CHAIN 3
@@ -47,6 +48,7 @@
 enum screen_pos_e update_mouse_position(device_t *, mouse_values_t *);
 void do_screen_switch(device_t *, int);
 void cursor_output_switched(device_t *);
+void cursor_placement_refused(device_t *, uint8_t output, uint8_t reason);
 
 typedef struct {
     int os;
@@ -84,8 +86,9 @@ static computer_t world[2];
 static device_t board;
 static uint8_t pending_query;    /* a correlated query the model must answer */
 static uint8_t pending_output;
-static int pending_refusal = -1; /* a PLACE the model's helper refuses (#324) */
-static bool refuse_placements;   /* make every helper refuse every PLACE */
+static bool pending_refusal;
+static uint8_t refusal_output;
+static bool helpers_refuse;      /* every Windows helper refuses PLACE (#324) */
 /* Windows' real pixels per board-estimated unit, in percent: its pointer
    speed, Enhance pointer precision and screen size, which the board cannot
    see. 100 is the board's exact guess. */
@@ -268,11 +271,12 @@ bool channel_output_helper_present(uint8_t output) {
 void channel_place_cursor(uint8_t output, uint8_t screen, uint8_t chain, uint8_t border,
                           uint16_t position) {
     (void)chain;
-    if (!world[output].helper) return;
-    if (refuse_placements && world[output].os == WINDOWS)
-        pending_refusal = output;
-    else
-        helper_place(output, screen, border, position);
+    if (world[output].helper && helpers_refuse && world[output].os == WINDOWS) {
+        pending_refusal = true;
+        refusal_output = output;
+        return;
+    }
+    if (world[output].helper) helper_place(output, screen, border, position);
 }
 
 bool channel_place_cursor_correlated(uint8_t output, uint8_t screen, uint8_t chain,
@@ -305,17 +309,18 @@ static int16_t helper_units(long px32, int span) {
 /* The helper's answer, then the board's completion of the crossing. */
 static void settle(void) {
     answered = false;
-    for (int round = 0; round < 8; round++) {
-        if (pending_refusal >= 0) {
-            const uint8_t out = (uint8_t)pending_refusal;
-            pending_refusal = -1;
-            mouse_crossing_place_refused(&board, out);
-        }
-        if (!pending_query)
+    for (int round = 0;
+         round < 4 && (pending_refusal || pending_query); round++) {
+        if (pending_refusal) {
+            pending_refusal = false;
+            cursor_placement_refused(&board, refusal_output,
+                                     DH_PLACE_REFUSED_HIGHER_INTEGRITY);
+            mouse_crossing_task(&board, 1000000u);
             continue;
-        answered = true;
+        }
         const uint8_t q = pending_query, out = pending_output;
         pending_query = 0;
+        answered = true;
         const computer_t *c = &world[out];
         const bool pixels = pixel_w && c->os == WINDOWS;
         (void)apply_helper_cursor_position(
@@ -323,10 +328,10 @@ static void settle(void) {
             pixels ? helper_units(c->px32_x, pixel_w) : (int16_t)c->x,
             pixels ? helper_units(c->px32_y, pixel_h) : (int16_t)c->y, q);
         mouse_crossing_task(&board, 1000000u);
-        if (pending_refusal < 0 && !pending_query)
-            break;
     }
-    mouse_crossing_task(&board, 1000000u);
+    if (pending_refusal || pending_query ||
+        board.cursor_crossing.phase != CURSOR_CROSSING_IDLE)
+        mouse_crossing_task(&board, 1000000u);
 }
 
 /* ---- layouts ------------------------------------------------------------- */
@@ -341,7 +346,9 @@ static bool build(const layout_t *l) {
     memset(&board, 0, sizeof board);
     board.config.enable_acceleration = 1;
     pending_query = 0;
-    pending_refusal = -1;
+    pending_refusal = false;
+    refusal_output = 0;
+    helpers_refuse = false;
     unanchored = false;
     const int border[2] = {
         l->arrangement == 0 ? BOTTOM : RIGHT,
@@ -486,15 +493,7 @@ static void check(void) {
        cursor; the model's Windows moves exactly that estimate. */
     if (board.relative_mouse && !unanchored &&
         (world[on].x != board.pointer_x || world[on].y != board.pointer_y))
-    {
-        char what[128];
-        snprintf(what, sizeof what,
-                 "relative screen: cursor %d,%d screen %d is not at board %d,%d screen %u (attempted %d)",
-                 world[on].x, world[on].y, world[on].screen, board.pointer_x,
-                 board.pointer_y, (unsigned)board.config.output[on].screen_index,
-                 attempted ? 1 : 0);
-        fail(what);
-    }
+        fail("relative screen: cursor is not at the board's pointer");
     /* Without a helper the walk must still leave the cursor under where it
        left the other computer, not mid-edge (#310). Rounding to whole
        counts may cost one count's worth. */
@@ -603,26 +602,45 @@ static void push_every_way(const layout_t *l) {
     /* Only Windows has a speed of its own. */
     if (windows_gain != 100 && l->os[0] != WINDOWS && l->os[1] != WINDOWS)
         return;
+    /* Within each Windows-helper layout, the nominal-gain sweep covers a
+       refusal from every crossing while the wrong-gain sweeps cover normal
+       helper placement on that same layout. */
+    const bool refuse =
+        windows_gain == 100 &&
+        ((l->os[0] == WINDOWS && l->helper[0]) ||
+         (l->os[1] == WINDOWS && l->helper[1]));
     for (int on = 0; on < 2; on++)
         for (int s = 1; s <= l->count[on]; s++)
             for (int r = 1; r <= l->count[1 - on]; r++)
                 for (int d = 0; d < 4; d++) {
                     if (!build(l))
                         return;
+                    helpers_refuse = refuse;
                     describe(l, "push");
                     snprintf(context + strlen(context), sizeof context - strlen(context),
                              " from %c%d remembered %d dir %d", 'A' + on, s, r, directions[d]);
                     start(on, s, r, MAX_SCREEN_COORD / 2, MAX_SCREEN_COORD / 3);
                     const int dx = unit_x(directions[d]) * 37;
                     const int dy = unit_y(directions[d]) * 23;
-                    /* A slow Windows needs a longer push to reach the wall:
-                       5 times, for the slowest gain, 60%, with room to spare. */
-                    const int length = windows_gain == 100 ? 160 : 160 * 5;
+                    /* Three-screen layouts can need two further monitor
+                       crossings. Keep double the nominal distance after
+                       scaling for a fixed gain; enhanced precision can move
+                       the OS almost three times faster, so give the board
+                       enough reports to reach the chain's far end. */
+                    const int nominal =
+                        windows_gain > 0 ? (160 * 100 + windows_gain - 1) / windows_gain
+                                         : 160;
+                    int length = 160;
+                    if (windows_gain > 0 && windows_gain != 100)
+                        length = 2 * nominal;
+                    else if (windows_gain < 0)
+                        length = 400;
                     for (int i = 0; i < length; i++)
                         report(dx + (i % 3) - 1, dy + (i % 5) - 2);
                     if (windows_gain != 100)
                         check_same_screen_after_push();
                 }
+    helpers_refuse = false;
 }
 
 static uint32_t seed;
@@ -1020,20 +1038,7 @@ static void mixed_screen_widths_with(bool helper) {
     }
 }
 
-/* #324: a Windows helper that refuses every PLACE. The board's walk must keep
-   its remembered screen and the real cursor's screen equal on every report,
-   in every layout that has a helper. */
-static void run_refusal(const layout_t *l) {
-    const bool windows_helper =
-        (l->helper[0] && l->os[0] == WINDOWS) || (l->helper[1] && l->os[1] == WINDOWS);
-    if (!windows_helper) return;
-    refuse_placements = true;
-    push_every_way(l);
-    refuse_placements = false;
-}
-
 int main(void) {
-    for_each_layout(run_refusal);
     for_each_pixel_case(bl_to_mac);
     for_each_pixel_case(br_to_bl_to_mac);
     for_each_pixel_case(mac_to_bl);

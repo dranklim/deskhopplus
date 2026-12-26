@@ -59,7 +59,8 @@ DWORD process_integrity(HANDLE process) {
     std::vector<uint8_t> storage(size);
     DWORD rid = 0;
     if (size && GetTokenInformation(token, TokenIntegrityLevel, storage.data(), size, &size)) {
-        const auto *label = reinterpret_cast<const TOKEN_MANDATORY_LABEL *>(storage.data());
+        const auto *label =
+            reinterpret_cast<const TOKEN_MANDATORY_LABEL *>(storage.data());
         PSID sid = label->Label.Sid;
         rid = *GetSidSubAuthority(sid, static_cast<DWORD>(*GetSidSubAuthorityCount(sid) - 1));
     }
@@ -168,33 +169,35 @@ bool CursorPlacement::received(uint8_t type, const uint8_t *body, size_t len) {
          " chain=" + std::to_string(request.chain_direction) +
          " border=" + std::to_string(request.border_direction) +
          " position=" + std::to_string(request.entry_position) + " received");
-    dh_place_refused_reason_t reason = DH_PLACE_REFUSED_UNSPECIFIED;
+    dh_place_refused_reason reason = DH_PLACE_REFUSED_UNSPECIFIED;
     if (!place(request, reason)) {
-        const dh_place_refused refused = {static_cast<uint8_t>(reason)};
+        const dh_place_refusal refusal{static_cast<uint8_t>(reason)};
         std::vector<uint8_t> refused_body(DH_PLACE_REFUSED_BODY_SIZE);
-        if (dh_place_refused_encode(&refused, refused_body.data(), refused_body.size()))
+        if (dh_place_refusal_encode(&refusal, refused_body.data(), refused_body.size()))
             respond_(DH_MSG_PLACE_REFUSED, refused_body);
     }
     return true;
 }
 
-bool CursorPlacement::place(const dh_place &request, dh_place_refused_reason_t &reason) {
+bool CursorPlacement::place(const dh_place &request, dh_place_refused_reason &reason) {
     std::string foreground;
-    const bool higher = platform_.foreground_is_higher_integrity(foreground);
+    const bool higher_integrity =
+        platform_.foreground_is_higher_integrity &&
+        platform_.foreground_is_higher_integrity(foreground);
     const auto with_foreground = [&foreground](std::string message) {
         if (!foreground.empty())
             message += "; foreground: " + foreground;
         return message;
     };
-    if (platform_.secure_desktop_active()) {
+    if (platform_.secure_desktop_active && platform_.secure_desktop_active()) {
         reason = DH_PLACE_REFUSED_SECURE_DESKTOP;
-        log_(with_foreground("cursor placement abandoned while the secure desktop is active"));
+        log_(with_foreground(
+            "cursor placement abandoned while the secure desktop is active"));
         return false;
     }
-    if (higher) {
+    if (higher_integrity) {
         reason = DH_PLACE_REFUSED_HIGHER_INTEGRITY;
-        log_("cursor placement refused while a higher-integrity window has focus: " +
-             foreground);
+        log_("cursor placement refused while a higher-integrity window has focus: " + foreground);
         return false;
     }
     POINT wanted{};
@@ -205,9 +208,10 @@ bool CursorPlacement::place(const dh_place &request, dh_place_refused_reason_t &
         return false;
     }
     std::string detail;
-    if (!platform_.set_cursor_and_verify(wanted.x, wanted.y, detail)) {
-        reason = DH_PLACE_REFUSED_CURSOR_FAILED;
-        log_(with_foreground("cursor placement " + detail));
+    if (!platform_.set_cursor_and_verify ||
+        !platform_.set_cursor_and_verify(wanted.x, wanted.y, detail)) {
+        reason = DH_PLACE_REFUSED_NOT_MOVED;
+        log_(with_foreground("cursor placement refused: " + detail));
         return false;
     }
     log_("cursor placement applied x=" + std::to_string(wanted.x) +
@@ -218,8 +222,7 @@ bool CursorPlacement::place(const dh_place &request, dh_place_refused_reason_t &
 bool CursorPlacement::target(const dh_place &request, POINT &point) {
     std::vector<dh_display_rect> rects;
     size_t primary_index = 0;
-    if (!platform_.display_snapshot ||
-        !platform_.display_snapshot(rects, primary_index))
+    if (!platform_.display_snapshot || !platform_.display_snapshot(rects, primary_index))
         return false;
     dh_place_point target_point{};
     if (!dh_place_target(&request, rects.data(), rects.size(), primary_index, &target_point))
@@ -241,9 +244,9 @@ bool CursorPlacement::position_body(uint8_t query_id, std::vector<uint8_t> &body
             platform_.cursor_position(cursor_x, cursor_y)) {
             size_t current_index = rects.size();
             for (size_t i = 0; i < rects.size(); ++i) {
-                const dh_display_rect &r = rects[i];
-                if (cursor_x >= r.x && cursor_x < r.x + r.width && cursor_y >= r.y &&
-                    cursor_y < r.y + r.height) {
+                const dh_display_rect &rect = rects[i];
+                if (cursor_x >= rect.x && cursor_x < rect.x + rect.width &&
+                    cursor_y >= rect.y && cursor_y < rect.y + rect.height) {
                     current_index = i;
                     break;
                 }

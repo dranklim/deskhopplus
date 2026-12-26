@@ -298,7 +298,7 @@ def seal(counter: int, plaintext: bytes, aad: bytes) -> bytes:
 
 
 # Mirrors DH_PROTO_VERSION in src/core/dh_session.h. 8 as of #324: a new
-# helper-to-board type, 0x25 PLACE_REFUSED, not any field below.
+# helper-to-board type, 0x25 PLACE_REFUSED, with a one-byte reason body.
 PROTO_VERSION = 8
 
 
@@ -386,7 +386,7 @@ def build():
     v.append(("arrival", frame(0x23, b"", K_B2H, 11)))
     v.append(("peer_helper_session", frame(0x24, b"\x01", K_B2H, 12)))
     v.append(("pos_response_chain1", frame(0x22, struct.pack("<BHH", 1, 0x4000, 0xC000), K_H2B, 1)))
-    v.append(("place_refused_secure_desktop", frame(0x25, b"\x01", K_H2B, 18)))
+    v.append(("place_refused_secure_desktop", frame(0x25, b"\x02", K_H2B, 13)))
 
     # --- the seal exchange --------------------------------------------------
     v.append((
@@ -446,7 +446,7 @@ HEADER = """\
 #   hello_mac                  k_hello, counter 0
 #   helper to device (k_h2b)   heartbeat 0, pos_response 1, seal_offer 2, seal_accept 3,
 #                              seal_stale 4, the clipboard messages 5 through 11,
-#                              host_sleep 12
+#                              host_sleep 12, place_refused 13
 #   device to helper (k_b2h)   hello_ack 0, device_heartbeat 1, session_end 2/3/4,
 #                              listener_alert 5, place 6, pos_query 7,
 #                              clip_policy_both 8, clip_policy_receive_only 9,

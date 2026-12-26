@@ -14,16 +14,15 @@ board will act on.
 **Old pairings do not migrate.** A migration path would have to accept the old bearer token,
 which is the thing being removed. Recovery is one chord press, by design.
 
+> **v8 is v7 plus PLACE_REFUSED** ([#324](https://github.com/myn/deskhopplus/issues/324)):
+> one new helper→board type, `0x25 PLACE_REFUSED`, with a one-byte reason body. No frame layout and
+> no report shape changes; `DH_PROTO_VERSION` is `8`. A gate, for the same reason as v4 to v7:
+> a v7 board would drop the session on the new type.
+>
 > **v7 is v6 plus HOST_SLEEP** ([#293](https://github.com/myn/deskhopplus/issues/293),
 > [ADR-0015](adr/0015-helper-reports-host-sleep.md)): one new helper→board type, `0x11
 > HOST_SLEEP`. No frame layout and no report shape changes; `DH_PROTO_VERSION` is `7`. A gate, for
 > the same reason as v4: a v6 board would drop the session on the new type.
->
-> **v8 is v7 plus PLACE_REFUSED** ([#324](https://github.com/myn/deskhopplus/issues/324)): one new
-> helper→board type, `0x25 PLACE_REFUSED`. No frame layout and no report shape changes;
-> `DH_PROTO_VERSION` is `8`. A gate, for the same reason as v4 to v7: a v7 board would drop the
-> session on the new type. A placement is no longer silent about failure: the helper answers with
-> `PLACE_REFUSED` at once and answers position queries immediately.
 >
 > **v6 is v5 with PEER_HELPER** ([#275](https://github.com/myn/deskhopplus/issues/275)):
 > `0x24` is now `PEER_HELPER`, with a one-byte body, where v5 had the empty `PEER_PAIRED` event.
@@ -412,7 +411,7 @@ type byte, without reading a payload:
 |------|-------|----------|
 | session | 0x01–0x07, 0x10–0x1F | hello, ack, heartbeats, session end, listener alert, host sleep, and the config field frames the helper asks with |
 | unauthenticated | 0x08–0x0F | pairing, and the refusals a board has no key to tag |
-| placement | 0x20–0x2F | placement, position query/response |
+| placement | 0x20–0x2F | placement, position query/response, refusal |
 | bulk | 0x30–0x3F | clipboard transfer, its reliability machinery, and the seal exchange |
 
 **Why the unauthenticated set is a band and not a status.** Whether a frame carries the prefix
@@ -636,12 +635,12 @@ types `0x08`–`0x0F`, which have no prefix and whose body starts at offset 4 of
 | 0x1B | CFG_TRACE_ACK | d→h | `k_b2h` | `index:u8` `second:u8` `data:6` — the page's own report bytes, so its reader needs no translation: for the metadata `second` is the record count and `data` is the capacity and the record size, for a half `second` is the half and `data` is its six bytes. |
 | 0x1C | CFG_IMAGE | h→d | `k_h2b` | `kind:u8` then, per kind: **begin** `total:u32` the whole image (256 KB, the running image and the staging slot are that long), **data** `offset:u32` `len:u16` `bytes` with both whole 256-byte pages, **finish** nothing. The firmware image, pushed by the helper over the session it already has: the board writes the pages over the image it is running with the same page writer and the same end-to-end CRC the peer pull (#90) and the UF2 drop (#104) use, so updating the pair costs the chord, a reboot, a mounted drive and a browser nothing at all. The offset is sequential — the answer says where the board really is — and the finish compares the CRC of what arrived with the CRC of what it wrote, restarting into the image when they agree. A push that stops midway leaves a half-written image and the board's own rule (fw_upgrade_must_recover, which knows a push has no peer to repair it) takes it to ROM. |
 | 0x1D | CFG_IMAGE_ACK | d→h | `k_b2h` | `kind:u8` `offset:u32` `status:u8` — the kind echoed and the offset the board wants next, so the helper stays in step with no timeout of its own. `status` is 0 for ok, 3 a body that does not say what it carries, 5 an offset that is not where the image stands, 6 a finish whose CRC did not add up (the board goes back to offset 0), 7 a kind this firmware does not know, 8 another transport is writing the image, 9 no image is coming from this helper. |
-| 0x20 | PLACE | d→h | `k_b2h` | `chain_index:u8` `chain_direction:u8` (the configured direction in which indices increase) `border_direction:u8` (which side of the target output is entered) `entry_pos:u16` (0–65535 normalized within the target monitor). Authenticated, **not** sealed — coordinates cross in the clear. A placement the helper cannot apply is answered by `PLACE_REFUSED`; a position query still follows as before. |
+| 0x20 | PLACE | d→h | `k_b2h` | `chain_index:u8` `chain_direction:u8` (the configured direction in which indices increase) `border_direction:u8` (which side of the target output is entered) `entry_pos:u16` (0–65535 normalized within the target monitor). The board pairs it with POS_QUERY. A placement the helper cannot apply is answered immediately with PLACE_REFUSED; it never retries. The paired position query is still answered. Authenticated, **not** sealed — coordinates cross in the clear. |
 | 0x21 | POS_QUERY | d→h | `k_b2h` | `query_id:u8` (`0` denotes the post-placement refresh) |
 | 0x22 | POS_RESPONSE | h→d | `k_h2b` | `query_id:u8` `chain_index:u8` `x:u16` `y:u16` (the query ID is echoed; coordinates are 0–65535 normalized within the current monitor) |
 | 0x23 | ARRIVAL | d→h | `k_b2h` | Empty body. This board's computer has just become the active output, by any route — a mapped crossing, an unmapped one, or the output hotkey. Sent by the board whose role is the new active output, once per switch, and only while its helper is live. The helper treats it as the user arriving: a held file question is put now. A mapped crossing also sends `PLACE`; the two are independent, and the helper's arrival handling is idempotent. Authenticated, not sealed. |
 | 0x24 | PEER_HELPER | d→h | `k_b2h` | `session:u8` (1 or 0). Whether the peer board's helper has a live session. Each board puts its own in every inter-board heartbeat (`HEARTBEAT_HELPER_BIT`); no heartbeat for 3 s counts as 0. Sent at the start of each session and whenever the value changes, only while this board's helper is live. Both helpers show it as a standing line, "Other computer connected" or "Other computer not connected", and forget it when their own session ends. A body that is not one byte is ignored. Proves *a* helper holds a session over there, not *which* (ADR-0014). Authenticated, not sealed. |
-| 0x25 | PLACE_REFUSED | h→d | `k_h2b` | `reason:u8` (0 unspecified, 1 secure desktop, 2 higher-integrity foreground window, 3 monitor outside the configured chain, 4 the cursor would not move or landed elsewhere). Sent at once when the helper cannot apply a `PLACE`; the board ignores the reason and walks the cursor to the arrival monitor. Authenticated, not sealed. |
+| 0x25 | PLACE_REFUSED | h→d | `k_h2b` | `reason:u8` (0=unspecified, 1=higher-integrity foreground, 2=secure desktop, 3=unknown monitor, 4=cursor did not move). Sent immediately when the helper cannot apply a PLACE. The board walks to the arrival monitor only when that placement is still pending and its output active; a late refusal is dropped. The paired POS_QUERY is still answered. Authenticated, not sealed. |
 | 0x30 | CLIP_OFFER | h↔h | per hop | `id:u32` `seal_id:u32` `seal_counter:u64` `ciphertext:bytes` `gcm_tag:16`. Sealed plaintext: `kind:u8` (0=utf8-text, 1=png, 2=file-list, 3=bundle) `total_size:u64` `meta_len:u16` `meta:bytes`. AAD is the 16 clear bytes. Kind 3 is text beside its picture, so the pasting application picks (ADR-0013): its payload is a list of parts, each `part_kind:u8 len:u32 bytes`, with `part_kind` reusing the offer kinds (0 = UTF-8 text, 1 = PNG) and its metadata empty. `dh_bundle.h` is the codec; the paste side refuses a part that runs past the payload and skips a part kind it does not know. Kind 2's metadata is a UTF-8 JSON array of `{"name":…,"size":…}` objects **in that key order, with no escapes anywhere in it** — `dh_file_list.h` is the codec, and it cleans every name on the way out so that the two characters JSON would have to escape are already illegal in it. At most 64 files, each name at most 255 bytes, and the whole array must fit one offer. The sizes must sum to `total_size`; a receiver that finds otherwise refuses the transfer rather than slicing the payload at offsets it cannot trust. |
 | 0x31 | CLIP_REQUEST | h↔h | per hop | `id:u32` |
 | 0x32 | CLIP_CHUNK | h↔h | per hop | `id:u32` `seq:u32` `seal_id:u32` `seal_counter:u64` `ciphertext:bytes` `gcm_tag:16`. Sealed plaintext: `crc32:u32` (of `data`, the end-to-end integrity check) `data:bytes`. AAD is the 20 clear bytes. |

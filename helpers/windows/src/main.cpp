@@ -556,10 +556,9 @@ bool Helper::start(HINSTANCE instance) {
     cursor_placement_ = std::make_unique<CursorPlacement>(
         [this](const std::string &message) { log(message); },
         [this](uint8_t type, const std::vector<uint8_t> &body) {
-            const char *name = type == DH_MSG_PLACE_REFUSED
-                                   ? "a refused placement"
-                                   : "a cursor-position response";
-            if (dispatch_.send_payload(type, body, name) &&
+            const char *description = type == DH_MSG_PLACE_REFUSED ? "a refused placement"
+                                                                   : "a cursor-position response";
+            if (dispatch_.send_payload(type, body, description) &&
                 type == DH_MSG_POS_RESPONSE && !body.empty())
                 log("cursor response id=" + std::to_string(body[0]) + " sent");
         });

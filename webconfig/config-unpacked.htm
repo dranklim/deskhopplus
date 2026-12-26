@@ -6366,8 +6366,10 @@ const packetType = {
    9 a key waited 1 s (bit0 mounted, bit1 suspended; mounted alone = endpoint busy),
    10 mount (1) or unmount (0). Other computer (#304): 11 asleep, 12 awake
    (1 = this board is the active output). Sleep when idle (#303): 13 System Sleep
-   pressed here (value = the setting's minutes, 255 Immediately). */
-const cursorTraceEvents = ["", "input", "decision", "query", "response", "place", "switch", "cancel", "timeout", "boot", "hid-mount", "hid-unmount", "dev-mount", "dev-unmount", "replug", "sleep-sync", "place-refused"];
+   pressed here (value = the setting's minutes, 255 Immediately).
+   refused (#324): q = refusal reason, d = (output, target monitor), transition
+   0 = dropped as stale, 1 = walked. */
+const cursorTraceEvents = ["", "input", "decision", "query", "response", "place", "switch", "cancel", "timeout", "boot", "hid-mount", "hid-unmount", "dev-mount", "dev-unmount", "replug", "sleep-sync", "refused"];
 const cursorTraceState = { output: 0, screen: 1, direction: 4, phase: 7, relative: 10, transition: 11 };
 let cursorTraceParts = new Map();
 
@@ -6854,10 +6856,12 @@ function renderCursorTraceRecord(index, bytes) {
   const phase = (state >> cursorTraceState.phase) & 7;
   const relative = (state >> cursorTraceState.relative) & 1;
   const transition = (state >> cursorTraceState.transition) & 3;
+  const refusal = cursorTraceEvents[bytes[0]] === "refused";
+  const transitionText = refusal ? (transition === 1 ? "walked" : "stale") : transition;
   return `${index}: ${cursorTraceEvents[bytes[0]] || "unknown"} q=${bytes[1]} ` +
     `d=(${signed16(bytes[2], bytes[3])},${signed16(bytes[4], bytes[5])}) ` +
     `p=(${signed16(bytes[6], bytes[7])},${signed16(bytes[8], bytes[9])}) ` +
-    `out=${output} screen=${screen} dir=${direction} transition=${transition} phase=${phase} relative=${relative}`;
+    `out=${output} screen=${screen} dir=${direction} transition=${transitionText} phase=${phase} relative=${relative}`;
 }
 
 async function handleCursorTraceReport(data) {

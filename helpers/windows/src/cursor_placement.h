@@ -19,7 +19,7 @@ namespace deskhop {
 class CursorPlacement {
   public:
     /* The Win32 calls behind a placement and a position readback, injected so
-       tests can exercise every refusal path without a desktop (#324). */
+       tests can exercise every refusal path and fallback without a desktop. */
     struct Platform {
         std::function<bool()> secure_desktop_active;
         std::function<bool(std::string &)> foreground_is_higher_integrity;
@@ -38,7 +38,7 @@ class CursorPlacement {
     bool received(uint8_t type, const uint8_t *body, size_t len);
 
   private:
-    bool place(const dh_place &request, dh_place_refused_reason_t &reason);
+    bool place(const dh_place &request, dh_place_refused_reason &reason);
     bool target(const dh_place &request, POINT &point);
     bool position_body(uint8_t query_id, std::vector<uint8_t> &body);
 

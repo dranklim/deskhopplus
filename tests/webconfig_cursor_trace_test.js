@@ -50,16 +50,15 @@ if (sleepActual !== sleepExpected) {
   process.exit(1);
 }
 
-/* A refused placement (#324): event 16 is place-refused, query 1 is the
-   refused output B, move_x 1 is walked (0 would be dropped as stale). The
-   number must match DH_CURSOR_TRACE_PLACE_REFUSED in src/core/dh_cursor_trace.h. */
-const refusedPacked = 1 | (2 << 1) | (4 << 4) | (1 << 7) | (1 << 10) | (1 << 11);
-const refused = [16, 1, 1, 0, 0x2c, 0x01, 0xd2, 0x04, 0xce, 0xff,
-                 refusedPacked & 0xff, refusedPacked >> 8];
-const refusedExpected = "0: place-refused q=1 d=(1,300) p=(1234,-50) out=B screen=2 dir=4 " +
-                        "transition=1 phase=1 relative=1";
-const refusedActual = decode(0, refused);
-if (refusedActual !== refusedExpected) {
-  console.error(`FAIL webconfig_cursor_trace: expected ${refusedExpected}; got ${refusedActual}`);
+/* A refused Windows placement (#324): reason 2 = secure desktop, output B,
+   target monitor 2, travel TOP, and outcome 1 = board Walk. */
+const refusalPacked = (4 << 4) | (1 << 11);
+const refusal = [16, 2, 1, 0, 2, 0, 0, 0, 0, 0,
+                 refusalPacked & 0xff, refusalPacked >> 8];
+const refusalExpected = "4: refused q=2 d=(1,2) p=(0,0) out=A screen=0 dir=4 " +
+                        "transition=walked phase=0 relative=0";
+const refusalActual = decode(4, refusal);
+if (refusalActual !== refusalExpected) {
+  console.error(`FAIL webconfig_cursor_trace: expected ${refusalExpected}; got ${refusalActual}`);
   process.exit(1);
 }

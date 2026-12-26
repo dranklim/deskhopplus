@@ -119,7 +119,7 @@ target_include_directories(crossing_model_test PRIVATE ${CMAKE_CURRENT_SOURCE_DI
                            ${CMAKE_CURRENT_SOURCE_DIR}/../src/include)
 if(NOT MSVC)
   target_link_libraries(crossing_model_test PRIVATE m)
-  # About 140 million checks: unoptimised, this one test takes 20 s.
+  # About 140 million checks: optimisation keeps this model sweep practical.
   target_compile_options(crossing_model_test PRIVATE -O2)
 endif()
 add_test(NAME crossing_model_test COMMAND crossing_model_test)
@@ -409,7 +409,9 @@ add_test(NAME flash_layout_test COMMAND flash_layout_test)
 add_executable(channel_lifecycle_test channel_lifecycle_test.c ${FW}/channel_lifecycle.c
                ${CORE}/dh_xfer.c ${CORE}/dh_clip.c ${CORE}/dh_crc32.c
                ${CORE}/dh_session.c ${CORE}/dh_pair.c ${CORE}/dh_frame.c
-               ${CORE}/dh_auth.c ${CORE}/dh_sha256.c ${CORE}/dh_p256.c ${CORE}/dh_outq.c ${CORE}/dh_inq.c ${CORE}/dh_relay.c ${CORE}/dh_place.c)
+               ${CORE}/dh_auth.c ${CORE}/dh_sha256.c ${CORE}/dh_p256.c
+               ${CORE}/dh_place.c ${CORE}/dh_outq.c ${CORE}/dh_inq.c
+               ${CORE}/dh_relay.c)
 target_include_directories(channel_lifecycle_test PRIVATE ${CORE} ${FW}/include)
 add_test(NAME channel_lifecycle_test COMMAND channel_lifecycle_test)
 

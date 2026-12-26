@@ -185,8 +185,7 @@ static void on_frame(channel_lifecycle *c, const dh_frame_view *frame, uint32_t 
                      void *context) {
     const uint8_t type = frame->hdr.type;
     if (dh_msg_is_bulk(type) || type == DH_MSG_HOST_SLEEP ||
-        dh_msg_is_config(type) || (type >= DH_MSG_PLACE && type <= DH_MSG_POS_RESPONSE) ||
-        type == DH_MSG_PLACE_REFUSED) {
+        dh_msg_is_config(type) || (type >= DH_MSG_PLACE && type <= DH_MSG_PLACE_REFUSED)) {
         const uint8_t *body = NULL;
         size_t body_len = 0;
         if (dh_session_authenticate(&c->session, frame, now, &body, &body_len) != DH_AUTH_OK)
@@ -195,8 +194,11 @@ static void on_frame(channel_lifecycle *c, const dh_frame_view *frame, uint32_t 
             relay_to_peer(c, frame, body, body_len);
         else if (type == DH_MSG_POS_RESPONSE)
             channel_lifecycle_position(context, body, body_len);
-        else if (type == DH_MSG_PLACE_REFUSED && body_len == DH_PLACE_REFUSED_BODY_SIZE)
-            channel_lifecycle_place_refused(context);
+        else if (type == DH_MSG_PLACE_REFUSED) {
+            dh_place_refusal refusal;
+            if (dh_place_refusal_decode(body, body_len, &refusal))
+                channel_lifecycle_refusal(context, refusal.reason);
+        }
         else if (type == DH_MSG_HOST_SLEEP && body_len == 1)
             channel_lifecycle_host_sleep(context, body[0] != 0);
         else if (dh_msg_is_config(type)) {

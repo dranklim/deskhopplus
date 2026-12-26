@@ -616,8 +616,7 @@ An administrator window (a UAC prompt, an elevated app), or the secure desktop (
 the lock screen), had focus when you crossed. Windows does not let the helper move the cursor
 there, so the helper refuses the placement and the board walks the cursor to the arrival monitor
 with its own mouse reports. The cursor lands on the correct monitor, but it may be a few pixels
-off the seam until the next crossing. A normal foreground window returns to exact pixel
-placement.
+off the seam until the next crossing. A normal foreground window returns to exact pixel placement.
 
 ### A managed Windows PC prompts, or refuses, when the DESKHOP drive appears
 

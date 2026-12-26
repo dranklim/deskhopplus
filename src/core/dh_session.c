@@ -657,8 +657,8 @@ dh_frame_result dh_session_on_frame(dh_session *s, dh_pair *pair, const dh_frame
         case DH_MSG_POS_RESPONSE:
         case DH_MSG_PLACE_REFUSED: {
             /*
-             * The authenticated types a helper sends that this layer does not
-             * answer. They still have to authenticate before they count as
+             * The three authenticated types a helper sends that this layer does
+             * not answer. They still have to authenticate before they count as
              * liveness: under v1 the deadline measured "something is writing",
              * and on a shared endpoint that is not the same claim (#95).
              *

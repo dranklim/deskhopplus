@@ -110,14 +110,16 @@ typedef struct {
     uint32_t started_us;
 } cursor_crossing_t;
 
-/* A PLACE sent to one output's helper, waiting to see if it was refused.
-   `screen` and `direction` are the arrival monitor and the direction the
-   cursor crossed in, kept so the refusal can walk the cursor there. */
 typedef struct {
-    bool owed;
+    bool outstanding;
+    bool refusal_pending;
     uint8_t screen;
-    uint8_t direction;
-} place_owed_t;
+    uint8_t travel;
+    uint8_t reason;
+    bool q0_readback;
+    /* Post-placement q=0 answers already obsoleted by a refusal Walk. */
+    uint8_t readbacks_to_ignore;
+} cursor_placement_pending_t;
 
 typedef struct {
     uint8_t kbd_dev_addr; // Address of the Keyboard device
@@ -230,11 +232,10 @@ typedef struct {
     uint16_t output_arrival_reverse;
     uint8_t next_cursor_query_id;
     uint8_t chain_place_pending; /* DH_DIRECTION_NONE or the chord a chain crossing waits on */
-    /* Per output: a PLACE sent to its helper and not yet answered (#324). */
-    place_owed_t place_owed[NUM_SCREENS];
-    /* Post-placement q=0 readbacks still owed after a refusal (#324): the
-       helper's answer describes the cursor before the walk. */
-    uint8_t ignore_readback[NUM_SCREENS];
+    /* An answer this board's mouse still owes for a helper PLACE, one slot per
+       target output. Set by the mouse board and cleared by a later crossing or
+       Walk; a refusal from any other output is stale (#324). */
+    cursor_placement_pending_t cursor_placement_pending[NUM_SCREENS];
 
     /* Sleep sync's sender side (#287), plus the other computer's sleep as
        its heartbeat tells it (#304): sleep_sync_task (core 1) and

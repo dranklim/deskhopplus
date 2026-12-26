@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "dh_place.h"
 #include "main.h"
 
 device_t global_state;
@@ -35,6 +36,9 @@ void output_mouse_report(mouse_report_t *report, device_t *state) {
 
 enum screen_pos_e update_mouse_position(device_t *, mouse_values_t *);
 void do_screen_switch(device_t *, int);
+void cursor_placement_refused(device_t *, uint8_t, uint8_t);
+void cursor_placement_forget_readbacks(device_t *);
+static bool emitted_walk(uint8_t output, int from, enum screen_pos_e direction);
 
 void set_active_output(device_t *state, uint8_t output) {
     output_switches++;
@@ -1074,6 +1078,39 @@ static void test_windows_unknown_chain_places_on_the_next_push(void) {
     placement_query_available = false;
 }
 
+static void test_correlated_refusal_does_not_consume_the_next_place_readback(void) {
+    device_t state = side_by_side_state();
+    state.active_output = 0;
+    state.config.output[0].os = WINDOWS;
+    state.config.output[0].screen_count = 2;
+    state.config.output[0].screen_index = 1;
+    state.config.output[0].chain_direction = DH_DIRECTION_RIGHT;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 12345;
+    seam_ranges_answer_their_border(&state);
+    global_state = state;
+    placement_query_available = true;
+    placements = 0;
+    emitted_count = 0;
+    do_screen_switch(&state, RIGHT);
+
+    mouse_values_t forward = {.move_x = 10};
+    CHECK(update_mouse_position(&state, &forward) == NONE && placements == 1 &&
+              state.cursor_crossing.kind == CURSOR_CROSSING_CHAIN_PLACEMENT,
+          "correlated-refusal setup did not request a chain placement");
+    cursor_placement_refused(&state, 0, DH_PLACE_REFUSED_HIGHER_INTEGRITY);
+    mouse_crossing_task(&state, 1);
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_IDLE &&
+              emitted_walk(0, 0, RIGHT),
+          "correlated refusal did not finish with a Walk");
+
+    CHECK(apply_helper_cursor_position(&state, 0, 2, 12000, 10000, 0),
+          "a later normal placement readback was swallowed after a correlated refusal");
+    CHECK(state.pointer_x == 12000 && state.pointer_y == 10000,
+          "the later normal placement readback did not synchronise the pointer");
+    placement_query_available = false;
+}
+
 /* The upper half of a trimmed seam crosses to the other computer; the rest of
    that edge is the way back along this computer's own chain. With the cursor
    below the segment, the edge is a chain crossing (no jump threshold, and a
@@ -1338,6 +1375,14 @@ static void test_macos_chain_fallbacks_once(void) {
           "Mac fallback changed the calibrated push (#319) or duplicated a held button");
     CHECK(emitted_count == 2 && state.config.output[0].screen_index == 2,
           "unavailable Mac helper did not run the legacy fallback exactly once");
+    cursor_trace_test_clear();
+    cursor_placement_refused(&state, 0, DH_PLACE_REFUSED_UNSPECIFIED);
+    mouse_crossing_task(&state, 1);
+    CHECK(test_cursor_trace_event_count == 1 &&
+              test_cursor_trace_events[0].event == DH_CURSOR_TRACE_REFUSED &&
+              test_cursor_trace_events[0].transition ==
+                  DH_CURSOR_TRACE_REFUSAL_STALE,
+          "a refused correlated request left a phantom placement pending");
 
     state = side_by_side_state();
     state.config.output[0].os = MACOS;
@@ -1632,6 +1677,235 @@ static bool emitted_walk(uint8_t output, int from, enum screen_pos_e direction) 
            (direction == LEFT ? push->x < 0 : push->x > 0);
 }
 
+/* #324: the helper can decline a mapped placement. The board must fall back
+   to the same Walk it uses without a helper, including into Windows screen 2
+   where relative mode makes a stale estimate especially hard to recover. */
+static device_t windows_second_screen_placement_desk(void) {
+    device_t state = side_by_side_state();
+    state.active_output = 0;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 16000;
+    state.config.output[0].os = MACOS;
+    state.config.output[0].screen_count = 2;
+    state.config.output[0].screen_index = 1;
+    state.config.output[0].chain_direction = DH_DIRECTION_LEFT;
+    state.config.output[0].border_direction = DH_DIRECTION_RIGHT;
+    state.config.output[1].os = WINDOWS;
+    state.config.output[1].screen_count = 2;
+    state.config.output[1].screen_index = 1;
+    state.config.output[1].chain_direction = DH_DIRECTION_RIGHT;
+    state.config.output[1].border_direction = DH_DIRECTION_LEFT;
+    state.config.output[1].border_screen = 2;
+    state.config.output[1].pointer_speed = 10;
+    state.config.output[1].monitor_size[0] = (dh_monitor_size_t){1920, 1080};
+    state.config.output[1].monitor_size[1] = (dh_monitor_size_t){1920, 1080};
+    state.config.output[0].seam_ranges[0] = (dh_seam_range_t){
+        .screen_index = 1, .direction = DH_DIRECTION_RIGHT,
+        .start = 0, .end = DH_SEAM_POSITION_MAX,
+    };
+    state.config.output[1].seam_ranges[0] = (dh_seam_range_t){
+        .screen_index = 2, .direction = DH_DIRECTION_LEFT,
+        .start = 0, .end = DH_SEAM_POSITION_MAX,
+    };
+    return state;
+}
+
+static device_t windows_main_placement_desk(void) {
+    device_t state = windows_second_screen_placement_desk();
+    state.config.output[1].border_screen = 1;
+    state.config.output[1].seam_ranges[0] = (dh_seam_range_t){
+        .screen_index = 1, .direction = DH_DIRECTION_LEFT,
+        .start = 0, .end = DH_SEAM_POSITION_MAX,
+    };
+    return state;
+}
+
+static void test_refused_main_placement_starts_the_walk_with_an_absolute_report(void) {
+    device_t state = windows_main_placement_desk();
+    global_state = state;
+    placements = 0;
+    emitted_count = 0;
+
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 1 &&
+              placements == 1,
+          "setup did not enter Windows main through helper placement");
+    emitted_count = 0;
+    cursor_trace_test_clear();
+
+    cursor_placement_refused(&state, 1, DH_PLACE_REFUSED_HIGHER_INTEGRITY);
+    /* The PLACE's paired q=0 readback sees the cursor on the main monitor, but
+       it is not where the user entered. It must not replace the saved entry
+       point before the refusal is processed. */
+    (void)apply_helper_cursor_position(&state, 1, 1, 12000, 8000, 0);
+    mouse_crossing_task(&state, 1);
+
+    CHECK(emitted_count == 1 && emitted_outputs[0] == 1 &&
+              emitted_reports[0].mode == ABSOLUTE &&
+              emitted_reports[0].x == MIN_SCREEN_COORD &&
+              emitted_reports[0].y == 16000,
+          "refused placement on Windows main did not anchor the entry point absolutely");
+    CHECK(test_cursor_trace_event_count == 1 &&
+              test_cursor_trace_events[0].event == DH_CURSOR_TRACE_REFUSED &&
+              test_cursor_trace_events[0].transition ==
+                  DH_CURSOR_TRACE_REFUSAL_WALKED,
+          "refused placement on Windows main was not recorded as walked");
+}
+
+static void test_late_refusal_readback_cannot_overwrite_the_walk(void) {
+    device_t state = windows_main_placement_desk();
+    global_state = state;
+    placements = 0;
+    emitted_count = 0;
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && placements == 1,
+          "late-readback setup did not cross into Windows main");
+    emitted_count = 0;
+
+    cursor_placement_refused(&state, 1, DH_PLACE_REFUSED_HIGHER_INTEGRITY);
+    mouse_crossing_task(&state, 1);
+    CHECK(emitted_count == 1 && state.pointer_x == MIN_SCREEN_COORD &&
+              state.pointer_y == 16000,
+          "late-readback setup did not preserve the Walk entry point");
+    CHECK(!apply_helper_cursor_position(&state, 1, 1, 12000, 8000, 0),
+          "late post-refusal readback was accepted after the Walk");
+    CHECK(state.pointer_x == MIN_SCREEN_COORD && state.pointer_y == 16000,
+          "late post-refusal readback overwrote the Walk entry point");
+}
+
+static void test_helper_loss_forgets_a_refusal_readback_that_can_no_longer_arrive(void) {
+    device_t state = windows_main_placement_desk();
+    global_state = state;
+    placements = 0;
+    emitted_count = 0;
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && placements == 1,
+          "helper-loss setup did not cross into Windows main");
+    cursor_placement_refused(&state, 1, DH_PLACE_REFUSED_SECURE_DESKTOP);
+    mouse_crossing_task(&state, 1);
+
+    cursor_placement_forget_readbacks(&state);
+
+    CHECK(apply_helper_cursor_position(&state, 1, 1, 12000, 8000, 0),
+          "a new helper session's normal placement readback was still swallowed");
+    CHECK(state.pointer_x == 12000 && state.pointer_y == 8000,
+          "the new helper session's readback did not synchronise the pointer");
+}
+
+static void test_refused_windows_placement_walks_to_the_arrival_monitor(void) {
+    device_t state = windows_second_screen_placement_desk();
+    global_state = state;
+    output_switches = 0;
+    placements = 0;
+    emitted_count = 0;
+
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse && placements == 1,
+          "setup did not enter Windows screen 2 through helper placement");
+    emitted_count = 0;
+    cursor_trace_test_clear();
+
+    cursor_placement_refused(&state, 1, DH_PLACE_REFUSED_HIGHER_INTEGRITY);
+    mouse_crossing_task(&state, 1);
+
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse,
+          "refused placement lost the selected Windows monitor");
+    CHECK(emitted_walk(1, 0, RIGHT),
+          "refused Windows placement did not Walk from the main monitor to screen 2");
+    CHECK(test_cursor_trace_event_count == 1 &&
+              test_cursor_trace_events[0].event == DH_CURSOR_TRACE_REFUSED &&
+              test_cursor_trace_events[0].query_id ==
+                  DH_PLACE_REFUSED_HIGHER_INTEGRITY &&
+              test_cursor_trace_events[0].move_x == 1 &&
+              test_cursor_trace_events[0].move_y == 2 &&
+              test_cursor_trace_events[0].direction == RIGHT &&
+              test_cursor_trace_events[0].transition ==
+                  DH_CURSOR_TRACE_REFUSAL_WALKED,
+          "used refusal was not traced with its output, monitor, travel, and outcome");
+
+    const int walked_reports = emitted_count;
+    cursor_placement_refused(&state, 1, DH_PLACE_REFUSED_HIGHER_INTEGRITY);
+    mouse_crossing_task(&state, 2);
+    CHECK(emitted_count == walked_reports,
+          "a duplicate refusal walked the cursor a second time");
+    CHECK(test_cursor_trace_event_count == 2 &&
+              test_cursor_trace_events[1].event == DH_CURSOR_TRACE_REFUSED &&
+              test_cursor_trace_events[1].move_x == 1 &&
+              test_cursor_trace_events[1].move_y == 2 &&
+              test_cursor_trace_events[1].direction == RIGHT &&
+              test_cursor_trace_events[1].transition ==
+                  DH_CURSOR_TRACE_REFUSAL_STALE,
+          "duplicate refusal lost its target metadata or was not traced as stale");
+}
+
+static void test_refusal_after_crossing_back_is_stale(void) {
+    device_t state = windows_second_screen_placement_desk();
+    global_state = state;
+    placements = 0;
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && placements == 1,
+          "stale-refusal setup did not cross into Windows");
+
+    state.pointer_x = MIN_SCREEN_COORD;
+    state.pointer_y = 16000;
+    do_screen_switch(&state, LEFT);
+    CHECK(state.active_output == 0 && state.config.output[0].screen_index == 1,
+          "stale-refusal setup did not cross back out of Windows");
+    emitted_count = 0;
+    cursor_trace_test_clear();
+
+    cursor_placement_refused(&state, 1, DH_PLACE_REFUSED_SECURE_DESKTOP);
+    mouse_crossing_task(&state, 1);
+
+    CHECK(state.active_output == 0 && emitted_count == 0,
+          "a refusal for the output already left moved the cursor");
+    CHECK(test_cursor_trace_event_count == 1 &&
+              test_cursor_trace_events[0].event == DH_CURSOR_TRACE_REFUSED &&
+              test_cursor_trace_events[0].query_id ==
+                  DH_PLACE_REFUSED_SECURE_DESKTOP &&
+              test_cursor_trace_events[0].move_x == 1 &&
+              test_cursor_trace_events[0].move_y == 2 &&
+              test_cursor_trace_events[0].direction == RIGHT &&
+              test_cursor_trace_events[0].transition ==
+                  DH_CURSOR_TRACE_REFUSAL_STALE,
+          "refusal after crossing back lost its target metadata or was not traced as stale");
+}
+
+static void test_pending_refusal_becomes_stale_at_the_next_crossing(void) {
+    device_t state = windows_main_placement_desk();
+    global_state = state;
+    placements = 0;
+    emitted_count = 0;
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 1 &&
+              placements == 1,
+          "pending-refusal setup did not cross into Windows");
+    emitted_count = 0;
+    cursor_trace_test_clear();
+
+    cursor_placement_refused(&state, 1, DH_PLACE_REFUSED_SECURE_DESKTOP);
+    state.pointer_x = MIN_SCREEN_COORD;
+    state.pointer_y = 16000;
+    do_screen_switch(&state, LEFT);
+    mouse_crossing_task(&state, 1);
+
+    CHECK(state.active_output == 0 && emitted_count == 1 &&
+              emitted_outputs[0] == 1 && emitted_reports[0].mode == ABSOLUTE,
+          "a pending refusal walked the output after the user crossed away");
+    CHECK(test_cursor_trace_event_count > 0 &&
+              test_cursor_trace_events[0].event == DH_CURSOR_TRACE_REFUSED &&
+              test_cursor_trace_events[0].query_id ==
+                  DH_PLACE_REFUSED_SECURE_DESKTOP &&
+              test_cursor_trace_events[0].move_x == 1 &&
+              test_cursor_trace_events[0].move_y == 1 &&
+              test_cursor_trace_events[0].direction == RIGHT &&
+              test_cursor_trace_events[0].transition ==
+                  DH_CURSOR_TRACE_REFUSAL_STALE,
+          "a pending refusal cleared by the next crossing was not traced as stale");
+}
+
 /* macOS puts an absolute report on the display its cursor is on. With no
    helper to place it, the board must walk from the screen it left (#310). */
 static void test_helper_free_mac_arrival_walks_to_the_mapped_screen(void) {
@@ -1781,11 +2055,18 @@ int main(void) {
     test_helper_free_mac_arrival_walks_to_the_mapped_screen();
     test_helper_free_windows_arrival_walks_from_the_main_screen();
     test_helper_free_legacy_windows_arrival_walks_from_the_main_screen();
+    test_refused_main_placement_starts_the_walk_with_an_absolute_report();
+    test_late_refusal_readback_cannot_overwrite_the_walk();
+    test_helper_loss_forgets_a_refusal_readback_that_can_no_longer_arrive();
+    test_refused_windows_placement_walks_to_the_arrival_monitor();
+    test_pending_refusal_becomes_stale_at_the_next_crossing();
+    test_refusal_after_crossing_back_is_stale();
     test_helper_arrival_does_not_walk();
     test_update_and_switch_at_the_public_mouse_seam();
     test_virtual_desktops_remain_local();
     test_windows_chain_crossing_on_rows_that_do_not_meet();
     test_windows_unknown_chain_places_on_the_next_push();
+    test_correlated_refusal_does_not_consume_the_next_place_readback();
     test_windows_split_seam_lower_half_takes_the_chain_back();
     test_windows_chain_back_waits_for_the_os_cursor_edge();
     test_windows_chain_readback_timeout_does_not_force_a_crossing();
