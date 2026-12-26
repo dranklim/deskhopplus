@@ -53,6 +53,20 @@ bool dh_position_decode(const uint8_t *body, size_t len, dh_position *position) 
     return true;
 }
 
+bool dh_place_refused_encode(const dh_place_refused *refused, uint8_t *out, size_t cap) {
+    if (refused == NULL || out == NULL || cap < DH_PLACE_REFUSED_BODY_SIZE)
+        return false;
+    out[0] = refused->reason;
+    return true;
+}
+
+bool dh_place_refused_decode(const uint8_t *body, size_t len, dh_place_refused *refused) {
+    if (body == NULL || refused == NULL || len != DH_PLACE_REFUSED_BODY_SIZE)
+        return false;
+    refused->reason = body[0];
+    return true;
+}
+
 static int64_t center_x(const dh_display_rect *r) { return (int64_t)r->x * 2 + r->width; }
 static int64_t center_y(const dh_display_rect *r) { return (int64_t)r->y * 2 + r->height; }
 

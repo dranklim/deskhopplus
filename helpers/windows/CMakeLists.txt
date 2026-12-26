@@ -243,6 +243,18 @@ if(WIN32)
   endif()
   add_test(NAME clipboard_image COMMAND clipboard_image_test)
 
+  # Cursor placement (#324): the refusal paths and immediate position answers,
+  # with the Win32 checks injected so every case runs without a desktop.
+  add_executable(cursor_placement_test tests/cursor_placement_test.cpp
+                 src/cursor_placement.cpp)
+  target_link_libraries(cursor_placement_test PRIVATE dhcore user32)
+  target_include_directories(cursor_placement_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(MSVC)
+    target_compile_options(cursor_placement_test PRIVATE /WX)
+  endif()
+  add_test(NAME cursor_placement COMMAND cursor_placement_test)
+
+
   # One lazy file read at its offered length (#182). Windows only because the
   # read is Win32, and the test writes and holds open real files to run it.
   add_executable(file_read_test tests/file_read_test.cpp src/file_read.cpp)

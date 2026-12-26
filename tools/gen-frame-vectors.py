@@ -297,9 +297,9 @@ def seal(counter: int, plaintext: bytes, aad: bytes) -> bytes:
 # --------------------------------------------------------------------------
 
 
-# Mirrors DH_PROTO_VERSION in src/core/dh_session.h. 7 as of #293: a new
-# helper-to-board type, 0x11 HOST_SLEEP, not any field below.
-PROTO_VERSION = 7
+# Mirrors DH_PROTO_VERSION in src/core/dh_session.h. 8 as of #324: a new
+# helper-to-board type, 0x25 PLACE_REFUSED, not any field below.
+PROTO_VERSION = 8
 
 
 def build():
@@ -386,6 +386,7 @@ def build():
     v.append(("arrival", frame(0x23, b"", K_B2H, 11)))
     v.append(("peer_helper_session", frame(0x24, b"\x01", K_B2H, 12)))
     v.append(("pos_response_chain1", frame(0x22, struct.pack("<BHH", 1, 0x4000, 0xC000), K_H2B, 1)))
+    v.append(("place_refused_secure_desktop", frame(0x25, b"\x01", K_H2B, 18)))
 
     # --- the seal exchange --------------------------------------------------
     v.append((

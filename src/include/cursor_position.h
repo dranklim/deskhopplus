@@ -19,3 +19,4 @@ bool apply_helper_cursor_position(device_t *, uint8_t output, uint8_t screen,
 void cursor_set_pointer_from_peer(device_t *, int16_t x, int16_t y);
 void handle_cursor_position_msg(uart_packet_t *, device_t *);
 void handle_cursor_query_unavailable_msg(uart_packet_t *, device_t *);
+void handle_cursor_place_refused_msg(uart_packet_t *, device_t *);

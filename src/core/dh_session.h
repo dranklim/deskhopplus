@@ -73,12 +73,12 @@ extern "C" {
 #endif
 
 /*
- * 7 as of #293: a new helper-to-board message, HOST_SLEEP (0x11). A gate, as
- * v4 to v6 were: a v6 board would end the session on the unknown type. See
- * docs/protocol.md, "v7 is v6 plus HOST_SLEEP". tools/gen-frame-vectors.py
+ * 8 as of #324: a new helper-to-board message, PLACE_REFUSED (0x25). A gate,
+ * as v4 to v7 were: a v7 board would end the session on the unknown type. See
+ * docs/protocol.md, "v8 is v7 plus PLACE_REFUSED". tools/gen-frame-vectors.py
  * mirrors it.
  */
-#define DH_PROTO_VERSION 7u
+#define DH_PROTO_VERSION 8u
 
 /*
  * Two channels (#63, ADR-0002): the count is negotiated in the hello

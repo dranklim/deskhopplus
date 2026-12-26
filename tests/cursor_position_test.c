@@ -13,6 +13,12 @@ enum screen_pos_e process_mouse_position(device_t *, mouse_values_t *);
 device_t global_state;
 static int failures;
 
+extern unsigned trace_event_count;
+extern dh_cursor_trace_event_t trace_last_event;
+extern uint8_t trace_last_query_id;
+extern int16_t trace_last_move_x;
+extern uint8_t trace_last_direction;
+
 static mouse_report_t reports_sent[8];
 static uint8_t reports_sent_active_output[8];
 static bool reports_sent_relative[8];
@@ -957,6 +963,145 @@ static void test_the_pointer_is_not_held_while_a_screen_sync_is_out(void) {
     queries_sent = false;
 }
 
+/* #324: seam 2 (A Main bottom -> B Main top, screen 1) refuses its placement.
+   The board switches to B and keeps screen 1; the refusal sends one absolute
+   report on the main monitor and drops the stale flag. */
+static void test_a_refused_placement_on_seam_two_walks_to_b_main(void) {
+    device_t state = the_desk();
+    give_a_its_speeds(&state);
+    state.active_output = 0;
+    state.relative_mouse = false;
+    state.config.output[0].screen_index = 1;
+    state.pointer_x = 16000;
+    state.pointer_y = MAX_SCREEN_COORD;
+    queries_sent = true;
+    places_count = 0;
+    reports_sent_count = 0;
+    trace_event_count = 0;
+
+    do_screen_switch(&state, BOTTOM);
+    CHECK(state.active_output == 1, "seam 2 crossing did not switch to B");
+    CHECK(places_count == 1 && places[0].output == 1 && places[0].screen == 1 &&
+              places[0].border == TOP,
+          "seam 2 did not ask B's helper for B Main's top edge");
+    CHECK(state.place_owed[1].owed && state.place_owed[1].screen == 1 &&
+              state.place_owed[1].direction == BOTTOM,
+          "seam 2 placement was not recorded as owed");
+
+    reports_sent_count = 0;
+    mouse_crossing_place_refused(&state, 1);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 1 &&
+              !state.relative_mouse,
+          "a refused seam 2 placement did not leave the board on B Main");
+    CHECK(reports_sent_count >= 1 && reports_sent[0].mode == ABSOLUTE &&
+              reports_sent_active_output[0] == 1,
+          "a refused seam 2 placement did not send an absolute report to B Main");
+    CHECK(!state.place_owed[1].owed, "the walked refusal did not clear the owed flag");
+    CHECK(trace_event_count > 0 && trace_last_event == DH_CURSOR_TRACE_PLACE_REFUSED &&
+              trace_last_query_id == 1 && trace_last_move_x == DH_PLACE_REFUSED_TRACE_WALKED,
+          "a refused seam 2 placement was not traced as walked");
+    const int16_t walked_x = state.pointer_x;
+    const int16_t walked_y = state.pointer_y;
+    CHECK(!apply_helper_cursor_position(&state, 1, 1, 123, 456, 0),
+          "the stale post-placement readback after a refusal was accepted");
+    CHECK(state.pointer_x == walked_x && state.pointer_y == walked_y,
+          "the stale post-placement readback moved the walked pointer");
+
+    reports_sent_count = 0;
+    trace_event_count = 0;
+    mouse_crossing_place_refused(&state, 1);
+    CHECK(reports_sent_count == 0 && trace_event_count > 0 &&
+              trace_last_event == DH_CURSOR_TRACE_PLACE_REFUSED &&
+              trace_last_move_x == DH_PLACE_REFUSED_TRACE_STALE,
+          "a second refusal for the same PLACE moved the cursor or was not traced stale");
+    queries_sent = false;
+}
+
+/* #324: seam 1 (A Main right -> B screen 2) refuses its placement. B screen 2
+   is a relative Windows screen; the walk must leave the board on screen 2 in
+   relative mode, not split estimate and OS cursor. */
+static void test_a_refused_placement_on_seam_one_walks_to_b_screen_two(void) {
+    device_t state = the_desk();
+    give_a_its_speeds(&state);
+    state.active_output = 0;
+    state.relative_mouse = false;
+    state.config.output[0].screen_index = 1;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 16000;
+    queries_sent = true;
+    places_count = 0;
+    reports_sent_count = 0;
+    trace_event_count = 0;
+
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse,
+          "seam 1 crossing did not select B screen 2 in relative mode");
+    CHECK(places_count == 1 && places[0].output == 1 && places[0].screen == 2 &&
+              places[0].border == LEFT,
+          "seam 1 did not ask B's helper for B screen 2's left edge");
+    CHECK(state.place_owed[1].owed && state.place_owed[1].screen == 2,
+          "seam 1 placement was not recorded as owed");
+
+    mouse_crossing_place_refused(&state, 1);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.relative_mouse,
+          "a refused seam 1 placement left the board off B screen 2");
+    CHECK(reports_sent_count > 0,
+          "a refused seam 1 placement did not walk the OS cursor to B screen 2");
+    bool relative_push = false;
+    for (int i = 0; i < reports_sent_count && i < 8; i++)
+        if (reports_sent[i].mode == RELATIVE) relative_push = true;
+    CHECK(relative_push, "the walk to B screen 2 sent no relative push");
+    CHECK(!state.place_owed[1].owed, "the seam 1 walk did not clear the owed flag");
+    CHECK(trace_event_count > 0 && trace_last_event == DH_CURSOR_TRACE_PLACE_REFUSED &&
+              trace_last_query_id == 1 && trace_last_move_x == DH_PLACE_REFUSED_TRACE_WALKED,
+          "a refused seam 1 placement was not traced as walked");
+    queries_sent = false;
+}
+
+/* A refusal that arrives after the next crossing, or while that output is no
+   longer active, is dropped without moving anything and traced as stale. */
+static void test_a_stale_refusal_is_dropped_and_traced(void) {
+    device_t state = the_desk();
+    give_a_its_speeds(&state);
+    state.active_output = 0;
+    state.relative_mouse = false;
+    state.config.output[0].screen_index = 1;
+    state.pointer_y = MAX_SCREEN_COORD;
+    queries_sent = true;
+    reports_sent_count = 0;
+    trace_event_count = 0;
+
+    do_screen_switch(&state, BOTTOM);
+    CHECK(state.place_owed[1].owed, "seam 2 did not owe a refusal before the stale test");
+
+    /* Crossing straight back out clears the old placement before it could be
+       refused. B Main's top seam is the way back to A Main. */
+    do_screen_switch(&state, TOP);
+    CHECK(state.active_output == 0, "the stale test did not cross back out of B");
+    CHECK(!state.place_owed[1].owed, "the next crossing did not clear the owed flag");
+    reports_sent_count = 0;
+    trace_event_count = 0;
+    mouse_crossing_place_refused(&state, 1);
+    CHECK(reports_sent_count == 0, "a stale refusal still moved the cursor");
+    CHECK(trace_event_count > 0 && trace_last_event == DH_CURSOR_TRACE_PLACE_REFUSED &&
+              trace_last_query_id == 1 && trace_last_move_x == DH_PLACE_REFUSED_TRACE_STALE,
+          "a stale refusal was not traced as stale");
+
+    /* A refusal for an output that is no longer active is stale too. */
+    state.place_owed[1] = (place_owed_t){.owed = true, .screen = 1, .direction = BOTTOM};
+    state.active_output = 0;
+    reports_sent_count = 0;
+    trace_event_count = 0;
+    mouse_crossing_place_refused(&state, 1);
+    CHECK(reports_sent_count == 0, "a refusal for an inactive output moved the cursor");
+    CHECK(trace_event_count > 0 && trace_last_event == DH_CURSOR_TRACE_PLACE_REFUSED &&
+              trace_last_query_id == 1 && trace_last_move_x == DH_PLACE_REFUSED_TRACE_STALE,
+          "a refusal for an inactive output was not traced as stale");
+    queries_sent = false;
+}
+
 int main(void) {
     test_windows_secondary_helper_position_selects_relative_reports();
     test_macos_secondary_helper_position_keeps_absolute_reports();
@@ -987,6 +1132,9 @@ int main(void) {
     test_a_clamped_push_across_the_sync_axis_makes_the_screen_sync_stale();
     test_a_continued_push_does_not_make_the_screen_sync_stale();
     test_a_slightly_diagonal_held_push_at_a_corner_stays_fresh();
+    test_a_refused_placement_on_seam_two_walks_to_b_main();
+    test_a_refused_placement_on_seam_one_walks_to_b_screen_two();
+    test_a_stale_refusal_is_dropped_and_traced();
     if (failures) return 1;
     puts("cursor_position_test: all checks passed");
     return 0;

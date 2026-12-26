@@ -31,6 +31,11 @@ static int host_sleep_said = -1; /* -1: the hook was not called */
 void channel_lifecycle_host_sleep(void *context, bool asleep) {
     (void)context; host_sleep_said = asleep;
 }
+static unsigned place_refused_seen;
+void channel_lifecycle_place_refused(void *context) {
+    (void)context;
+    place_refused_seen++;
+}
 /* What the board's config handler was handed, and how often. */
 static int config_frame_seen;
 static uint8_t config_frame_type;
@@ -913,6 +918,22 @@ static void test_the_helpers_host_sleep_reaches_sleep_sync(void) {
     CHECK(host_sleep_said == 1);
 }
 
+/* PLACE_REFUSED is authenticated and one byte; a tampered or malformed one
+   never reaches the board's refusal handler (#324). */
+static void test_a_place_refusal_reaches_the_board_only_over_the_session(void) {
+    init();
+    place_refused_seen = 0;
+    helper_says_type(DH_MSG_PLACE_REFUSED, 0,
+                     (const uint8_t[]){DH_PLACE_REFUSED_SECURE_DESKTOP}, 1, false);
+    CHECK(place_refused_seen == 1);
+
+    helper_says_type(DH_MSG_PLACE_REFUSED, 1,
+                     (const uint8_t[]){DH_PLACE_REFUSED_SECURE_DESKTOP}, 1, true);
+    CHECK(place_refused_seen == 1);
+    helper_says_type(DH_MSG_PLACE_REFUSED, 2, NULL, 0, false);
+    CHECK(place_refused_seen == 1);
+}
+
 int main(void) {
     test_sustained_two_channel_chunks_preserve_tags_and_bytes();
     test_two_channels_share_one_transfer_credit_window();
@@ -941,6 +962,7 @@ int main(void) {
     test_peer_helper_status_follows_the_peer_heartbeat();
     test_each_session_is_told_the_peer_status();
     test_the_helpers_host_sleep_reaches_sleep_sync();
+    test_a_place_refusal_reaches_the_board_only_over_the_session();
     test_config_frames_reach_the_board_only_over_the_session();
     puts("channel lifecycle tests passed");
     return 0;

@@ -18,3 +18,7 @@ void handle_cursor_position_msg(uart_packet_t *packet, device_t *state) {
 void handle_cursor_query_unavailable_msg(uart_packet_t *packet, device_t *state) {
     mouse_crossing_query_unavailable(state, packet->data[0], packet->data[1]);
 }
+
+void handle_cursor_place_refused_msg(uart_packet_t *packet, device_t *state) {
+    mouse_crossing_place_refused(state, packet->data[0]);
+}

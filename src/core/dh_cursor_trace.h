@@ -62,7 +62,15 @@ typedef enum {
     DH_CURSOR_TRACE_DEV_UNMOUNT,
     DH_CURSOR_TRACE_HOST_REPLUG,
     DH_CURSOR_TRACE_SLEEP_SYNC,
+    /* A helper refused a PLACE (#324): query_id is the output whose helper
+       refused, move_x is DH_PLACE_REFUSED_TRACE_* (walked or dropped stale). */
+    DH_CURSOR_TRACE_PLACE_REFUSED,
 } dh_cursor_trace_event_t;
+
+enum {
+    DH_PLACE_REFUSED_TRACE_STALE = 0,
+    DH_PLACE_REFUSED_TRACE_WALKED = 1,
+};
 
 /* SLEEP_SYNC's query_id, and what its move_x holds. */
 typedef enum {

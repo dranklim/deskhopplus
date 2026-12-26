@@ -84,6 +84,8 @@ static computer_t world[2];
 static device_t board;
 static uint8_t pending_query;    /* a correlated query the model must answer */
 static uint8_t pending_output;
+static int pending_refusal = -1; /* a PLACE the model's helper refuses (#324) */
+static bool refuse_placements;   /* make every helper refuse every PLACE */
 /* Windows' real pixels per board-estimated unit, in percent: its pointer
    speed, Enhance pointer precision and screen size, which the board cannot
    see. 100 is the board's exact guess. */
@@ -266,7 +268,10 @@ bool channel_output_helper_present(uint8_t output) {
 void channel_place_cursor(uint8_t output, uint8_t screen, uint8_t chain, uint8_t border,
                           uint16_t position) {
     (void)chain;
-    if (world[output].helper)
+    if (!world[output].helper) return;
+    if (refuse_placements && world[output].os == WINDOWS)
+        pending_refusal = output;
+    else
         helper_place(output, screen, border, position);
 }
 
@@ -299,8 +304,16 @@ static int16_t helper_units(long px32, int span) {
 
 /* The helper's answer, then the board's completion of the crossing. */
 static void settle(void) {
-    answered = pending_query != 0;
-    for (int round = 0; round < 4 && pending_query; round++) {
+    answered = false;
+    for (int round = 0; round < 8; round++) {
+        if (pending_refusal >= 0) {
+            const uint8_t out = (uint8_t)pending_refusal;
+            pending_refusal = -1;
+            mouse_crossing_place_refused(&board, out);
+        }
+        if (!pending_query)
+            continue;
+        answered = true;
         const uint8_t q = pending_query, out = pending_output;
         pending_query = 0;
         const computer_t *c = &world[out];
@@ -310,6 +323,8 @@ static void settle(void) {
             pixels ? helper_units(c->px32_x, pixel_w) : (int16_t)c->x,
             pixels ? helper_units(c->px32_y, pixel_h) : (int16_t)c->y, q);
         mouse_crossing_task(&board, 1000000u);
+        if (pending_refusal < 0 && !pending_query)
+            break;
     }
     mouse_crossing_task(&board, 1000000u);
 }
@@ -326,6 +341,7 @@ static bool build(const layout_t *l) {
     memset(&board, 0, sizeof board);
     board.config.enable_acceleration = 1;
     pending_query = 0;
+    pending_refusal = -1;
     unanchored = false;
     const int border[2] = {
         l->arrangement == 0 ? BOTTOM : RIGHT,
@@ -470,7 +486,15 @@ static void check(void) {
        cursor; the model's Windows moves exactly that estimate. */
     if (board.relative_mouse && !unanchored &&
         (world[on].x != board.pointer_x || world[on].y != board.pointer_y))
-        fail("relative screen: cursor is not at the board's pointer");
+    {
+        char what[128];
+        snprintf(what, sizeof what,
+                 "relative screen: cursor %d,%d screen %d is not at board %d,%d screen %u (attempted %d)",
+                 world[on].x, world[on].y, world[on].screen, board.pointer_x,
+                 board.pointer_y, (unsigned)board.config.output[on].screen_index,
+                 attempted ? 1 : 0);
+        fail(what);
+    }
     /* Without a helper the walk must still leave the cursor under where it
        left the other computer, not mid-edge (#310). Rounding to whole
        counts may cost one count's worth. */
@@ -996,7 +1020,20 @@ static void mixed_screen_widths_with(bool helper) {
     }
 }
 
+/* #324: a Windows helper that refuses every PLACE. The board's walk must keep
+   its remembered screen and the real cursor's screen equal on every report,
+   in every layout that has a helper. */
+static void run_refusal(const layout_t *l) {
+    const bool windows_helper =
+        (l->helper[0] && l->os[0] == WINDOWS) || (l->helper[1] && l->os[1] == WINDOWS);
+    if (!windows_helper) return;
+    refuse_placements = true;
+    push_every_way(l);
+    refuse_placements = false;
+}
+
 int main(void) {
+    for_each_layout(run_refusal);
     for_each_pixel_case(bl_to_mac);
     for_each_pixel_case(br_to_bl_to_mac);
     for_each_pixel_case(mac_to_bl);

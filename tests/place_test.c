@@ -47,6 +47,18 @@ int main(void) {
               decoded_position.x == position.x && decoded_position.y == position.y,
           "POS_RESPONSE did not round-trip");
 
+    const dh_place_refused refused = {.reason = DH_PLACE_REFUSED_SECURE_DESKTOP};
+    uint8_t refused_body[DH_PLACE_REFUSED_BODY_SIZE] = {0};
+    CHECK(dh_place_refused_encode(&refused, refused_body, sizeof refused_body),
+          "PLACE_REFUSED did not encode");
+    CHECK(refused_body[0] == 1, "PLACE_REFUSED wire body changed");
+    dh_place_refused decoded_refused = {0};
+    CHECK(dh_place_refused_decode(refused_body, sizeof refused_body, &decoded_refused),
+          "PLACE_REFUSED did not decode");
+    CHECK(decoded_refused.reason == refused.reason, "PLACE_REFUSED did not round-trip");
+    CHECK(!dh_place_refused_decode(refused_body, 0, &decoded_refused),
+          "empty PLACE_REFUSED was accepted");
+
     const dh_display_rect mac[] = {
         {.x = 1920, .y = 0, .width = 1920, .height = 1080},
         {.x = 0, .y = 0, .width = 1920, .height = 1080},

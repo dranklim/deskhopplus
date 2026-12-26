@@ -56,6 +56,14 @@ static struct {
        the same way as config_wiped. */
     volatile bool pairing_window_requested;
 
+    /*
+     * Where the latest PLACE sent to this board's helper came from. False for
+     * a placement this board asked for itself; true for one the peer board
+     * relayed here. A refusal must go back to whichever board asked for it.
+     * Protected by out_lock, like the outbound queue.
+     */
+    bool place_relayed;
+
 } channel;
 
 void channel_lifecycle_lock(void) {
@@ -200,6 +208,13 @@ void channel_config_wiped(void) {
  */
 void channel_link_lost(void) {
     channel_lifecycle_link_lost(&channel.lifecycle);
+    critical_section_enter_blocking(&channel.out_lock);
+    channel.place_relayed = false;
+    critical_section_exit(&channel.out_lock);
+    cursor_crossing_enter();
+    for (uint8_t i = 0; i < NUM_SCREENS; ++i)
+        global_state.ignore_readback[i] = 0;
+    cursor_crossing_exit();
 }
 
 /* Both callers — the chord and the peer's PAIR_WINDOW_MSG — run on core 1,
@@ -271,20 +286,8 @@ void handle_cursor_query_msg(uart_packet_t *packet, device_t *state) {
     }
 }
 
-void channel_place_cursor(uint8_t output, uint8_t screen, uint8_t chain, uint8_t border,
-                          uint16_t position) {
-    if (output != BOARD_ROLE) {
-        uart_packet_t packet = {
-            .type = CURSOR_PLACE_MSG,
-            .data = {screen, chain, border},
-        };
-        packet.data16[2] = position;
-        (void)queue_uart_packet(&packet, &global_state);
-        return;
-    }
-    if (!channel_helper_present())
-        return;
-
+static bool channel_place_local(uint8_t screen, uint8_t chain, uint8_t border,
+                                uint16_t position, uint8_t query_id, bool relayed) {
     const dh_place place = {
         .chain_index = screen,
         .chain_direction = chain,
@@ -292,35 +295,69 @@ void channel_place_cursor(uint8_t output, uint8_t screen, uint8_t chain, uint8_t
         .entry_position = position,
     };
     uint8_t body[DH_PLACE_BODY_SIZE];
-    if (dh_place_encode(&place, body, sizeof body))
-        (void)channel_lifecycle_owe_place(&channel.lifecycle, body, 0, channel_now_ms());
+    if (!dh_place_encode(&place, body, sizeof body))
+        return false;
+    critical_section_enter_blocking(&channel.out_lock);
+    channel.place_relayed = relayed;
+    critical_section_exit(&channel.out_lock);
+    return channel_lifecycle_owe_place(&channel.lifecycle, body, query_id, channel_now_ms());
+}
+
+static bool channel_send_relayed_place(uint8_t screen, uint8_t chain, uint8_t border,
+                                       uint16_t position, uint8_t query_id) {
+    uart_packet_t packet = {
+        .type = CURSOR_PLACE_MSG,
+        .data = {screen, chain, border},
+    };
+    packet.data16[2] = position;
+    packet.data[7] = query_id;
+    return queue_uart_packet(&packet, &global_state);
+}
+
+static void channel_place_cursor_impl(uint8_t output, uint8_t screen, uint8_t chain,
+                                      uint8_t border, uint16_t position, bool relayed) {
+    if (output != BOARD_ROLE) {
+        (void)channel_send_relayed_place(screen, chain, border, position, 0);
+        return;
+    }
+    if (!channel_helper_present())
+        return;
+    (void)channel_place_local(screen, chain, border, position, 0, relayed);
+}
+
+static bool channel_place_cursor_correlated_impl(uint8_t output, uint8_t screen, uint8_t chain,
+                                                  uint8_t border, uint16_t position,
+                                                  uint8_t query_id, bool relayed) {
+    if (query_id == 0)
+        return false;
+    if (output != BOARD_ROLE)
+        return channel_send_relayed_place(screen, chain, border, position, query_id);
+    if (!channel_helper_present())
+        return false;
+    return channel_place_local(screen, chain, border, position, query_id, relayed);
+}
+
+void channel_place_cursor(uint8_t output, uint8_t screen, uint8_t chain, uint8_t border,
+                          uint16_t position) {
+    channel_place_cursor_impl(output, screen, chain, border, position, false);
 }
 
 bool channel_place_cursor_correlated(uint8_t output, uint8_t screen, uint8_t chain,
                                      uint8_t border, uint16_t position, uint8_t query_id) {
-    if (query_id == 0)
-        return false;
-    if (output != BOARD_ROLE) {
-        uart_packet_t packet = {
-            .type = CURSOR_PLACE_MSG,
-            .data = {screen, chain, border},
-        };
-        packet.data16[2] = position;
-        packet.data[7] = query_id;
-        return queue_uart_packet(&packet, &global_state);
-    }
-    if (!channel_helper_present())
-        return false;
+    return channel_place_cursor_correlated_impl(output, screen, chain, border, position,
+                                                query_id, false);
+}
 
-    const dh_place place = {
-        .chain_index = screen,
-        .chain_direction = chain,
-        .border_direction = border,
-        .entry_position = position,
-    };
-    uint8_t body[DH_PLACE_BODY_SIZE];
-    return dh_place_encode(&place, body, sizeof body) &&
-           channel_lifecycle_owe_place(&channel.lifecycle, body, query_id, channel_now_ms());
+void channel_place_cursor_relayed(uint8_t output, uint8_t screen, uint8_t chain,
+                                  uint8_t border, uint16_t position) {
+    channel_place_cursor_impl(output, screen, chain, border, position, true);
+}
+
+bool channel_place_cursor_correlated_relayed(uint8_t output, uint8_t screen, uint8_t chain,
+                                             uint8_t border, uint16_t position,
+                                             uint8_t query_id) {
+    return channel_place_cursor_correlated_impl(output, screen, chain, border, position,
+                                                query_id, true);
 }
 
 /*
@@ -552,6 +589,26 @@ void channel_lifecycle_position(void *context, const uint8_t *body, size_t body_
     (void)queue_uart_packet(&packet, state);
 }
 
+/* A placement this board's helper refused. If the peer board asked for it,
+   send the refusal back over the inter-board link; otherwise handle it here,
+   where the crossing state lives. The reason byte is ignored: the walk needs
+   only the output and the arrival monitor the PLACE named (#324). */
+void channel_lifecycle_place_refused(void *context) {
+    device_t *state = context;
+    critical_section_enter_blocking(&channel.out_lock);
+    const bool relayed = channel.place_relayed;
+    critical_section_exit(&channel.out_lock);
+    if (relayed) {
+        uart_packet_t packet = {
+            .type = CURSOR_PLACE_REFUSED_MSG,
+            .data = {(uint8_t)BOARD_ROLE},
+        };
+        (void)queue_uart_packet(&packet, state);
+    } else {
+        mouse_crossing_place_refused(state, (uint8_t)BOARD_ROLE);
+    }
+}
+
 /* One inter-board packet of relayed frame, arriving from the peer board.
    Runs on core 1. */
 void handle_channel_relay_msg(uart_packet_t *packet, device_t *state) {
@@ -709,6 +766,21 @@ void channel_lifecycle_update_config(void *context, uint32_t now) {
 
 void channel_task(device_t *state) {
     const uint32_t now = channel_now_ms();
+    /* A refusal's post-placement readback is only ignored until its answer
+       arrives. If the session ends first, the answer will never come; drop
+       the debt so it cannot swallow the next session's first readback. */
+    static bool helper_was_present;
+    const bool helper_present = channel_helper_present();
+    if (helper_was_present && !helper_present) {
+        cursor_crossing_enter();
+        for (uint8_t i = 0; i < NUM_SCREENS; ++i)
+            state->ignore_readback[i] = 0;
+        cursor_crossing_exit();
+        critical_section_enter_blocking(&channel.out_lock);
+        channel.place_relayed = false;
+        critical_section_exit(&channel.out_lock);
+    }
+    helper_was_present = helper_present;
     if (channel.config_wiped) {
         channel.config_wiped = false;
         channel_lifecycle_config_wiped(&channel.lifecycle, now);

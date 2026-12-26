@@ -126,6 +126,40 @@ static bool select_cursor_screen(device_t *state, uint8_t output, uint8_t screen
     return true;
 }
 
+static void clear_place_owed(device_t *state) {
+    for (uint8_t output = 0; output < NUM_SCREENS; ++output)
+        state->place_owed[output] = (place_owed_t){0};
+}
+
+/* Remember where the cursor crossed to, for a refusal's walk (#324). The
+   caller holds the crossing lock, so a refusal arriving on the other core
+   cannot see a half-written entry. */
+static void note_place_owed(device_t *state, uint8_t output, uint8_t screen,
+                            uint8_t direction) {
+    if (output >= NUM_SCREENS)
+        return;
+    state->place_owed[output].owed = true;
+    state->place_owed[output].screen = screen;
+    state->place_owed[output].direction = direction;
+}
+
+static void place_cursor_owed(device_t *state, uint8_t output, uint8_t screen, uint8_t chain,
+                              uint8_t border, uint16_t position, uint8_t direction) {
+    note_place_owed(state, output, screen, direction);
+    channel_place_cursor(output, screen, chain, border, position);
+}
+
+static bool place_cursor_correlated_owed(device_t *state, uint8_t output, uint8_t screen,
+                                         uint8_t chain, uint8_t border, uint16_t position,
+                                         uint8_t query_id, uint8_t direction) {
+    note_place_owed(state, output, screen, direction);
+    const bool sent = channel_place_cursor_correlated(output, screen, chain, border, position,
+                                                      query_id);
+    if (!sent && output < NUM_SCREENS)
+        state->place_owed[output] = (place_owed_t){0};
+    return sent;
+}
+
 /* A peer board's absolute mouse report moves this board's pointer. Take the
    crossing lock and mark a waiting screen-sync question stale when the pointer
    actually moved, so away-and-back peer movement cannot make its late answer
@@ -157,6 +191,13 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
             break;
         cursor_crossing_exit();
         sleep_us(1);
+    }
+    if (query_id == 0 && state->ignore_readback[output] > 0) {
+        /* The helper answered the post-placement readback with the cursor's
+           pre-walk position; the refusal already walked from it. */
+        state->ignore_readback[output]--;
+        cursor_crossing_exit();
+        return false;
     }
     cursor_crossing_t *crossing = &state->cursor_crossing;
     const cursor_crossing_phase_t phase = crossing->phase;
@@ -312,8 +353,9 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
             position_is_on_the_far_edge(crossing, x, y, state->config.jump_threshold);
         if (relative_slip || far_edge_slip) {
             if (relative_slip)
-                (void)channel_place_cursor(output, source->screen_index,
-                                           source->chain_direction, slip_direction, position);
+                place_cursor_owed(state, output, source->screen_index,
+                                  source->chain_direction, slip_direction, position,
+                                  slip_direction);
             state->pointer_x = (int16_t)edge.x;
             state->pointer_y = (int16_t)edge.y;
             crossing->phase = CURSOR_CROSSING_REANCHORED;
@@ -351,9 +393,9 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
         const uint16_t position = (uint16_t)(
             ((uint32_t)kept * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
             MAX_SCREEN_COORD);
-        (void)channel_place_cursor(output, screen, slipped_from->chain_direction,
-                                   (uint8_t)dh_opposite_direction((dh_direction_t)direction),
-                                   position);
+        place_cursor_owed(state, output, screen, slipped_from->chain_direction,
+                          (uint8_t)dh_opposite_direction((dh_direction_t)direction),
+                          position, direction);
         /* The estimate follows the placement exactly: the pixel the helper put
            the cursor on, and the edge it is on. */
         const int16_t placed = (int16_t)(
@@ -651,10 +693,10 @@ static void switch_virtual_desktop(device_t *state, output_t *output, int new_in
             const uint16_t position = (uint16_t)(
                 ((uint32_t)along * DH_SEAM_POSITION_MAX + MAX_SCREEN_COORD / 2) /
                 MAX_SCREEN_COORD);
-            channel_place_cursor((uint8_t)output->number, (uint8_t)new_index,
-                                 output->chain_direction,
-                                 (uint8_t)dh_opposite_direction((dh_direction_t)direction),
-                                 position);
+            place_cursor_owed(state, (uint8_t)output->number, (uint8_t)new_index,
+                              output->chain_direction,
+                              (uint8_t)dh_opposite_direction((dh_direction_t)direction),
+                              position, (uint8_t)direction);
             const int32_t span = dh_screen_pixels(output, !chain_vertical, (uint32_t)new_index);
             if (span) {
                 const int32_t px = dh_place_along(position, span);
@@ -1126,12 +1168,14 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
                         .started_us = time_us_32(),
                     };
                     state->chain_place_pending = DH_DIRECTION_NONE;
+                    clear_place_owed(state);
+                    const bool sent = place_cursor_correlated_owed(
+                        state, state->active_output, pending_output->screen_index,
+                        pending_output->chain_direction,
+                        (uint8_t)dh_opposite_direction((dh_direction_t)pending),
+                        position, query_id, pending);
                     cursor_crossing_exit();
-                    if (channel_place_cursor_correlated(
-                            state->active_output, pending_output->screen_index,
-                            pending_output->chain_direction,
-                            (uint8_t)dh_opposite_direction((dh_direction_t)pending),
-                            position, query_id)) {
+                    if (sent) {
                         values->move_x = 0;
                         values->move_y = 0;
                         state->mouse_buttons = values->buttons;
@@ -1506,9 +1550,73 @@ static void walk_to_arrival_screen(device_t *state, const output_t *target,
         state->pointer_x = (int16_t)entry.x;
 }
 
+static void trace_stale_refusal(device_t *state, uint8_t output, uint8_t direction) {
+    cursor_trace_event(state, DH_CURSOR_TRACE_PLACE_REFUSED, output,
+                       DH_PLACE_REFUSED_TRACE_STALE, 0, direction, 0);
+}
+
+/* The helper on `output` refused a PLACE. If that output is still the active
+   one and the placement is still owed, walk the cursor to the arrival monitor
+   the PLACE named, the way a crossing with no helper does (#324). A refusal
+   that arrives after another crossing, or for an output that is no longer
+   active, is stale and is only recorded in the cursor trace. */
+void mouse_crossing_place_refused(device_t *state, uint8_t output) {
+    for (;;) {
+        cursor_crossing_enter();
+        if (!state->mouse_report_active)
+            break;
+        cursor_crossing_exit();
+        sleep_us(1);
+    }
+    if (output >= NUM_SCREENS) {
+        cursor_crossing_exit();
+        return;
+    }
+    if (state->ignore_readback[output] < UINT8_MAX)
+        state->ignore_readback[output]++;
+    const place_owed_t owed = state->place_owed[output];
+    state->place_owed[output].owed = false;
+    const bool active = output == state->active_output;
+    output_t *target = active ? &state->config.output[output] : NULL;
+    if (!owed.owed || !target || owed.screen == 0 || owed.screen > target->screen_count) {
+        trace_stale_refusal(state, output, owed.direction);
+        cursor_crossing_exit();
+        return;
+    }
+    if (!select_cursor_screen(state, output, owed.screen)) {
+        trace_stale_refusal(state, output, owed.direction);
+        cursor_crossing_exit();
+        return;
+    }
+    if (state->cursor_crossing.kind == CURSOR_CROSSING_CHAIN_PLACEMENT &&
+        state->cursor_crossing.output == output &&
+        state->cursor_crossing.target_screen == owed.screen)
+        cursor_crossing_clear(state);
+    state->chain_place_pending = DH_DIRECTION_NONE;
+    if (target->os == WINDOWS && owed.screen == 1) {
+        /* The main screen is absolute: one report puts the cursor where the
+           board's pointer already is, on the edge the crossing named. */
+        mouse_report_t report = {
+            .buttons = (uint8_t)state->mouse_buttons,
+            .x = state->pointer_x,
+            .y = state->pointer_y,
+            .mode = ABSOLUTE,
+        };
+        output_mouse_report(&report, state);
+    } else {
+        walk_to_arrival_screen(state, target,
+                               (uint8_t)(target->os == WINDOWS ? 1 : owed.screen),
+                               owed.screen, owed.direction);
+    }
+    cursor_trace_event(state, DH_CURSOR_TRACE_PLACE_REFUSED, output,
+                       DH_PLACE_REFUSED_TRACE_WALKED, 0, owed.direction, 0);
+    cursor_crossing_exit();
+}
+
 /* The caller holds the crossing lock. */
 static void cross_screen(device_t *state, int direction, bool source_resolved) {
     output_t *output = &state->config.output[state->active_output];
+    clear_place_owed(state);
     const dh_mouse_transition_t transition = actionable_transition_for(
         state, output, (enum screen_pos_e)direction, state->mouse_buttons);
     switch (transition) {
@@ -1571,11 +1679,11 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                         /* The edge the cursor comes out on is the one facing
                            the crossing, not the first seam the target happens
                            to have: with two seams those differ. */
-                        channel_place_cursor((uint8_t)target->number,
-                                             mapped_entry.screen_index,
-                                             target->chain_direction,
-                                             (uint8_t)dh_opposite_direction((dh_direction_t)direction),
-                                             mapped_entry.position);
+                        place_cursor_owed(state, (uint8_t)target->number,
+                                          mapped_entry.screen_index,
+                                          target->chain_direction,
+                                          (uint8_t)dh_opposite_direction((dh_direction_t)direction),
+                                          mapped_entry.position, (uint8_t)direction);
                         /* The helper puts a relative Windows cursor on pixel
                            dh_place_along() of the edge; start the estimate
                            in that pixel, not the one next to it (#323). */
@@ -1633,10 +1741,10 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                     .target_position = normalized,
                     .started_us = time_us_32(),
                 };
-                if (channel_place_cursor_correlated(
-                        state->active_output, target_screen, output->chain_direction,
+                if (place_cursor_correlated_owed(
+                        state, state->active_output, target_screen, output->chain_direction,
                         (uint8_t)dh_opposite_direction((dh_direction_t)direction),
-                        normalized, query_id))
+                        normalized, query_id, (uint8_t)direction))
                     break;
                 if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
                     state->cursor_crossing.query_id == query_id)
@@ -1659,6 +1767,9 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
  * left on. Either way relative mode follows that screen (#310). */
 void cursor_output_switched(device_t *state) {
     state->chain_place_pending = DH_DIRECTION_NONE;
+    cursor_crossing_enter();
+    clear_place_owed(state);
+    cursor_crossing_exit();
     const output_t *output = &state->config.output[state->active_output];
     (void)select_cursor_screen(state, state->active_output,
                                output->os == WINDOWS ? 1 : (uint8_t)output->screen_index);

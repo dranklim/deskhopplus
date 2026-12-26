@@ -59,9 +59,10 @@ on every push to `main`, which is what makes the no-install property something a
 rather than something this file asserts.
 
 The tests cover the autostart ladder, channel discovery, the clipboard path, the seal's
-cipher, the shim's dispatch — which output reaches which effect — and what the presence shows
-for a state (`words_test`: the look and the tooltip, #208), and the **Debug logging** setting
-and the log trim (`debug_logging_test`, #271). The ladder is the code most
+cipher, the shim's dispatch — which output reaches which effect — what the presence shows
+for a state (`words_test`: the look and the tooltip, #208), cursor placement's refusal paths
+(`cursor_placement_test`: immediate queries and `PLACE_REFUSED`, #324), and the **Debug logging**
+setting and the log trim (`debug_logging_test`, #271). The ladder is the code most
 likely to be wrong on a managed laptop nobody can reproduce, and it needs no registry to be worth
 checking. The dispatch is the layer a service can emit the right output into and have nothing
 happen ([#152](https://github.com/myn/deskhopplus/issues/152)), which is #93 and #94's shape; it

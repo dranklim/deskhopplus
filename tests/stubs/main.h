@@ -60,6 +60,12 @@ typedef struct {
 } cursor_crossing_t;
 
 typedef struct {
+    bool owed;
+    uint8_t screen;
+    uint8_t direction;
+} place_owed_t;
+
+typedef struct {
     struct {
         uint16_t jump_threshold;
         uint8_t enable_acceleration;
@@ -86,6 +92,8 @@ typedef struct {
     uint16_t output_arrival_reverse;
     uint8_t next_cursor_query_id;
     uint8_t chain_place_pending;
+    place_owed_t place_owed[NUM_SCREENS];
+    uint8_t ignore_readback[NUM_SCREENS];
 } device_t;
 
 typedef enum {
@@ -118,6 +126,7 @@ bool channel_output_helper_present(uint8_t);
 void mouse_crossing_task(device_t *, uint32_t);
 void cursor_output_switched(device_t *);
 void mouse_crossing_query_unavailable(device_t *, uint8_t, uint8_t);
+void mouse_crossing_place_refused(device_t *, uint8_t);
 bool apply_helper_cursor_position(device_t *, uint8_t, uint8_t, int16_t, int16_t, uint8_t);
 void cursor_crossing_init(void);
 void cursor_crossing_enter(void);

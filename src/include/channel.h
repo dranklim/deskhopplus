@@ -90,3 +90,10 @@ void channel_place_cursor(uint8_t output, uint8_t screen, uint8_t chain, uint8_t
                           uint16_t position);
 bool channel_place_cursor_correlated(uint8_t output, uint8_t screen, uint8_t chain,
                                      uint8_t border, uint16_t position, uint8_t query_id);
+/* The same two, for a placement relayed here from the peer board: a refusal
+   from this board's helper goes back to the board that asked. */
+void channel_place_cursor_relayed(uint8_t output, uint8_t screen, uint8_t chain,
+                                  uint8_t border, uint16_t position);
+bool channel_place_cursor_correlated_relayed(uint8_t output, uint8_t screen, uint8_t chain,
+                                             uint8_t border, uint16_t position,
+                                             uint8_t query_id);

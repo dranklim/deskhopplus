@@ -654,10 +654,11 @@ dh_frame_result dh_session_on_frame(dh_session *s, dh_pair *pair, const dh_frame
             return answer_pair_request(s, pair, f, now_ms, out, out_cap, out_len);
 
         case DH_MSG_HEARTBEAT:
-        case DH_MSG_POS_RESPONSE: {
+        case DH_MSG_POS_RESPONSE:
+        case DH_MSG_PLACE_REFUSED: {
             /*
-             * The two authenticated types a helper sends that this layer does
-             * not answer. They still have to authenticate before they count as
+             * The authenticated types a helper sends that this layer does not
+             * answer. They still have to authenticate before they count as
              * liveness: under v1 the deadline measured "something is writing",
              * and on a shared endpoint that is not the same claim (#95).
              *
