@@ -162,7 +162,7 @@ bool channel_lifecycle_queue(channel_lifecycle *c, const uint8_t *frame, size_t 
 /* Session-band frame only. Owns successful hello -> fresh stream -> reply.
    Registration changes remain visible to the persistence adapter via pair. */
 void channel_lifecycle_on_frame(channel_lifecycle *c, const dh_frame_view *frame,
-                                uint32_t now);
+                                uint32_t now, void *context);
 
 void channel_lifecycle_link_lost(channel_lifecycle *c);
 
@@ -176,6 +176,8 @@ void channel_lifecycle_open_pairing_window(channel_lifecycle *c, uint32_t now);
 void channel_lifecycle_step(channel_lifecycle *c, uint32_t now, void *context);
 
 /* Platform effects: pointer/config state, cross-core inbound handoff and UART. */
+/* A successful HELLO_ACK retired every answer owed to the previous helper. */
+void channel_lifecycle_session_opened(void *context);
 void channel_lifecycle_position(void *context, const uint8_t *body, size_t len);
 /* The helper could not place the cursor and named why. */
 void channel_lifecycle_refusal(void *context, uint8_t reason);

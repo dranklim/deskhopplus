@@ -34,6 +34,11 @@ void channel_lifecycle_refusal(void *context, uint8_t reason) {
     refusal_count++;
     refusal_reason = reason;
 }
+static int sessions_opened;
+void channel_lifecycle_session_opened(void *context) {
+    (void)context;
+    sessions_opened++;
+}
 static int host_sleep_said = -1; /* -1: the hook was not called */
 void channel_lifecycle_host_sleep(void *context, bool asleep) {
     (void)context; host_sleep_said = asleep;
@@ -112,7 +117,7 @@ static void hello(bool valid) {
     dh_frame_view frame;
     CHECK(dh_frame_reader_push(&reader, bytes, len, &consumed, &frame) == DH_FRAME_OK);
     CHECK(consumed == len);
-    channel_lifecycle_on_frame(&c, &frame, 100);
+    channel_lifecycle_on_frame(&c, &frame, 100, NULL);
 }
 
 /* One frame's reports, the way every helper writes them (ADR-0012): byte 0
@@ -197,6 +202,17 @@ static void test_fresh_hello_discards_partial_and_queued_frames(void) {
     CHECK(dh_hello_ack_decode(body, body_len, &ack));
     CHECK(ack.correlation == 42);
     CHECK(drain(sizeof wire) == 0);
+}
+
+static void test_only_a_successful_hello_opens_a_platform_session(void) {
+    init();
+    sessions_opened = 0;
+
+    hello(false);
+    CHECK(sessions_opened == 0);
+
+    hello(true);
+    CHECK(sessions_opened == 1);
 }
 
 static void test_refused_hello_preserves_live_stream(void) {
@@ -947,6 +963,7 @@ int main(void) {
     test_a_lost_report_costs_one_frame_not_the_session();
     test_two_channels_keep_frames_whole_and_priority_on_zero();
     test_fresh_hello_discards_partial_and_queued_frames();
+    test_only_a_successful_hello_opens_a_platform_session();
     test_refused_hello_preserves_live_stream();
     test_queue_refusal_survives_reconnect();
     test_link_loss_discards_work_but_keeps_registration_and_window();

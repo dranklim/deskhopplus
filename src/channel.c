@@ -521,6 +521,10 @@ void channel_lifecycle_config_frame(void *context, uint8_t type, const uint8_t *
 }
 
 /* An authenticated position response, applied to this board's cursor state. */
+void channel_lifecycle_session_opened(void *context) {
+    cursor_placement_forget_readbacks(context);
+}
+
 void channel_lifecycle_position(void *context, const uint8_t *body, size_t body_len) {
     device_t *state = context;
     dh_position position;

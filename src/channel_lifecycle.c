@@ -40,7 +40,7 @@ bool channel_lifecycle_queue(channel_lifecycle *c, const uint8_t *frame, size_t 
 }
 
 void channel_lifecycle_on_frame(channel_lifecycle *c, const dh_frame_view *frame,
-                                uint32_t now) {
+                                uint32_t now, void *context) {
     uint8_t reply[DH_SESSION_REPLY_MAX];
     size_t reply_len = 0;
     const uint32_t registrations = c->pair.registrations;
@@ -60,6 +60,7 @@ void channel_lifecycle_on_frame(channel_lifecycle *c, const dh_frame_view *frame
         reset_readers(c);
         c->report_used = 0;
         c->peer_board_told = CHANNEL_PEER_BOARD_UNTOLD;
+        channel_lifecycle_session_opened(context);
     }
     if (rc == DH_FRAME_OK && reply_len > 0)
         (void)channel_lifecycle_queue(c, reply, reply_len, now);
@@ -211,7 +212,7 @@ static void on_frame(channel_lifecycle *c, const dh_frame_view *frame, uint32_t 
         }
         return;
     }
-    channel_lifecycle_on_frame(c, frame, now);
+    channel_lifecycle_on_frame(c, frame, now, context);
 }
 
 /*
