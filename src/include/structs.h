@@ -107,6 +107,7 @@ typedef struct {
     uint8_t target_screen;
     uint16_t target_position;
     bool query_sent;
+    bool source_motion_withheld;
     uint32_t started_us;
 } cursor_crossing_t;
 

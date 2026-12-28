@@ -344,6 +344,9 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
     const bool was_relative = state->relative_mouse;
     const dh_mouse_coordinates_t pointer_before = {.x = state->pointer_x,
                                                    .y = state->pointer_y};
+    const bool confirmed_withheld_source =
+        crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
+        crossing->source_motion_withheld && screen == screen_before;
     if (crossing->phase == CURSOR_CROSSING_WAITING && crossing->output == output &&
         crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
         screen != state->config.output[output].screen_index) {
@@ -435,7 +438,7 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
             ((crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR ||
               (crossing->kind == CURSOR_CROSSING_CHAIN_REANCHOR &&
                screen == crossing->target_screen)) &&
-             position_is_at_pending_edge(state, x, y))) {
+             (confirmed_withheld_source || position_is_at_pending_edge(state, x, y)))) {
             crossing->phase = CURSOR_CROSSING_REANCHORED;
         } else {
             /* Core 1 owns the metadata and performs the full clear. Core 0
@@ -1081,6 +1084,15 @@ static void sync_source_screen(device_t *state, enum screen_pos_e direction,
 
 static void do_screen_switch_locked(device_t *state, int direction);
 
+static void restore_unreported_cursor_motion(device_t *state, int8_t part_x,
+                                             int8_t part_y, uint8_t guard,
+                                             uint16_t reverse) {
+    state->windows_part_pixel[state->active_output][0] = part_x;
+    state->windows_part_pixel[state->active_output][1] = part_y;
+    state->output_arrival_guard = guard;
+    state->output_arrival_reverse = reverse;
+}
+
 static enum screen_pos_e update_mouse_position_internal(device_t *state,
                                                         mouse_values_t *values,
                                                         bool send_report) {
@@ -1346,6 +1358,16 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
             : horizontal_actionable ? horizontal.direction : NONE;
     const dh_mouse_transition_t chosen_transition =
         actionable_transition_for(state, current, direction, values->buttons);
+    /* On Windows' relative monitors, the crossing report itself can move the
+       cursor onto the computer's main monitor before the source query sees
+       where it started. Suppress that report's motion and ask first; the
+       helper-confirmed position then re-anchors the relative source or resumes
+       the crossing. Wheel, pan and buttons still travel with a zero-motion
+       report. */
+    const bool suppress_relative_report_motion =
+        state->relative_mouse &&
+        chosen_transition == DH_MOUSE_TRANSITION_OUTPUT &&
+        channel_output_helper_present(state->active_output);
     if (horizontal.direction != NONE || vertical.direction != NONE) {
         cursor_trace_event(state, DH_CURSOR_TRACE_DECISION, 0, values->move_x,
                            values->move_y, (uint8_t)direction,
@@ -1373,10 +1395,8 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
         state->cursor_crossing.query_id == pending_sync_id &&
         state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED;
     if (sync_resolved_now) {
-        state->windows_part_pixel[state->active_output][0] = part_x_before;
-        state->windows_part_pixel[state->active_output][1] = part_y_before;
-        state->output_arrival_guard = arrival_guard_before;
-        state->output_arrival_reverse = arrival_reverse_before;
+        restore_unreported_cursor_motion(state, part_x_before, part_y_before,
+                                         arrival_guard_before, arrival_reverse_before);
         values->move_x = 0;
         values->move_y = 0;
         state->mouse_buttons = values->buttons;
@@ -1413,13 +1433,33 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
     state->mouse_buttons = values->buttons;
     /* Send the report before asking a new question: an answer can then only
        follow the report it belongs after, never overtake it. */
-    if (send_report)
-        send_mouse_report(state, values);
+    if (send_report) {
+        if (suppress_relative_report_motion) {
+            mouse_values_t report_values = *values;
+            report_values.move_x = 0;
+            report_values.move_y = 0;
+            send_mouse_report(state, &report_values);
+        } else {
+            send_mouse_report(state, values);
+        }
+    }
     /* In the report path the crossing this report chose runs here, before the
        lock is dropped, so an answer cannot change the screen between the report
        that decided it and the switch that carries it out. */
     if (send_report && direction != NONE)
         do_screen_switch_locked(state, direction);
+    const bool source_motion_withheld =
+        send_report && suppress_relative_report_motion &&
+        state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+        state->cursor_crossing.kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
+        state->cursor_crossing.output == state->active_output;
+    if (source_motion_withheld) {
+        state->pointer_x = start_x;
+        state->pointer_y = start_y;
+        restore_unreported_cursor_motion(state, part_x_before, part_y_before,
+                                         arrival_guard_before, arrival_reverse_before);
+        state->cursor_crossing.source_motion_withheld = true;
+    }
     cursor_crossing_exit();
     /* Nothing crosses here — but the push was at an edge, and in relative mode
        that is the one symptom of the estimate being on a screen the cursor has

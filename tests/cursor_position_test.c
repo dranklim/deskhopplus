@@ -646,6 +646,107 @@ static void test_process_report_delivers_before_switching_and_clears_active(void
     queries_sent = false;
 }
 
+/* Leaving a relative Windows monitor must not send the crossing movement to
+   Windows before the helper has confirmed which monitor holds the cursor.
+   The second monitor sits beside its main monitor in Windows' coordinates, so
+   that movement itself is what drops the cursor on the main monitor before
+   the source query comes back. Withhold the movement, keep wheel/pan/buttons,
+   and let the helper place the destination. */
+static void test_windows_output_crossing_queries_before_moving_to_the_main_monitor(void) {
+    device_t state = the_desk();
+    output_t *b = &state.config.output[1];
+    b->speed_x = 16;
+    b->speed_y = 28;
+    state.pointer_x = MIN_SCREEN_COORD;
+    state.pointer_y = 16000;
+    queries_sent = true;
+    last_query_id = 0;
+    reports_sent_count = 0;
+    places_count = 0;
+
+    mouse_values_t left = {.move_x = -300, .wheel = 1, .pan = -1};
+    CHECK(process_mouse_position(&state, &left) == LEFT,
+          "the production path did not choose the B monitor 2 seam");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              last_query_id != 0 && state.active_output == 1,
+          "the Windows source was not checked before crossing");
+    CHECK(reports_sent_count == 1,
+          "the crossing did not preserve the non-motion part of the report");
+    CHECK(reports_sent_count == 1 && reports_sent[0].x == 0 &&
+              reports_sent[0].y == 0 && reports_sent[0].wheel == 1 &&
+              reports_sent[0].pan == -1,
+          "crossing movement reached Windows and put its cursor on the main monitor "
+          "before the source check");
+    /* The log's protocol answer (62411, 2459) in board units. */
+    CHECK(apply_helper_cursor_position(&state, 1, 1, 31206, 1230, last_query_id),
+          "the log's B main monitor answer was refused");
+    mouse_crossing_task(&state, 1);
+    CHECK(state.active_output == 0 && state.config.output[0].screen_index == 1,
+          "the source re-anchor did not finish the crossing on A's main monitor");
+    CHECK(places_count == 2 && places[0].output == 1 && places[0].screen == 2 &&
+              places[1].output == 0 && places[1].screen == 1,
+          "the crossing did not re-anchor B monitor 2 before placing A's main monitor");
+    queries_sent = false;
+}
+
+/* Withholding the crossing movement means the helper can answer with the
+   source monitor still selected and well short of the edge. The original
+   crossing gesture already crossed the board's threshold, so that answer
+   confirms the source and must complete it instead of silently cancelling. */
+static void test_withheld_windows_crossing_accepts_a_same_monitor_source_answer(void) {
+    device_t state = the_desk();
+    output_t *b = &state.config.output[1];
+    b->speed_x = 16;
+    b->speed_y = 28;
+    b->pointer_speed = 6;
+    state.pointer_x = 500;
+    state.pointer_y = 16000;
+    queries_sent = true;
+    last_query_id = 0;
+    reports_sent_count = 0;
+    places_count = 0;
+
+    mouse_values_t left = {.move_x = -611};
+    CHECK(process_mouse_position(&state, &left) == LEFT,
+          "the production path did not choose the B monitor 2 seam");
+    CHECK(reports_sent_count == 1 && reports_sent[0].x == 0 &&
+              reports_sent[0].y == 0,
+          "the crossing movement reached Windows before the source check");
+    CHECK(state.windows_part_pixel[1][0] == 0,
+          "the withheld report advanced Windows' part-pixel");
+    CHECK(apply_helper_cursor_position(&state, 1, 2, 1000, 16000, last_query_id),
+          "the same-monitor source answer was refused");
+    mouse_crossing_task(&state, 1);
+    CHECK(state.active_output == 0 && state.config.output[0].screen_index == 1,
+          "the same-monitor source answer silently cancelled the crossing");
+    CHECK(places_count == 1 && places[0].output == 0 && places[0].screen == 1,
+          "the crossing did not place the cursor on A's main monitor");
+    queries_sent = false;
+}
+
+static void test_withheld_windows_crossing_falls_back_when_source_query_unavailable(void) {
+    device_t state = the_desk();
+    output_t *b = &state.config.output[1];
+    b->speed_x = 16;
+    b->speed_y = 28;
+    state.pointer_x = MIN_SCREEN_COORD;
+    state.pointer_y = 16000;
+    queries_sent = false;
+    reports_sent_count = 0;
+    places_count = 0;
+
+    mouse_values_t left = {.move_x = -300};
+    CHECK(process_mouse_position(&state, &left) == LEFT,
+          "the unavailable source query changed the chosen crossing");
+    CHECK(reports_sent_count == 1 && reports_sent[0].x == 0 &&
+              reports_sent[0].y == 0,
+          "the crossing movement reached Windows before the unavailable query");
+    CHECK(state.active_output == 0 && state.config.output[0].screen_index == 1,
+          "an unavailable source query stalled the withheld crossing");
+    CHECK(places_count == 1 && places[0].output == 0 && places[0].screen == 1,
+          "the fallback did not place the cursor on A's main monitor");
+}
+
 /* Any movement makes a screen sync answer stale, even if the pointer comes
    back to the exact spot before the answer arrives: the question was about a
    push that is over. */
@@ -1019,6 +1120,9 @@ int main(void) {
     test_reaching_the_edge_asks_once_even_when_the_report_moved();
     test_a_diagonal_push_along_an_edge_asks_when_idle();
     test_process_report_delivers_before_switching_and_clears_active();
+    test_windows_output_crossing_queries_before_moving_to_the_main_monitor();
+    test_withheld_windows_crossing_accepts_a_same_monitor_source_answer();
+    test_withheld_windows_crossing_falls_back_when_source_query_unavailable();
     test_a_screen_sync_answer_after_moving_away_and_back_is_stale();
     test_the_pointer_is_held_between_a_screen_sync_answer_and_completion();
     test_a_cancelled_screen_sync_does_not_hold_motion();
