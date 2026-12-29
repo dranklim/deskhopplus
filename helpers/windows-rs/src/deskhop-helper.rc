@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Derek Reynolds
+
+#include "resource.h"
+#include "dh_version.h"
+
+IDI_APP       ICON "app.ico"
+IDI_PAIRED    ICON "paired.ico"
+IDI_OFF       ICON "off.ico"
+IDI_ATTENTION ICON "attention.ico"
+
+1 24 "app.manifest"
+
+#define DH_STR2(x) #x
+#define DH_STR(x) DH_STR2(x)
+#define DH_VERSION_STR DH_STR(DH_HELPER_VERSION_MAJOR.DH_HELPER_VERSION_MINOR)
+
+1 VERSIONINFO
+FILEVERSION    DH_HELPER_VERSION_MAJOR, DH_HELPER_VERSION_MINOR, 0, 0
+PRODUCTVERSION DH_HELPER_VERSION_MAJOR, DH_HELPER_VERSION_MINOR, 0, 0
+FILEOS         0x40004L
+FILETYPE       0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription",  "DeskHopPlus Helper"
+            VALUE "ProductName",      "DeskHopPlus"
+            VALUE "FileVersion",      DH_VERSION_STR
+            VALUE "ProductVersion",   DH_VERSION_STR
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Derek Reynolds. GPL-3.0-only."
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

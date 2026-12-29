@@ -3,6 +3,10 @@
 Using it — pairing, what the tray says, the clipboard, fixing and removing it — is the
 [user guide](../../docs/user-guide.md). This file is for people building it.
 
+The shipping Windows helper is now the Rust implementation in
+[`helpers/windows-rs/`](../windows-rs/README.md). This C++ tree is retained as the behavioural
+reference and compatibility test suite while the Rust executable is validated against it.
+
 One `.exe`. Put it anywhere and run it. Nothing is installed, nothing is elevated, and it is
 unsigned — see [ADR-0006](../../docs/adr/0006-windows-helper-no-install.md) for why that is a
 requirement rather than a convenience.
@@ -43,7 +47,7 @@ the same code the firmware ships and the macOS helper drives. This helper is a t
 face: `hid_transport.cpp` carries reports, `words.cpp` carries wording, and everything between
 them is `helper_session.cpp` handing events across.
 
-## Building
+## Building this reference helper
 
 Needs MSVC and CMake. No vcpkg, no conan, no toolchain file — a clean box builds the tree as
 checked out.
@@ -54,9 +58,9 @@ cmake --build helpers/windows/build --config Release
 ctest --test-dir helpers/windows/build -C Release
 ```
 
-The exe lands at `helpers/windows/build/Release/deskhop-helper.exe`. CI builds and publishes it
-on every push to `main`, which is what makes the no-install property something a user receives
-rather than something this file asserts.
+The reference exe lands at `helpers/windows/build/Release/deskhop-helper.exe`. CI still builds and
+runs this suite under MSVC, while the release artifact published on every push to `main` is built
+from the Rust crate.
 
 The tests cover the autostart ladder, channel discovery, the clipboard path, the seal's
 cipher, the shim's dispatch — which output reaches which effect — what the presence shows

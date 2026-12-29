@@ -14,7 +14,7 @@ puts it anywhere, and runs it.
 The rule that governs future choices is not the flag, it is this: **no dependency may require
 anything installed on the target machine.** Concretely, today:
 
-1. **Static CRT.** `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>` (`/MT`), so
+1. **Static CRT.** The release target builds with `+crt-static`, including the shared C core, so
    there is no redistributable to install.
 2. **Inbox libraries only** — `user32 shell32 ole32 setupapi hid cfgmgr32 crypt32 bcrypt`.
    Anything not already on a stock Windows install is not a candidate. `bcrypt` was added when
@@ -22,12 +22,15 @@ anything installed on the target machine.** Concretely, today:
    `BCryptGenRandom`, the documented system RNG the shared core's entropy seam is fed from; it
    ships with Windows, so the rule above governs it unchanged. The list is what is linked
    today, not a closed set — what is closed is the rule.
-3. **No package manager.** No vcpkg, no conan. Third-party code, if it ever becomes necessary, is
-   vendored header-only, so a clean MSVC box builds the tree as checked out.
+3. **No runtime package manager.** Cargo dependencies are compile-time inputs and are linked into
+   the executable; nothing is installed on the target machine. No vcpkg, conan, or other
+   target-side package manager is allowed.
 4. **Embedded manifest**: PerMonitorV2 DPI awareness and `asInvoker` — the helper never requests
    elevation.
-5. **MSVC, C++20 for the helper; C11 for `src/core`, compiled in place.** The core is compiled as C,
-   under the same static runtime, never routed through the C++ compiler — see Consequences.
+5. **MSVC, Rust 2024 for the helper; C11 for `src/core`, compiled in place.** The core is compiled
+   as C, under the same static runtime, never transcribed into a second Rust state machine — see
+   Consequences. The C++20 helper remains in `helpers/windows/` as the behavioural reference and
+   test baseline while the Rust implementation replaces it in releases.
 6. **CI publishes the exe** as a build artifact on every push to `main`, the same shape as the
    firmware's `.uf2`. That is what makes the property real rather than aspirational: the deliverable
    a user receives is the thing this ADR describes.
@@ -55,11 +58,12 @@ rediscovering it.
 ## Consequences
 
 - **`src/core` gains a third compiler.** It is C11 and has only ever been read by gcc and clang;
-  MSVC at `/W4` is the strictest of the three. Warnings it raises are treated as core defects to fix,
-  not to suppress — a third independent reading of code that also runs on the microcontroller is
-  worth having. Compiling those C sources through the C++ compiler instead would have made the
-  Windows build compile something subtly different from what the firmware ships, defeating the
-  reason the core is shared at all ([#64](https://github.com/myn/deskhopplus/issues/64)).
+  MSVC at warning level 4 is the strictest of the three. Warnings it raises are treated as core
+  defects to fix, not to suppress — a third independent reading of code that also runs on the
+  microcontroller is worth having. Compiling those C sources through C++ or reimplementing them in
+  Rust would make the Windows build execute something subtly different from what the firmware
+  ships, defeating the reason the core is shared at all
+  ([#64](https://github.com/myn/deskhopplus/issues/64)).
 - **The host test harness (`tests/`) carries the same runtime setting**, in its own `CMakeLists.txt`
   rather than as a flag passed by CI. A rule that lives only in a YAML file is invisible to anyone
   building locally on a Windows box, which is the drift this ADR is trying to prevent.

@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Derek Reynolds
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use deskhop_helper::clip::{FileDelivery, FileEntry};
+use deskhop_helper::file_store::FileStore;
+
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+
+fn temporary_root() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "deskhopplus-rust-store-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+#[test]
+fn a_file_set_is_written_whole_and_reported_by_path() {
+    let root = temporary_root();
+    let mut store = FileStore::new(&root);
+    let delivery = FileDelivery {
+        files: vec![
+            FileEntry {
+                name: "report.txt".to_owned(),
+                size: 3,
+            },
+            FileEntry {
+                name: "empty.bin".to_owned(),
+                size: 0,
+            },
+            FileEntry {
+                name: "data.bin".to_owned(),
+                size: 4,
+            },
+        ],
+        bytes: b"abcwxyz".to_vec(),
+    };
+
+    let written = store.write(&delivery).expect("file set must be written");
+
+    assert_eq!(written.paths.len(), 3);
+    assert_eq!(fs::read(&written.paths[0]).unwrap(), b"abc");
+    assert_eq!(fs::read(&written.paths[1]).unwrap(), b"");
+    assert_eq!(fs::read(&written.paths[2]).unwrap(), b"wxyz");
+    for path in &written.paths {
+        assert_eq!(path.parent(), Some(written.directory.as_path()));
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn colliding_delivery_names_are_suffixed_before_the_extension() {
+    let root = temporary_root();
+    let mut store = FileStore::new(&root);
+    let delivery = FileDelivery {
+        files: vec![
+            FileEntry {
+                name: "report.pdf".to_owned(),
+                size: 1,
+            },
+            FileEntry {
+                name: "report.pdf".to_owned(),
+                size: 1,
+            },
+            FileEntry {
+                name: ".gitignore".to_owned(),
+                size: 1,
+            },
+            FileEntry {
+                name: ".gitignore".to_owned(),
+                size: 1,
+            },
+        ],
+        bytes: b"abcd".to_vec(),
+    };
+
+    let written = store.write(&delivery).expect("file set must be written");
+    let names: Vec<_> = written
+        .paths
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+
+    assert_eq!(
+        names,
+        ["report.pdf", "report-2.pdf", ".gitignore", ".gitignore-2"]
+    );
+    for (path, byte) in written.paths.iter().zip(delivery.bytes) {
+        assert_eq!(fs::read(path).unwrap(), [byte]);
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn windows_case_colliding_delivery_names_do_not_overwrite() {
+    let root = temporary_root();
+    let mut store = FileStore::new(&root);
+    let delivery = FileDelivery {
+        files: vec![
+            FileEntry {
+                name: "report.txt".to_owned(),
+                size: 3,
+            },
+            FileEntry {
+                name: "Report.txt".to_owned(),
+                size: 3,
+            },
+        ],
+        bytes: b"abcxyz".to_vec(),
+    };
+
+    let written = store.write(&delivery).expect("file set must be written");
+    let names: Vec<_> = written
+        .paths
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+
+    assert_eq!(names, ["report.txt", "Report-2.txt"]);
+    assert_eq!(fs::read(&written.paths[0]).unwrap(), b"abc");
+    assert_eq!(fs::read(&written.paths[1]).unwrap(), b"xyz");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn unicode_names_are_preserved_and_collisions_get_unicode_safe_suffixes() {
+    let root = temporary_root();
+    let mut store = FileStore::new(&root);
+    let delivery = FileDelivery {
+        files: vec![
+            FileEntry {
+                name: "\u{62a5}\u{544a}.txt".to_owned(),
+                size: 2,
+            },
+            FileEntry {
+                name: "\u{62a5}\u{544a}.txt".to_owned(),
+                size: 3,
+            },
+            FileEntry {
+                name: "ma\u{f1}ana.bin".to_owned(),
+                size: 1,
+            },
+        ],
+        bytes: b"abxyz!".to_vec(),
+    };
+
+    let written = store
+        .write(&delivery)
+        .expect("unicode files must be written");
+    let names: Vec<_> = written
+        .paths
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+
+    assert_eq!(
+        names,
+        [
+            "\u{62a5}\u{544a}.txt",
+            "\u{62a5}\u{544a}-2.txt",
+            "ma\u{f1}ana.bin"
+        ]
+    );
+    assert_eq!(fs::read(&written.paths[0]).unwrap(), b"ab");
+    assert_eq!(fs::read(&written.paths[1]).unwrap(), b"xyz");
+    assert_eq!(fs::read(&written.paths[2]).unwrap(), b"!");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_delivery_whose_lengths_exceed_its_payload_writes_nothing() {
+    let root = temporary_root();
+    let mut store = FileStore::new(&root);
+    let delivery = FileDelivery {
+        files: vec![
+            FileEntry {
+                name: "first.bin".to_owned(),
+                size: 3,
+            },
+            FileEntry {
+                name: "second.bin".to_owned(),
+                size: 4,
+            },
+        ],
+        bytes: b"abcde".to_vec(),
+    };
+
+    assert!(store.write(&delivery).is_none());
+    assert!(
+        !root.exists(),
+        "a mismatched delivery must not leave a partial directory"
+    );
+}
+
+#[test]
+fn startup_garbage_collection_empties_every_previous_item() {
+    let root = temporary_root();
+    for set in ["9-1", "10-1", "10-2"] {
+        let directory = root.join(set);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("file.bin"), b"x").unwrap();
+    }
+    fs::write(root.join("loose-file"), b"x").unwrap();
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let logs_in_store = Rc::clone(&logs);
+    let mut store = FileStore::with_log(&root, move |line| {
+        logs_in_store.borrow_mut().push(line.to_owned());
+    });
+
+    store.collect_garbage();
+
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    assert!(
+        logs.borrow()
+            .iter()
+            .any(|line| line.contains("4 item(s)") && line.contains("removed"))
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_write_failure_discards_the_whole_set() {
+    let root = temporary_root();
+    let mut store = FileStore::new(&root);
+    let delivery = FileDelivery {
+        files: vec![
+            FileEntry {
+                name: "first.bin".to_owned(),
+                size: 1,
+            },
+            FileEntry {
+                name: "x".repeat(300),
+                size: 1,
+            },
+        ],
+        bytes: b"ab".to_vec(),
+    };
+
+    assert!(store.write(&delivery).is_none());
+    let leftovers = fs::read_dir(&root)
+        .map(|entries| entries.flatten().count())
+        .unwrap_or(0);
+    assert_eq!(
+        leftovers, 0,
+        "one successful write must not leave a partial delivery"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_root_occupied_by_a_file_writes_nothing_and_preserves_that_file() {
+    let root = temporary_root();
+    fs::write(&root, b"occupied").unwrap();
+    let mut store = FileStore::new(&root);
+    let delivery = FileDelivery {
+        files: vec![FileEntry {
+            name: "report.txt".to_owned(),
+            size: 1,
+        }],
+        bytes: b"x".to_vec(),
+    };
+
+    assert!(store.write(&delivery).is_none());
+    assert_eq!(fs::read(&root).unwrap(), b"occupied");
+    let _ = fs::remove_file(root);
+}

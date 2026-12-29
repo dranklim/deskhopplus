@@ -94,7 +94,7 @@ jobs:
                       src/*|CMakeLists.txt|misc/*|disk/*|webconfig/*|Pico-PIO-USB/*|pico-sdk/*|tools/*)
                         fw=true
                         ;;
-                      helpers/windows/*)
+                      helpers/windows/*|helpers/windows-rs/*|.cargo/*)
                         win=true
                         ;;
                     esac
@@ -290,7 +290,8 @@ jobs:
         path: build/deskhop.uf2
         retention-days: 7
 
-  # The Windows helper (#49, ADR-0006). A separate job because it needs MSVC,
+  # The Rust Windows helper (#49, ADR-0006), plus the retained C++ reference.
+  # A separate job because it needs MSVC,
   # and parallel with the other two because none of them depends on another's
   # output.
   #
@@ -315,6 +316,94 @@ jobs:
 
     - name: Checkout
       uses: actions/checkout@v4
+
+    - name: Install Rust
+      shell: bash
+      run: |
+        rustup toolchain install stable --profile minimal --no-self-update
+        rustup default stable
+
+    - name: Check Rust helper formatting
+      shell: bash
+      run: cargo fmt --manifest-path helpers/windows-rs/Cargo.toml --all -- --check
+
+    - name: Run Rust helper tests
+      shell: bash
+      run: cargo test --locked --manifest-path helpers/windows-rs/Cargo.toml --all-targets
+
+    - name: Lint the Rust helper
+      shell: bash
+      run: cargo clippy --locked --manifest-path helpers/windows-rs/Cargo.toml --all-targets -- -D warnings
+
+    - name: Build the Rust helper
+      shell: bash
+      run: cargo build --locked --manifest-path helpers/windows-rs/Cargo.toml --target x86_64-pc-windows-msvc --release --bin deskhop-helper
+
+    # This is the clean-Windows smoke gate for the release artifact. It proves
+    # the GUI executable stays up without a board and that a second launch
+    # observes the named mutex before touching HID.
+    - name: Smoke-test the release helper
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $exe = (Resolve-Path 'helpers/windows-rs/target/x86_64-pc-windows-msvc/release/deskhop-helper.exe').Path
+        $first = Start-Process -FilePath $exe -PassThru
+        try {
+          Start-Sleep -Seconds 2
+          $first.Refresh()
+          if ($first.HasExited) {
+            throw "the first helper launch exited with code $($first.ExitCode)"
+          }
+
+          $second = Start-Process -FilePath $exe -PassThru -Wait
+          if ($second.ExitCode -eq 0) {
+            throw 'a second helper launch did not refuse the duplicate instance'
+          }
+        } finally {
+          $first.Refresh()
+          if (-not $first.HasExited) {
+            Stop-Process -Id $first.Id -Force
+            Wait-Process -Id $first.Id -ErrorAction SilentlyContinue
+          }
+        }
+
+    # The static-CRT rule is a property of the produced PE, not merely of a
+    # compiler flag. Inspect the imports and subsystem on the artifact users
+    # actually receive.
+    - name: Inspect the release executable
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $exe = (Resolve-Path 'helpers/windows-rs/target/x86_64-pc-windows-msvc/release/deskhop-helper.exe').Path
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $installation) {
+          throw 'Visual Studio C++ tools were not found'
+        }
+        $dumpbin = Get-ChildItem (Join-Path $installation 'VC\Tools\MSVC') -Filter dumpbin.exe -Recurse |
+          Where-Object { $_.FullName -match '\\Hostx64\\x64\\dumpbin\.exe$' } |
+          Sort-Object FullName -Descending |
+          Select-Object -First 1
+        if (-not $dumpbin) {
+          throw 'dumpbin.exe was not found'
+        }
+
+        $dependencies = & $dumpbin.FullName /dependents $exe
+        if ($LASTEXITCODE -ne 0) {
+          throw "dumpbin /dependents failed with exit code $LASTEXITCODE"
+        }
+        $runtime = $dependencies | Select-String -Pattern '(?i)(vcruntime|msvcp|ucrtbase|api-ms-win-crt)'
+        if ($runtime) {
+          throw "the helper has a redistributable runtime dependency: $($runtime.Line.Trim())"
+        }
+
+        $headers = & $dumpbin.FullName /headers $exe
+        if ($LASTEXITCODE -ne 0) {
+          throw "dumpbin /headers failed with exit code $LASTEXITCODE"
+        }
+        if (-not ($headers | Select-String -Pattern 'subsystem\s+Windows GUI')) {
+          throw 'the helper is not linked as a Windows GUI executable'
+        }
 
     # Split from the build so a configure failure reads as one. No vcpkg, no
     # conan, no toolchain file: a clean MSVC box builds the tree as checked out
@@ -352,7 +441,7 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: deskhop-helper-windows-${{ github.run_number }}
-        path: helpers/windows/build/Release/deskhop-helper.exe
+        path: helpers/windows-rs/target/x86_64-pc-windows-msvc/release/deskhop-helper.exe
         retention-days: 7
 
   # The macOS helper's own suite (#77). A separate job because it needs a
