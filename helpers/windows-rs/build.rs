@@ -39,10 +39,11 @@ fn main() {
     build
         .include(&core)
         .file(manifest.join("src/core_abi.c"))
-        .flag_if_supported("-std=c11")
         .warnings(true);
     if target_env.eq_ignore_ascii_case("msvc") {
-        build.static_crt(true);
+        build.flag("/std:c11").static_crt(true);
+    } else {
+        build.flag("-std=c11");
     }
 
     for source in sources {
