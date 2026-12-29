@@ -1927,12 +1927,16 @@ unsafe extern "C" fn aead_seal(
     let key = unsafe { &*(key as *const [u8; 32]) };
     let nonce = unsafe { &*(nonce as *const [u8; 12]) };
     let aad = unsafe { bytes_or_empty(aad, aad_len) };
-    let plaintext = unsafe { bytes_or_empty(plaintext, plaintext_len) };
+    // The C seal layer encrypts in place. Snapshot before creating the mutable
+    // destination so the provider never receives overlapping Rust references.
+    let mut plaintext = unsafe { bytes_or_empty(plaintext, plaintext_len) }.to_vec();
     let ciphertext = unsafe { std::slice::from_raw_parts_mut(ciphertext, plaintext_len) };
     let tag = unsafe { &mut *(tag as *mut [u8; 16]) };
-    callbacks
+    let sealed = callbacks
         .provider
-        .seal(key, nonce, aad, plaintext, ciphertext, tag)
+        .seal(key, nonce, aad, &plaintext, ciphertext, tag);
+    plaintext.fill(0);
+    sealed
 }
 
 unsafe extern "C" fn aead_open(

@@ -43,6 +43,12 @@ impl AeadProvider for NoopAead {
         ciphertext: &mut [u8],
         tag: &mut [u8; 16],
     ) -> bool {
+        let plain = plaintext.as_ptr() as usize;
+        let cipher = ciphertext.as_ptr() as usize;
+        assert!(
+            plain.saturating_add(plaintext.len()) <= cipher
+                || cipher.saturating_add(ciphertext.len()) <= plain
+        );
         ciphertext[..plaintext.len()].copy_from_slice(plaintext);
         tag.fill(1);
         true
