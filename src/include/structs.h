@@ -108,8 +108,17 @@ typedef struct {
     uint16_t target_position;
     bool query_sent;
     bool source_motion_withheld;
+    bool queried_edge_left;
     uint32_t started_us;
 } cursor_crossing_t;
+
+/* A confirmed outer edge is still the same push while the pointer remains
+   clamped there, even when it moves along the edge. */
+typedef struct {
+    uint8_t output;
+    uint8_t direction;
+    uint8_t screen;
+} cursor_screen_sync_confirmation_t;
 
 typedef struct {
     bool outstanding;
@@ -228,6 +237,7 @@ typedef struct {
     /* A relative-mode output crossing waiting for the source helper's true
        cursor position before its seam mapping is resolved (#30). */
     cursor_crossing_t cursor_crossing;
+    cursor_screen_sync_confirmation_t screen_sync_confirmation;
     volatile bool mouse_report_active;
     uint8_t output_arrival_guard;
     uint16_t output_arrival_reverse;

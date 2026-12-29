@@ -57,8 +57,15 @@ typedef struct {
     uint16_t target_position;
     bool query_sent;
     bool source_motion_withheld;
+    bool queried_edge_left;
     uint32_t started_us;
 } cursor_crossing_t;
+
+typedef struct {
+    uint8_t output;
+    uint8_t direction;
+    uint8_t screen;
+} cursor_screen_sync_confirmation_t;
 
 typedef struct {
     bool outstanding;
@@ -92,6 +99,7 @@ typedef struct {
     bool relative_mouse;
     int8_t windows_part_pixel[NUM_SCREENS][2];
     cursor_crossing_t cursor_crossing;
+    cursor_screen_sync_confirmation_t screen_sync_confirmation;
     volatile bool mouse_report_active;
     uint8_t output_arrival_guard;
     uint16_t output_arrival_reverse;

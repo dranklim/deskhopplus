@@ -80,6 +80,16 @@ static bool position_confirms_pending_placement(const device_t *state, int16_t x
    it was asked, even if it came back to the same spot before the answer. */
 #define CURSOR_SYNC_STALE_POSITION UINT16_MAX
 
+static bool position_is_on_screen_edge(int16_t x, int16_t y, uint8_t direction) {
+    switch (direction) {
+        case LEFT: return x == MIN_SCREEN_COORD;
+        case RIGHT: return x == MAX_SCREEN_COORD;
+        case TOP: return y == MIN_SCREEN_COORD;
+        case BOTTOM: return y == MAX_SCREEN_COORD;
+        default: return false;
+    }
+}
+
 /* Is the pointer still at the position a screen sync asked about? The push
    that asked was clamped to that edge (it crossed nothing, so no overshoot was
    kept), and the question was asked about that edge at that height. If the
@@ -92,13 +102,42 @@ static bool position_is_at_the_queried_edge(const cursor_crossing_t *crossing, i
     const bool vertical = dh_direction_is_vertical((dh_direction_t)crossing->direction);
     if ((uint16_t)(vertical ? x : y) != crossing->target_position)
         return false;
-    switch (crossing->direction) {
-        case LEFT: return x == MIN_SCREEN_COORD;
-        case RIGHT: return x == MAX_SCREEN_COORD;
-        case TOP: return y == MIN_SCREEN_COORD;
-        case BOTTOM: return y == MAX_SCREEN_COORD;
-        default: return false;
-    }
+    return position_is_on_screen_edge(x, y, crossing->direction);
+}
+
+static void forget_screen_sync_confirmation_locked(device_t *state) {
+    state->screen_sync_confirmation =
+        (cursor_screen_sync_confirmation_t){.direction = DH_DIRECTION_NONE};
+}
+
+static void remember_screen_sync_confirmation_locked(device_t *state, uint8_t output,
+                                                     uint8_t direction, uint8_t screen) {
+    state->screen_sync_confirmation = (cursor_screen_sync_confirmation_t){
+        .output = output,
+        .direction = direction,
+        .screen = screen,
+    };
+}
+
+static void forget_screen_sync_confirmation_if_left_locked(device_t *state) {
+    const cursor_screen_sync_confirmation_t *confirmation =
+        &state->screen_sync_confirmation;
+    if (confirmation->direction != DH_DIRECTION_NONE &&
+        !position_is_on_screen_edge(state->pointer_x, state->pointer_y,
+                                    confirmation->direction))
+        forget_screen_sync_confirmation_locked(state);
+}
+
+static bool screen_sync_edge_is_confirmed(const device_t *state, uint8_t direction) {
+    const cursor_screen_sync_confirmation_t *confirmation =
+        &state->screen_sync_confirmation;
+    const output_t *output = &state->config.output[state->active_output];
+    return confirmation->output == state->active_output &&
+           confirmation->direction == direction &&
+           confirmation->screen == output->screen_index &&
+           output->os == WINDOWS && output->screen_index > 1 &&
+           channel_output_helper_present(state->active_output) &&
+           position_is_on_screen_edge(state->pointer_x, state->pointer_y, direction);
 }
 
 /* Is this a position on the edge of its screen that faces away from the way
@@ -119,8 +158,10 @@ static bool select_cursor_screen(device_t *state, uint8_t output, uint8_t screen
     if (output > OUTPUT_B || output != state->active_output || screen == 0 ||
         screen > state->config.output[output].screen_count)
         return false;
-    if (state->config.output[output].screen_index != screen)
+    if (state->config.output[output].screen_index != screen) {
         state->chain_place_pending = DH_DIRECTION_NONE;
+        forget_screen_sync_confirmation_locked(state);
+    }
     state->config.output[output].screen_index = screen;
     const uint8_t os = state->config.output[output].os;
     state->relative_mouse = os == WINDOWS && screen > 1;
@@ -189,10 +230,13 @@ void cursor_set_pointer_from_peer(device_t *state, int16_t x, int16_t y) {
     const bool moved = state->pointer_x != x || state->pointer_y != y;
     state->pointer_x = x;
     state->pointer_y = y;
+    forget_screen_sync_confirmation_if_left_locked(state);
     if (moved && state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC) {
-        if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING)
+        if (state->cursor_crossing.phase == CURSOR_CROSSING_WAITING) {
             state->cursor_crossing.target_position = CURSOR_SYNC_STALE_POSITION;
-        else if (state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED)
+            if (!position_is_on_screen_edge(x, y, state->cursor_crossing.direction))
+                state->cursor_crossing.queried_edge_left = true;
+        } else if (state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED)
             state->cursor_crossing.phase = CURSOR_CROSSING_CANCELLED;
     }
     cursor_crossing_exit();
@@ -252,9 +296,19 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
             /* The user has already moved off the edge or along it: a late
                answer must not rewind the pointer to where Windows dropped the
                cursor or replay the old push from a screen the cursor is not
-               on. Clear the question: an in-flight report must still apply. */
+               on. The screen fact can still suppress repeats when the edge
+               contact never broke; only the stale along-edge coordinate is
+               discarded. */
             const uint8_t direction = crossing->direction;
+            const bool contact_continues =
+                !crossing->queried_edge_left &&
+                state->active_output == output &&
+                screen == state->config.output[output].screen_index &&
+                position_is_on_screen_edge(state->pointer_x, state->pointer_y,
+                                           direction);
             *crossing = (cursor_crossing_t){.phase = CURSOR_CROSSING_IDLE};
+            if (contact_continues)
+                remember_screen_sync_confirmation_locked(state, output, direction, screen);
             cursor_crossing_exit();
             cursor_trace_event(state, DH_CURSOR_TRACE_CANCEL, query_id, x, y, direction,
                                DH_MOUSE_TRANSITION_NONE);
@@ -269,6 +323,9 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
         state->pointer_x = x;
         state->pointer_y = y;
         crossing->phase = moved ? CURSOR_CROSSING_REANCHORED : CURSOR_CROSSING_CANCELLED;
+        if (!moved)
+            remember_screen_sync_confirmation_locked(state, output, crossing->direction,
+                                                     screen);
         cursor_crossing_exit();
         cursor_trace_event(state, DH_CURSOR_TRACE_RESPONSE, query_id, x, y, crossing->direction,
                            DH_MOUSE_TRANSITION_NONE);
@@ -311,6 +368,7 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
                     state->pointer_y = units;
             }
         }
+        forget_screen_sync_confirmation_if_left_locked(state);
         crossing->phase = CURSOR_CROSSING_REANCHORED;
         const uint8_t direction = crossing->direction;
         cursor_crossing_exit();
@@ -345,7 +403,8 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
     const dh_mouse_coordinates_t pointer_before = {.x = state->pointer_x,
                                                    .y = state->pointer_y};
     const bool confirmed_withheld_source =
-        crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
+        (crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR ||
+         crossing->kind == CURSOR_CROSSING_CHAIN_REANCHOR) &&
         crossing->source_motion_withheld && screen == screen_before;
     if (crossing->phase == CURSOR_CROSSING_WAITING && crossing->output == output &&
         crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
@@ -433,6 +492,7 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
             state->pointer_y = placed;
         }
     }
+    forget_screen_sync_confirmation_if_left_locked(state);
     if (crossing->phase == CURSOR_CROSSING_WAITING && crossing->output == output) {
         if (crossing->kind == CURSOR_CROSSING_MACOS_PLACEMENT ||
             ((crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR ||
@@ -456,6 +516,7 @@ void cursor_placement_forget_readbacks(device_t *state) {
     cursor_crossing_enter();
     for (uint8_t output = 0; output < NUM_SCREENS; output++)
         state->cursor_placement_pending[output].readbacks_to_ignore = 0;
+    forget_screen_sync_confirmation_locked(state);
     cursor_crossing_exit();
 }
 
@@ -507,6 +568,7 @@ static void switch_to_another_pc(
     if (!state->relative_mouse)
         output_mouse_report(&hidden_pointer, state);
     set_active_output(state, output_to);
+    forget_screen_sync_confirmation_locked(state);
     /* Relative mode belongs to the screen arrived on, not the one left. */
     (void)select_cursor_screen(state, (uint8_t)output_to,
                                (uint8_t)state->config.output[output_to].screen_index);
@@ -1087,9 +1149,14 @@ static void sync_source_screen(device_t *state, enum screen_pos_e direction,
         phase == CURSOR_CROSSING_WAITING &&
         state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
         state->cursor_crossing.target_position == CURSOR_SYNC_STALE_POSITION;
+    const bool confirmed = screen_sync_edge_is_confirmed(state, (uint8_t)direction);
+    const uint8_t confirmed_direction = state->screen_sync_confirmation.direction;
+    if (direction != NONE && confirmed_direction != DH_DIRECTION_NONE && !confirmed)
+        forget_screen_sync_confirmation_locked(state);
     cursor_crossing_exit();
     if (direction == NONE || !state->relative_mouse || state->switch_lock ||
         state->gaming_mode || state->boot_mouse_mode[state->active_output] ||
+        confirmed ||
         (phase != CURSOR_CROSSING_IDLE && !(stale_sync && may_replace_stale)) ||
         !channel_output_helper_present(state->active_output) ||
         !sync_would_change_the_answer(&state->config.output[state->active_output], direction))
@@ -1375,14 +1442,17 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
     const dh_mouse_transition_t chosen_transition =
         actionable_transition_for(state, current, direction, values->buttons);
     /* On Windows' relative monitors, the crossing report itself can move the
-       cursor onto the computer's main monitor before the source query sees
-       where it started. Suppress that report's motion and ask first; the
-       helper-confirmed position then re-anchors the relative source or resumes
-       the crossing. Wheel, pan and buttons still travel with a zero-motion
-       report. */
+       cursor onto an adjacent monitor before the source query sees where it
+       started. This applies both to output seams and to the local chain when
+       a trimmed output seam leaves its edge blocked. Suppress that report's
+       motion and ask first; the helper-confirmed position then re-anchors the
+       relative source or resumes the crossing. Wheel, pan and buttons still
+       travel with a zero-motion report. */
+    const bool source_query_transition =
+        chosen_transition == DH_MOUSE_TRANSITION_OUTPUT ||
+        chosen_transition == DH_MOUSE_TRANSITION_CHAIN_BACK;
     const bool suppress_relative_report_motion =
-        state->relative_mouse &&
-        chosen_transition == DH_MOUSE_TRANSITION_OUTPUT &&
+        state->relative_mouse && source_query_transition &&
         channel_output_helper_present(state->active_output);
     if (horizontal.direction != NONE || vertical.direction != NONE) {
         cursor_trace_event(state, DH_CURSOR_TRACE_DECISION, 0, values->move_x,
@@ -1440,12 +1510,19 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
         else
             state->pointer_x = (int16_t)(state->pointer_x + offset_x);
     }
-    if (pending_sync_id != 0 &&
+    const bool pending_sync_waiting =
+        pending_sync_id != 0 &&
         state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
         state->cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
-        state->cursor_crossing.query_id == pending_sync_id &&
-        (state->pointer_x != start_x || state->pointer_y != start_y))
-        state->cursor_crossing.target_position = CURSOR_SYNC_STALE_POSITION;
+        state->cursor_crossing.query_id == pending_sync_id;
+    if (pending_sync_waiting) {
+        if (state->pointer_x != start_x || state->pointer_y != start_y)
+            state->cursor_crossing.target_position = CURSOR_SYNC_STALE_POSITION;
+        if (!position_is_on_screen_edge(state->pointer_x, state->pointer_y,
+                                        state->cursor_crossing.direction))
+            state->cursor_crossing.queried_edge_left = true;
+    }
+    forget_screen_sync_confirmation_if_left_locked(state);
     state->mouse_buttons = values->buttons;
     /* Send the report before asking a new question: an answer can then only
        follow the report it belongs after, never overtake it. */
@@ -1467,7 +1544,8 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
     const bool source_motion_withheld =
         send_report && suppress_relative_report_motion &&
         state->cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
-        state->cursor_crossing.kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
+        (state->cursor_crossing.kind == CURSOR_CROSSING_SOURCE_REANCHOR ||
+         state->cursor_crossing.kind == CURSOR_CROSSING_CHAIN_REANCHOR) &&
         state->cursor_crossing.output == state->active_output;
     if (source_motion_withheld) {
         state->pointer_x = start_x;
@@ -1865,6 +1943,7 @@ void cursor_output_switched(device_t *state) {
     cursor_crossing_enter();
     state->chain_place_pending = DH_DIRECTION_NONE;
     clear_placement_requests_locked(state);
+    forget_screen_sync_confirmation_locked(state);
     const output_t *output = &state->config.output[state->active_output];
     (void)select_cursor_screen(state, state->active_output,
                                output->os == WINDOWS ? 1 : (uint8_t)output->screen_index);

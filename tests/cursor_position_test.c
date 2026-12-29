@@ -51,11 +51,13 @@ void channel_place_cursor(uint8_t o, uint8_t s, uint8_t c, uint8_t b, uint16_t p
 }
 static bool queries_sent;
 static uint8_t last_query_id;
+static int queries_sent_count;
 
 cursor_query_result_t channel_query_cursor(uint8_t o, uint8_t q) {
     (void)o;
     if (!queries_sent)
         return CURSOR_QUERY_UNAVAILABLE;
+    queries_sent_count++;
     last_query_id = q;
     return CURSOR_QUERY_SENT;
 }
@@ -816,6 +818,78 @@ static void test_withheld_windows_crossing_falls_back_when_source_query_unavaila
           "the fallback did not place the cursor on A's main monitor");
 }
 
+/* A trimmed seam can make the uncovered part of a Windows secondary edge fall
+   back to the computer's monitor chain. That path also queries the source
+   before switching, so the crossing report must not move Windows onto the
+   adjacent monitor first. Once the helper confirms the source monitor, the
+   chain switch places the cursor on the destination monitor's facing edge. */
+static void test_trimmed_windows_chain_back_queries_before_movement(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MIN_SCREEN_COORD;
+    state.pointer_y = 18000;
+    state.windows_part_pixel[1][0] = 17;
+    queries_sent = true;
+    last_query_id = 0;
+    reports_sent_count = 0;
+    places_count = 0;
+
+    mouse_values_t left = {.move_x = -8, .wheel = 1, .pan = -1, .buttons = 1};
+    CHECK(process_mouse_position(&state, &left) == LEFT,
+          "a small push below the trimmed seam did not choose the monitor-chain crossing");
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2,
+          "the monitor-chain crossing switched before the helper answered");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              state.cursor_crossing.kind == CURSOR_CROSSING_CHAIN_REANCHOR &&
+              last_query_id != 0,
+          "the monitor-chain crossing did not query the source first");
+    CHECK(reports_sent_count == 1 && reports_sent[0].x == 0 &&
+              reports_sent[0].y == 0 && reports_sent[0].wheel == 1 &&
+              reports_sent[0].pan == -1 && reports_sent[0].buttons == 1,
+          "the monitor-chain crossing reached Windows before the source check");
+    CHECK(state.pointer_x == MIN_SCREEN_COORD && state.pointer_y == 18000,
+          "the unreported monitor-chain movement changed the board's estimate");
+    CHECK(state.windows_part_pixel[1][0] == 17,
+          "the withheld monitor-chain report advanced Windows' part-pixel");
+
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MIN_SCREEN_COORD, 18000,
+                                       last_query_id),
+          "the source-monitor answer was refused");
+    mouse_crossing_task(&state, 1);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 1 &&
+              !state.relative_mouse,
+          "the confirmed monitor-chain crossing did not return to B's main monitor");
+    CHECK(places_count == 1 && places[0].output == 1 && places[0].screen == 1 &&
+              places[0].chain == DH_DIRECTION_RIGHT &&
+              places[0].border == DH_DIRECTION_RIGHT,
+          "the monitor-chain crossing did not place Windows on B's main monitor");
+    queries_sent = false;
+}
+
+/* Motion suppression is for the chain-back fallback of a trimmed output seam.
+   An ordinary forward Windows chain crossing still needs its report to move
+   the OS cursor onto the next monitor before the confirming source query. */
+static void test_windows_chain_forward_keeps_its_crossing_report(void) {
+    device_t state = the_desk();
+    output_t *b = &state.config.output[1];
+    b->screen_count = 3;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 16000;
+    queries_sent = true;
+    last_query_id = 0;
+    reports_sent_count = 0;
+
+    mouse_values_t right = {.move_x = 8};
+    CHECK(process_mouse_position(&state, &right) == RIGHT,
+          "a forward push did not choose the Windows monitor-chain crossing");
+    CHECK(reports_sent_count == 1 && reports_sent[0].x > 0,
+          "a normal forward Windows chain crossing withheld its crossing report");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              state.cursor_crossing.kind == CURSOR_CROSSING_CHAIN_REANCHOR &&
+              last_query_id != 0,
+          "a normal forward Windows chain crossing did not confirm its source");
+    queries_sent = false;
+}
+
 /* Any movement makes a screen sync answer stale, even if the pointer comes
    back to the exact spot before the answer arrives: the question was about a
    push that is over. */
@@ -826,6 +900,7 @@ static void test_a_screen_sync_answer_after_moving_away_and_back_is_stale(void) 
     queries_sent = true;
     last_query_id = 0;
     places_count = 0;
+    const int queries_before = queries_sent_count;
 
     mouse_values_t right = {.move_x = 20};
     CHECK(update_mouse_position(&state, &right) == NONE,
@@ -853,6 +928,10 @@ static void test_a_screen_sync_answer_after_moving_away_and_back_is_stale(void) 
     CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
               state.relative_mouse && state.pointer_y == 18000,
           "an answer after moving away and back replayed the old push");
+    mouse_values_t outward = {.move_x = 20};
+    CHECK(process_mouse_position(&state, &outward) == NONE &&
+              queries_sent_count == queries_before + 2,
+          "returning after leaving the edge suppressed the new push's screen sync");
     queries_sent = false;
 }
 
@@ -939,6 +1018,92 @@ static void test_a_cancelled_screen_sync_does_not_hold_motion(void) {
           "moving away from a cancelled screen sync crossed something");
     CHECK(away.move_x == -20 && state.pointer_x < MAX_SCREEN_COORD,
           "a cancelled screen sync held motion");
+    queries_sent = false;
+}
+
+/* The real logs contain a burst of screen-sync queries while the user keeps
+   pushing against the same outer edge and moves along it. Once the helper has
+   confirmed that this edge is still on the current screen, holding that edge
+   is the same push: do not ask again until the pointer leaves it and returns
+   for a new push. */
+static void test_a_confirmed_outer_edge_does_not_repeat_screen_sync_queries(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+    const int queries_before = queries_sent_count;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(process_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t first_query = last_query_id;
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC &&
+              first_query != 0 && queries_sent_count == queries_before + 1,
+          "the first right push at the outer edge did not ask once");
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MAX_SCREEN_COORD, 18000, first_query),
+          "the same-screen answer at the outer edge was refused");
+    mouse_crossing_task(&state, 0);
+
+    for (int i = 0; i < 6; i++) {
+        mouse_values_t held = {.move_x = 20, .move_y = -10};
+        CHECK(process_mouse_position(&state, &held) == NONE,
+              "holding the confirmed outer edge crossed something");
+    }
+    CHECK(state.pointer_x == MAX_SCREEN_COORD && state.pointer_y < 18000,
+          "the held edge push did not remain clamped at the edge and move along it");
+    CHECK(queries_sent_count == queries_before + 1,
+          "holding the confirmed outer edge repeated the screen-sync query");
+
+    mouse_values_t inward = {.move_x = -20};
+    CHECK(process_mouse_position(&state, &inward) == NONE,
+          "moving inward from the confirmed outer edge crossed something");
+    CHECK(state.pointer_x < MAX_SCREEN_COORD,
+          "moving inward from the confirmed outer edge did not leave it");
+    for (int i = 0; i < 4 && queries_sent_count == queries_before + 1; i++) {
+        mouse_values_t again = {.move_x = 20};
+        CHECK(process_mouse_position(&state, &again) == NONE,
+              "returning to the outer edge crossed something");
+    }
+    CHECK(queries_sent_count == queries_before + 2,
+          "a new push after leaving and returning to the outer edge did not ask again");
+    queries_sent = false;
+}
+
+/* If the user moves along a clamped outer edge while its first screen-sync
+   answer is still out, the answer's old along-edge coordinate is stale. The
+   screen fact is still useful, though: the edge contact never broke, so the
+   next outward report must not start a same-edge query storm. */
+static void test_an_edge_contact_that_survives_a_stale_answer_does_not_ask_again(void) {
+    device_t state = trimmed_desk();
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 18000;
+    queries_sent = true;
+    last_query_id = 0;
+    const int queries_before = queries_sent_count;
+
+    mouse_values_t right = {.move_x = 20};
+    CHECK(process_mouse_position(&state, &right) == NONE,
+          "a right push at B's second screen outer edge crossed something");
+    const uint8_t sync_query = last_query_id;
+    mouse_values_t along = {.move_y = -10};
+    CHECK(process_mouse_position(&state, &along) == NONE && state.pointer_x == MAX_SCREEN_COORD,
+          "moving along the queried outer edge did not keep the contact clamped");
+    const int16_t current_y = state.pointer_y;
+    CHECK(queries_sent_count == queries_before + 1 && sync_query != 0,
+          "moving along the queried outer edge issued another query before its answer");
+
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MAX_SCREEN_COORD, 18000, sync_query),
+          "the stale same-screen answer was not consumed");
+    CHECK(state.pointer_y == current_y,
+          "the stale same-screen answer rewound the along-edge coordinate");
+    mouse_crossing_task(&state, 0);
+
+    mouse_values_t outward = {.move_x = 20};
+    CHECK(process_mouse_position(&state, &outward) == NONE,
+          "the outward report after a stale same-screen answer crossed something");
+    CHECK(queries_sent_count == queries_before + 1,
+          "an unbroken edge contact issued another query after a stale same-screen answer");
     queries_sent = false;
 }
 
@@ -1194,9 +1359,13 @@ int main(void) {
     test_windows_secondary_perpendicular_seam_keeps_jump_threshold();
     test_withheld_windows_crossing_accepts_a_same_monitor_source_answer();
     test_withheld_windows_crossing_falls_back_when_source_query_unavailable();
+    test_trimmed_windows_chain_back_queries_before_movement();
+    test_windows_chain_forward_keeps_its_crossing_report();
     test_a_screen_sync_answer_after_moving_away_and_back_is_stale();
     test_the_pointer_is_held_between_a_screen_sync_answer_and_completion();
     test_a_cancelled_screen_sync_does_not_hold_motion();
+    test_a_confirmed_outer_edge_does_not_repeat_screen_sync_queries();
+    test_an_edge_contact_that_survives_a_stale_answer_does_not_ask_again();
     test_an_invalid_screen_answer_does_not_leave_a_replay_owed();
     test_a_new_push_replaces_a_stale_screen_sync_question();
     test_a_clamped_push_across_the_sync_axis_makes_the_screen_sync_stale();
