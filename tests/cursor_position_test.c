@@ -689,6 +689,75 @@ static void test_windows_output_crossing_queries_before_moving_to_the_main_monit
     queries_sent = false;
 }
 
+/* The v1.25 log shows the timing hole left by suppressing only the report
+   that finally exceeds jump_threshold. Each smaller push at Windows monitor
+   2's seam was forwarded, so Windows crossed onto its own main monitor before
+   the helper was queried. With a helper present, the first push beyond the
+   screen edge must start the source transaction without forwarding motion. */
+static void test_windows_secondary_seam_queries_before_subthreshold_motion(void) {
+    device_t state = the_desk();
+    output_t *b = &state.config.output[1];
+    b->speed_x = 16;
+    b->speed_y = 28;
+    b->pointer_speed = 10;
+    state.pointer_x = MIN_SCREEN_COORD;
+    state.pointer_y = 16000;
+    queries_sent = true;
+    last_query_id = 0;
+    reports_sent_count = 0;
+    places_count = 0;
+
+    mouse_values_t left = {.move_x = -8};
+    CHECK(process_mouse_position(&state, &left) == LEFT,
+          "a small push past the Windows seam did not start the source transaction");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_WAITING &&
+              last_query_id != 0 && state.active_output == 1,
+          "the Windows source was not queried before the small push reached its main monitor");
+    CHECK(reports_sent_count == 1 && reports_sent[0].x == 0 &&
+              reports_sent[0].y == 0,
+          "a sub-threshold push reached Windows and moved its cursor onto its main monitor");
+
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MIN_SCREEN_COORD, 16000,
+                                       last_query_id),
+          "the source monitor at its edge was refused");
+    mouse_crossing_task(&state, 1);
+    CHECK(state.active_output == 0 && state.config.output[0].screen_index == 1,
+          "the corrected Windows seam push did not cross to A's main monitor");
+    CHECK(places_count == 1 && places[0].output == 0 && places[0].screen == 1,
+          "the corrected Windows seam push did not place the cursor on A's main monitor");
+    queries_sent = false;
+}
+
+/* The timing hole is specific to a seam that runs along Windows' monitor
+   chain, where a forwarded report can enter the adjacent monitor before the
+   source query. A perpendicular seam cannot change the source monitor, so it
+   must keep the configured jump threshold. */
+static void test_windows_secondary_perpendicular_seam_keeps_jump_threshold(void) {
+    device_t state = the_desk();
+    output_t *b = &state.config.output[1];
+    b->speed_x = 16;
+    b->speed_y = 28;
+    b->pointer_speed = 10;
+    b->border_direction = DH_DIRECTION_TOP;
+    b->border_screen = 2;
+    b->border_direction_2 = DH_DIRECTION_NONE;
+    b->seam_ranges[0] = (dh_seam_range_t){2, DH_DIRECTION_TOP, 0, DH_SEAM_POSITION_MAX};
+    state.pointer_x = 16000;
+    state.pointer_y = MIN_SCREEN_COORD;
+    queries_sent = true;
+    last_query_id = 0;
+    reports_sent_count = 0;
+
+    mouse_values_t up = {.move_y = -1};
+    CHECK(process_mouse_position(&state, &up) == NONE,
+          "a small perpendicular push crossed without meeting the jump threshold");
+    CHECK(state.cursor_crossing.phase == CURSOR_CROSSING_IDLE && last_query_id == 0,
+          "a sub-threshold perpendicular push queried the source helper");
+    CHECK(reports_sent_count == 1 && reports_sent[0].y != 0,
+          "a sub-threshold perpendicular push was withheld from Windows");
+    queries_sent = false;
+}
+
 /* Withholding the crossing movement means the helper can answer with the
    source monitor still selected and well short of the edge. The original
    crossing gesture already crossed the board's threshold, so that answer
@@ -1121,6 +1190,8 @@ int main(void) {
     test_a_diagonal_push_along_an_edge_asks_when_idle();
     test_process_report_delivers_before_switching_and_clears_active();
     test_windows_output_crossing_queries_before_moving_to_the_main_monitor();
+    test_windows_secondary_seam_queries_before_subthreshold_motion();
+    test_windows_secondary_perpendicular_seam_keeps_jump_threshold();
     test_withheld_windows_crossing_accepts_a_same_monitor_source_answer();
     test_withheld_windows_crossing_falls_back_when_source_query_unavailable();
     test_a_screen_sync_answer_after_moving_away_and_back_is_stale();

@@ -806,7 +806,23 @@ static uint16_t jump_threshold_for(const device_t *state, output_t *output,
         state, output, direction,
         dh_mouse_transition_for(&layout, output->screen_index, output->screen_count,
                                 (dh_direction_t)direction));
-    return transition == DH_MOUSE_TRANSITION_OUTPUT ? state->config.jump_threshold : 0;
+    /* Along Windows' monitor chain, a secondary monitor shares its outer
+       pixel with the adjacent monitor in Windows' coordinate space. With a
+       helper present, asking at the first pixel past the seam lets the source
+       query precede any movement; forwarding motion while accumulating the
+       configured threshold would put Windows on the adjacent monitor first. */
+    const dh_direction_t movement = (dh_direction_t)direction;
+    const dh_direction_t chain_direction = (dh_direction_t)output->chain_direction;
+    const bool windows_monitor_can_slip =
+        (movement == chain_direction && output->screen_index < output->screen_count) ||
+        (movement == dh_opposite_direction(chain_direction) && output->screen_index > 1);
+    const bool relative_windows_with_helper =
+        transition == DH_MOUSE_TRANSITION_OUTPUT && state->relative_mouse &&
+        output->os == WINDOWS && output->screen_index > 1 &&
+        channel_output_helper_present(state->active_output) && windows_monitor_can_slip;
+    return transition == DH_MOUSE_TRANSITION_OUTPUT && !relative_windows_with_helper
+               ? state->config.jump_threshold
+               : 0;
 }
 
 typedef struct {
