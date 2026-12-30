@@ -70,10 +70,11 @@ impl FileStore {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let order = numeric_set_order(&name);
-            if newest
-                .as_ref()
-                .is_none_or(|(_, newest_order)| order > *newest_order)
-            {
+            let replaces_newest = match newest.as_ref() {
+                Some((_, newest_order)) => order > *newest_order,
+                None => true,
+            };
+            if replaces_newest {
                 newest = Some((name.clone(), order));
             }
             sets.push((name, entry.path()));

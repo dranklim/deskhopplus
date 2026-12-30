@@ -57,13 +57,11 @@ impl WinAutostartPlatform {
 
 impl AutostartPlatform for WinAutostartPlatform {
     fn current_exe(&mut self) -> String {
-        module_path()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        current_exe_from(module_path())
     }
 
     fn launched_by_autostart(&mut self) -> bool {
-        std::env::args_os().any(|argument| argument == AUTOSTART_ARGUMENT)
+        launched_by_autostart_from(std::env::args_os())
     }
 
     fn write(&mut self, mechanism: Mechanism, exe: &str) -> bool {
@@ -128,6 +126,17 @@ fn module_path() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
+fn current_exe_from(path: Option<PathBuf>) -> String {
+    path.map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn launched_by_autostart_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    arguments
+        .into_iter()
+        .any(|argument| argument == AUTOSTART_ARGUMENT)
+}
+
 fn command_line(exe: &str) -> String {
     format!("\"{exe}\" {AUTOSTART_ARGUMENT}")
 }
@@ -155,7 +164,7 @@ fn run_quietly(program: &str, arguments: &[&str]) -> bool {
 }
 
 fn run_quietly_with_timeout(program: &str, arguments: &[&str], timeout: Duration) -> bool {
-    let Ok(mut child) = Command::new(program)
+    let Ok(child) = Command::new(program)
         .args(arguments)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
@@ -165,6 +174,30 @@ fn run_quietly_with_timeout(program: &str, arguments: &[&str], timeout: Duration
     else {
         return false;
     };
+    wait_for_child(child, timeout)
+}
+
+trait QuietChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+    fn kill(&mut self) -> std::io::Result<()>;
+    fn wait(&mut self) -> std::io::Result<std::process::ExitStatus>;
+}
+
+impl QuietChild for std::process::Child {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        std::process::Child::try_wait(self)
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        std::process::Child::kill(self)
+    }
+
+    fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        std::process::Child::wait(self)
+    }
+}
+
+fn wait_for_child(mut child: impl QuietChild, timeout: Duration) -> bool {
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -183,75 +216,111 @@ fn write_run_key(entry_name: &str, exe: &str) -> bool {
     let key_name = wide(RUN_KEY);
     let value_name = wide(entry_name);
     let value = wide(&command_line(exe));
+    write_run_key_with(
+        &key_name,
+        &value_name,
+        &value,
+        |name, key| unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                name.as_ptr(),
+                0,
+                ptr::null(),
+                0,
+                KEY_SET_VALUE,
+                ptr::null(),
+                key,
+                ptr::null_mut(),
+            )
+        },
+        |key, name, value| unsafe {
+            RegSetValueExW(
+                key,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                value.as_ptr().cast::<u8>(),
+                u32::try_from(std::mem::size_of_val(value)).unwrap_or(u32::MAX),
+            )
+        },
+        |key| unsafe {
+            RegCloseKey(key);
+        },
+    )
+}
+
+fn write_run_key_with<C, S, X>(
+    key_name: &[u16],
+    value_name: &[u16],
+    value: &[u16],
+    mut create: C,
+    mut set: S,
+    mut close: X,
+) -> bool
+where
+    C: FnMut(&[u16], &mut HKEY) -> u32,
+    S: FnMut(HKEY, &[u16], &[u16]) -> u32,
+    X: FnMut(HKEY),
+{
     let mut key: HKEY = ptr::null_mut();
-    let opened = unsafe {
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            key_name.as_ptr(),
-            0,
-            ptr::null(),
-            0,
-            KEY_SET_VALUE,
-            ptr::null(),
-            &mut key,
-            ptr::null_mut(),
-        )
-    };
-    if opened != 0 {
+    if create(key_name, &mut key) != 0 {
         return false;
     }
-    let written = unsafe {
-        RegSetValueExW(
-            key,
-            value_name.as_ptr(),
-            0,
-            REG_SZ,
-            value.as_ptr().cast::<u8>(),
-            u32::try_from(value.len() * std::mem::size_of::<u16>()).unwrap_or(u32::MAX),
-        )
-    };
-    unsafe {
-        RegCloseKey(key);
-    }
+    let written = set(key, value_name, value);
+    close(key);
     written == 0
 }
 
 fn read_run_key(entry_name: &str) -> Option<String> {
     let key_name = wide(RUN_KEY);
     let value_name = wide(entry_name);
+    read_run_key_with(
+        &key_name,
+        &value_name,
+        |name, key| unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_QUERY_VALUE, key)
+        },
+        |key, name, value, bytes, kind| unsafe {
+            RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                ptr::null_mut(),
+                kind,
+                value.as_mut_ptr().cast::<u8>(),
+                bytes,
+            )
+        },
+        |key| unsafe {
+            RegCloseKey(key);
+        },
+    )
+}
+
+fn read_run_key_with<O, Q, X>(
+    key_name: &[u16],
+    value_name: &[u16],
+    mut open: O,
+    mut query: Q,
+    mut close: X,
+) -> Option<String>
+where
+    O: FnMut(&[u16], &mut HKEY) -> u32,
+    Q: FnMut(HKEY, &[u16], &mut [u16], &mut u32, &mut REG_VALUE_TYPE) -> u32,
+    X: FnMut(HKEY),
+{
     let mut key: HKEY = ptr::null_mut();
-    if unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            key_name.as_ptr(),
-            0,
-            KEY_QUERY_VALUE,
-            &mut key,
-        )
-    } != 0
-    {
+    if open(key_name, &mut key) != 0 {
         return None;
     }
     let mut value = vec![0u16; 1024];
-    let mut bytes = u32::try_from((value.len() - 1) * std::mem::size_of::<u16>()).ok()?;
+    let mut bytes = ((value.len() - 1) * std::mem::size_of::<u16>()) as u32;
     let mut kind: REG_VALUE_TYPE = 0;
-    let read = unsafe {
-        RegQueryValueExW(
-            key,
-            value_name.as_ptr(),
-            ptr::null_mut(),
-            &mut kind,
-            value.as_mut_ptr().cast::<u8>(),
-            &mut bytes,
-        )
-    };
-    unsafe {
-        RegCloseKey(key);
-    }
+    let read = query(key, value_name, &mut value, &mut bytes, &mut kind);
+    close(key);
     if read != 0 || kind != REG_SZ {
         return None;
     }
-    let length = usize::try_from(bytes / std::mem::size_of::<u16>() as u32).ok()?;
+    let length = (bytes / std::mem::size_of::<u16>() as u32) as usize;
     let length = length.min(value.len());
     let end = value[..length]
         .iter()
@@ -263,28 +332,51 @@ fn read_run_key(entry_name: &str) -> Option<String> {
 fn remove_run_key(entry_name: &str) {
     let key_name = wide(RUN_KEY);
     let value_name = wide(entry_name);
-    let mut key: HKEY = ptr::null_mut();
-    if unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            key_name.as_ptr(),
-            0,
-            KEY_SET_VALUE,
-            &mut key,
-        )
-    } == 0
-    {
-        unsafe {
-            RegDeleteValueW(key, value_name.as_ptr());
+    remove_run_key_with(
+        &key_name,
+        &value_name,
+        |name, key| unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_SET_VALUE, key)
+        },
+        |key, name| unsafe {
+            RegDeleteValueW(key, name.as_ptr());
+        },
+        |key| unsafe {
             RegCloseKey(key);
-        }
+        },
+    );
+}
+
+fn remove_run_key_with<O, D, X>(
+    key_name: &[u16],
+    value_name: &[u16],
+    mut open: O,
+    mut delete: D,
+    mut close: X,
+) where
+    O: FnMut(&[u16], &mut HKEY) -> u32,
+    D: FnMut(HKEY, &[u16]),
+    X: FnMut(HKEY),
+{
+    let mut key: HKEY = ptr::null_mut();
+    if open(key_name, &mut key) == 0 {
+        delete(key, value_name);
+        close(key);
     }
 }
 
 fn startup_link_path() -> Option<PathBuf> {
+    startup_link_path_with(|folder| unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Startup, 0, ptr::null_mut(), folder)
+    })
+}
+
+fn startup_link_path_with<F>(mut known_folder: F) -> Option<PathBuf>
+where
+    F: FnMut(&mut PWSTR) -> HRESULT,
+{
     let mut folder: PWSTR = ptr::null_mut();
-    let status =
-        unsafe { SHGetKnownFolderPath(&FOLDERID_Startup, 0, ptr::null_mut(), &mut folder) };
+    let status = known_folder(&mut folder);
     if status != S_OK || folder.is_null() {
         return None;
     }
@@ -303,34 +395,85 @@ fn startup_link_path() -> Option<PathBuf> {
 }
 
 fn write_startup_link(link: &Path, exe: &str) -> bool {
-    let Some(shell_link) = create_shell_link() else {
+    write_startup_link_with(
+        create_shell_link(),
+        link,
+        exe,
+        (
+            call_shell_link_set_path,
+            call_shell_link_set_arguments,
+            call_shell_link_set_description,
+        ),
+        |shell_link| shell_link.query(&IID_IPERSIST_FILE),
+        |file, path| unsafe { call_persist_file_save(file, path, 1) },
+    )
+}
+
+fn write_startup_link_with<P, A, D, Q, S>(
+    shell_link: Option<ComPointer>,
+    link: &Path,
+    exe: &str,
+    setters: (P, A, D),
+    mut query: Q,
+    mut save: S,
+) -> bool
+where
+    P: FnMut(&ComPointer, PCWSTR) -> bool,
+    A: FnMut(&ComPointer, PCWSTR) -> bool,
+    D: FnMut(&ComPointer, PCWSTR) -> bool,
+    Q: FnMut(&ComPointer) -> Option<ComPointer>,
+    S: FnMut(&ComPointer, PCWSTR) -> HRESULT,
+{
+    let (mut set_path, mut set_arguments, mut set_description) = setters;
+    let Some(shell_link) = shell_link else {
         return false;
     };
     let exe = wide(exe);
     let arguments = wide(AUTOSTART_ARGUMENT);
     let description = wide("DeskHopPlus Helper");
-    if !call_shell_link_set_path(&shell_link, exe.as_ptr())
-        || !call_shell_link_set_arguments(&shell_link, arguments.as_ptr())
-        || !call_shell_link_set_description(&shell_link, description.as_ptr())
+    if !set_path(&shell_link, exe.as_ptr())
+        || !set_arguments(&shell_link, arguments.as_ptr())
+        || !set_description(&shell_link, description.as_ptr())
     {
         return false;
     }
-    let Some(file) = shell_link.query(&IID_IPERSIST_FILE) else {
+    let Some(file) = query(&shell_link) else {
         return false;
     };
     let destination = wide_path(link);
-    unsafe { call_persist_file_save(&file, destination.as_ptr(), 1) == S_OK }
+    save(&file, destination.as_ptr()) == S_OK
 }
 
 fn link_target(link: &Path) -> Option<String> {
-    let shell_link = create_shell_link()?;
-    let file = shell_link.query(&IID_IPERSIST_FILE)?;
+    link_target_with(
+        create_shell_link(),
+        link,
+        |shell_link| shell_link.query(&IID_IPERSIST_FILE),
+        |file, path| unsafe { call_persist_file_load(file, path, 0) },
+        |shell_link, target| call_shell_link_get_path(shell_link, target, 32_768),
+    )
+}
+
+fn link_target_with<Q, L, G>(
+    shell_link: Option<ComPointer>,
+    link: &Path,
+    mut query: Q,
+    mut load: L,
+    mut get_path: G,
+) -> Option<String>
+where
+    Q: FnMut(&ComPointer) -> Option<ComPointer>,
+    L: FnMut(&ComPointer, PCWSTR) -> HRESULT,
+    G: FnMut(&ComPointer, PWSTR) -> HRESULT,
+{
+    let shell_link = shell_link?;
+    let file = query(&shell_link)?;
     let source = wide_path(link);
-    if unsafe { call_persist_file_load(&file, source.as_ptr(), 0) } != S_OK {
+    if load(&file, source.as_ptr()) != S_OK {
         return None;
     }
     let mut target = vec![0u16; 32_768];
-    if call_shell_link_get_path(&shell_link, target.as_mut_ptr(), target.len() as i32) != S_OK {
+    if get_path(&shell_link, target.as_mut_ptr()) != S_OK {
         return None;
     }
     let end = target
@@ -351,6 +494,10 @@ fn create_shell_link() -> Option<ComPointer> {
             &mut pointer,
         )
     };
+    com_pointer_from_result(status, pointer)
+}
+
+fn com_pointer_from_result(status: HRESULT, pointer: *mut c_void) -> Option<ComPointer> {
     (status == S_OK && !pointer.is_null()).then_some(ComPointer { pointer })
 }
 
@@ -366,12 +513,15 @@ impl ComPointer {
         let query = unsafe { *(vtable.cast::<QueryInterface>()) };
         let mut pointer = ptr::null_mut();
         let status = unsafe { query(self.pointer, interface, &mut pointer) };
-        (status == S_OK && !pointer.is_null()).then_some(Self { pointer })
+        com_pointer_from_result(status, pointer)
     }
 }
 
 impl Drop for ComPointer {
     fn drop(&mut self) {
+        if self.pointer.is_null() {
+            return;
+        }
         type Release = unsafe extern "system" fn(*mut c_void) -> u32;
         let vtable = unsafe { *self.pointer.cast::<*const *const c_void>() };
         let release = unsafe { *vtable.add(2).cast::<Release>() };
@@ -431,10 +581,34 @@ unsafe fn call_persist_file_save(pointer: &ComPointer, path: PCWSTR, remember: u
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::ffi::OsString;
+
+    use windows_sys::Win32::System::Registry::REG_DWORD;
+
     use super::*;
+
+    fn unique(prefix: &str) -> String {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("{prefix}-{}-{nonce}", std::process::id())
+    }
+
+    fn dummy_com() -> ComPointer {
+        ComPointer {
+            pointer: ptr::null_mut(),
+        }
+    }
+
+    fn dummy_query(_: &ComPointer) -> Option<ComPointer> {
+        Some(dummy_com())
+    }
 
     #[test]
     fn quiet_commands_succeed_fail_and_are_killed_at_the_deadline() {
+        assert!(run_quietly("cmd.exe", &["/D", "/C", "exit", "0"]));
         assert!(run_quietly_with_timeout(
             "cmd.exe",
             &["/D", "/C", "exit", "0"],
@@ -461,5 +635,415 @@ mod tests {
             &[],
             Duration::from_secs(5),
         ));
+    }
+
+    #[test]
+    fn a_failed_child_wait_is_killed_and_reaped() {
+        struct FailingChild {
+            killed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            waited: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl QuietChild for FailingChild {
+            fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+                Err(std::io::Error::other("wait failed"))
+            }
+
+            fn kill(&mut self) -> std::io::Result<()> {
+                self.killed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+
+            fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+                self.waited
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                Err(std::io::Error::other("wait failed"))
+            }
+        }
+
+        let killed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let child = FailingChild {
+            killed: std::sync::Arc::clone(&killed),
+            waited: std::sync::Arc::clone(&waited),
+        };
+        assert!(!wait_for_child(child, Duration::from_secs(1)));
+        assert!(killed.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(waited.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn path_and_argument_helpers_preserve_the_autostart_contract() {
+        assert_eq!(
+            current_exe_from(Some(PathBuf::from(r"C:\Tools\helper.exe"))),
+            r"C:\Tools\helper.exe"
+        );
+        assert_eq!(current_exe_from(None), "");
+        assert_eq!(
+            command_line(r"C:\Tools\helper.exe"),
+            format!(r#""C:\Tools\helper.exe" {AUTOSTART_ARGUMENT}"#)
+        );
+        assert!(same_path("HELPER.EXE", "helper.exe"));
+        assert!(!same_path("one.exe", "two.exe"));
+        assert!(launched_by_autostart_from([
+            OsString::from("helper.exe"),
+            OsString::from(AUTOSTART_ARGUMENT)
+        ]));
+        assert!(!launched_by_autostart_from([OsString::from("helper.exe")]));
+        assert_eq!(wide("A"), vec![u16::from(b'A'), 0]);
+        assert_eq!(wide_path(Path::new("A")), vec![u16::from(b'A'), 0]);
+    }
+
+    #[test]
+    fn registry_helpers_report_every_failure_and_trim_to_the_stored_string() {
+        let dummy = ptr::null_mut();
+        let mut closed = 0;
+        assert!(!write_run_key_with(
+            &[1],
+            &[2],
+            &[3],
+            |_, _| 5,
+            |_, _, _| { unreachable!("set must not run after create failure") },
+            |_| closed += 1,
+        ));
+        assert_eq!(closed, 0);
+        assert!(!write_run_key_with(
+            &[1],
+            &[2],
+            &[3],
+            |_, key| {
+                *key = dummy;
+                0
+            },
+            |key, _, _| {
+                assert_eq!(key, dummy);
+                9
+            },
+            |key| {
+                assert_eq!(key, dummy);
+                closed += 1;
+            },
+        ));
+        assert!(write_run_key_with(
+            &[1],
+            &[2],
+            &[3],
+            |_, key| {
+                *key = dummy;
+                0
+            },
+            |_, _, _| 0,
+            |_| closed += 1,
+        ));
+        assert_eq!(closed, 2);
+
+        assert_eq!(
+            read_run_key_with(
+                &[1],
+                &[2],
+                |_, _| 5,
+                |_, _, _, _, _| unreachable!(),
+                |_| unreachable!(),
+            ),
+            None
+        );
+        assert_eq!(
+            read_run_key_with(
+                &[1],
+                &[2],
+                |_, key| {
+                    *key = dummy;
+                    0
+                },
+                |_, _, _, _, kind| {
+                    *kind = REG_SZ;
+                    5
+                },
+                |_| {},
+            ),
+            None
+        );
+        assert_eq!(
+            read_run_key_with(
+                &[1],
+                &[2],
+                |_, key| {
+                    *key = dummy;
+                    0
+                },
+                |_, _, value, bytes, kind| {
+                    value[..2].copy_from_slice(&[u16::from(b'h'), 0]);
+                    *bytes = 4;
+                    *kind = REG_DWORD;
+                    0
+                },
+                |_| {},
+            ),
+            None
+        );
+        assert_eq!(
+            read_run_key_with(
+                &[1],
+                &[2],
+                |_, key| {
+                    *key = dummy;
+                    0
+                },
+                |_, _, value, bytes, kind| {
+                    value[..3].copy_from_slice(&[u16::from(b'h'), u16::from(b'i'), 0]);
+                    *bytes = 6;
+                    *kind = REG_SZ;
+                    0
+                },
+                |_| {},
+            ),
+            Some("hi".to_owned())
+        );
+        assert_eq!(
+            read_run_key_with(
+                &[1],
+                &[2],
+                |_, key| {
+                    *key = dummy;
+                    0
+                },
+                |_, _, value, bytes, kind| {
+                    value.fill(u16::from(b'x'));
+                    *bytes = u32::MAX;
+                    *kind = REG_SZ;
+                    0
+                },
+                |_| {},
+            )
+            .map(|value| value.len()),
+            Some(1024)
+        );
+
+        let deleted = Cell::new(0);
+        remove_run_key_with(
+            &[1],
+            &[2],
+            |_, _| 5,
+            |_, _| unreachable!(),
+            |_| unreachable!(),
+        );
+        remove_run_key_with(
+            &[1],
+            &[2],
+            |_, key| {
+                *key = dummy;
+                0
+            },
+            |_, _| deleted.set(deleted.get() + 1),
+            |_| {},
+        );
+        assert_eq!(deleted.get(), 1);
+    }
+
+    #[test]
+    fn run_key_adapter_round_trips_its_real_value() {
+        let entry = unique("deskhopplus-helper-unit");
+        let executable = std::env::current_exe()
+            .expect("the test process has an executable")
+            .to_string_lossy()
+            .into_owned();
+        remove_run_key(&entry);
+        assert!(write_run_key(&entry, &executable));
+        assert_eq!(read_run_key(&entry), Some(command_line(&executable)));
+        remove_run_key(&entry);
+        assert_eq!(read_run_key(&entry), None);
+    }
+
+    #[test]
+    fn startup_path_fails_cleanly_and_real_shell_links_round_trip() {
+        assert_eq!(
+            startup_link_path_with(|folder| {
+                *folder = ptr::null_mut();
+                S_OK
+            }),
+            None
+        );
+        assert_eq!(startup_link_path_with(|_| -1), None);
+        assert!(
+            startup_link_path()
+                .expect("Windows has a Startup known folder")
+                .ends_with(format!("{ENTRY_NAME}.lnk"))
+        );
+
+        let link = std::env::temp_dir().join(format!("{}.lnk", unique("deskhop-link")));
+        let executable = module_path().expect("the test process has an executable");
+        let executable = executable.to_string_lossy().into_owned();
+        if create_shell_link().is_some() {
+            assert!(write_startup_link(&link, &executable));
+            assert_eq!(link_target(&link).as_deref(), Some(executable.as_str()));
+            let _ = std::fs::remove_file(&link);
+
+            let missing = std::env::temp_dir().join(format!("{}.lnk", unique("deskhop-missing")));
+            assert_eq!(link_target(&missing), None);
+        }
+    }
+
+    #[test]
+    fn shell_link_helper_checks_each_set_and_persist_step() {
+        let link = Path::new("result.lnk");
+
+        assert!(!write_startup_link_with(
+            None,
+            link,
+            "helper.exe",
+            (|_, _| true, |_, _| true, |_, _| true),
+            |_| Some(dummy_com()),
+            |_, _| S_OK,
+        ));
+        for failure_stage in 0..3 {
+            let stage = Cell::new(0);
+            assert!(!write_startup_link_with(
+                Some(dummy_com()),
+                link,
+                "helper.exe",
+                (
+                    |_, _| {
+                        stage.set(stage.get() + 1);
+                        failure_stage != 0
+                    },
+                    |_, _| {
+                        stage.set(stage.get() + 1);
+                        failure_stage != 1
+                    },
+                    |_, _| {
+                        stage.set(stage.get() + 1);
+                        failure_stage != 2
+                    },
+                ),
+                |_| Some(dummy_com()),
+                |_, _| S_OK,
+            ));
+            assert_eq!(stage.get(), failure_stage + 1);
+        }
+        assert!(!write_startup_link_with(
+            Some(dummy_com()),
+            link,
+            "helper.exe",
+            (|_, _| true, |_, _| true, |_, _| true),
+            |_| None,
+            |_, _| S_OK,
+        ));
+        assert!(!write_startup_link_with(
+            Some(dummy_com()),
+            link,
+            "helper.exe",
+            (|_, _| true, |_, _| true, |_, _| true),
+            dummy_query,
+            |_, _| -1,
+        ));
+        assert!(write_startup_link_with(
+            Some(dummy_com()),
+            link,
+            "helper.exe",
+            (|_, _| true, |_, _| true, |_, _| true),
+            dummy_query,
+            |_, _| S_OK,
+        ));
+
+        assert_eq!(
+            link_target_with(None, link, |_| None, |_, _| S_OK, |_, _| S_OK,),
+            None
+        );
+        assert_eq!(
+            link_target_with(Some(dummy_com()), link, |_| None, |_, _| S_OK, |_, _| S_OK,),
+            None
+        );
+        assert_eq!(
+            link_target_with(Some(dummy_com()), link, dummy_query, |_, _| -1, |_, _| S_OK,),
+            None
+        );
+        assert_eq!(
+            link_target_with(Some(dummy_com()), link, dummy_query, |_, _| S_OK, |_, _| -1,),
+            None
+        );
+        let target = link_target_with(
+            Some(dummy_com()),
+            link,
+            dummy_query,
+            |_, _| S_OK,
+            |_, out| {
+                unsafe {
+                    out.write(u16::from(b'A'));
+                    out.add(1).write(u16::from(b'B'));
+                    out.add(2).write(0);
+                }
+                S_OK
+            },
+        );
+        assert_eq!(target.as_deref(), Some("AB"));
+        assert_eq!(
+            link_target_with(
+                Some(dummy_com()),
+                link,
+                dummy_query,
+                |_, _| S_OK,
+                |_, out| {
+                    unsafe {
+                        std::slice::from_raw_parts_mut(out, 32_768).fill(u16::from(b'Z'));
+                    }
+                    S_OK
+                },
+            )
+            .map(|value| value.len()),
+            Some(32_768)
+        );
+    }
+
+    #[test]
+    fn real_com_helpers_expose_failure_and_success_results() {
+        assert!(com_pointer_from_result(-1, ptr::null_mut()).is_none());
+        assert!(com_pointer_from_result(S_OK, ptr::null_mut()).is_none());
+        if let Some(shell) = create_shell_link() {
+            assert!(shell.query(&GUID::from_u128(0)).is_none());
+            assert!(!call_shell_link_set_path(&shell, ptr::null()));
+
+            let file = shell
+                .query(&IID_IPERSIST_FILE)
+                .expect("a shell link implements IPersistFile");
+            let _ = unsafe { call_persist_file_load(&file, ptr::null(), 0) };
+            let _ = unsafe { call_persist_file_save(&file, ptr::null(), 1) };
+            let mut path = vec![0u16; 32_768];
+            let _ = call_shell_link_get_path(&shell, path.as_mut_ptr(), path.len() as i32);
+        }
+    }
+
+    #[test]
+    fn platform_drives_every_ladder_rung_and_none_without_panicking() {
+        let mut default = WinAutostartPlatform::default();
+        assert_eq!(default.entry_name, ENTRY_NAME);
+        assert!(!default.current_exe().is_empty());
+        let _ = default.launched_by_autostart();
+        assert!(!default.write(Mechanism::None, "helper.exe"));
+        assert!(!default.reads_back(Mechanism::None, "helper.exe"));
+        default.remove(Mechanism::None);
+        assert!(!default.write(Mechanism::LogonTask, ""));
+
+        let entry = unique("deskhopplus-ladder");
+        let executable = std::env::current_exe()
+            .expect("the test process has an executable")
+            .to_string_lossy()
+            .into_owned();
+        let mut platform = WinAutostartPlatform::with_entry_name(entry);
+
+        platform.remove(Mechanism::LogonTask);
+        let _ = platform.write(Mechanism::LogonTask, &executable);
+        let _ = platform.reads_back(Mechanism::LogonTask, &executable);
+        platform.remove(Mechanism::LogonTask);
+
+        platform.remove(Mechanism::RunKey);
+        assert!(platform.write(Mechanism::RunKey, &executable));
+        assert!(platform.reads_back(Mechanism::RunKey, &executable));
+        platform.remove(Mechanism::RunKey);
+
+        platform.remove(Mechanism::StartupFolder);
+        let _ = platform.write(Mechanism::StartupFolder, &executable);
+        let _ = platform.reads_back(Mechanism::StartupFolder, &executable);
+        platform.remove(Mechanism::StartupFolder);
     }
 }
