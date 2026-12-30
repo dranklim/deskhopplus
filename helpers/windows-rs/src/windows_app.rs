@@ -53,6 +53,7 @@ use crate::clip::ClipService;
 use crate::clipboard_host::ClipboardHost;
 use crate::config_api::{ApiRequest, config_api_answer, config_api_refusal};
 use crate::config_http::{CONFIG_PAGE, ConfigHttp, Reply};
+use crate::config_service::Answer;
 use crate::cursor::CursorPlacement;
 use crate::debug_logging::DebugLog;
 use crate::file_store::FileStore;
@@ -63,7 +64,7 @@ use crate::runtime::{HelperRuntime, RuntimeParts, RuntimePlatform};
 use crate::secret_store::{RandomSource, SecretStore};
 use crate::session::{HelperSession, Identity as SessionIdentity};
 use crate::single_instance::{Acquire, SingleInstance};
-use crate::tray_model::{TrayCommand, TrayModel};
+use crate::tray_model::{PresenceEvent, TrayCommand, TrayModel, TrayView};
 use crate::windows_adapters::{
     BcryptRandom, CLIPBOARD_READ_DONE_MESSAGE, CngAeadProvider, DpapiProtection, NamedMutexLock,
     WinClipboard, WinHidBackend, WindowsCursorPlatform,
@@ -114,6 +115,75 @@ struct WindowsPlatform {
     tray: Rc<RefCell<TrayModel>>,
     log: Arc<Mutex<DebugLog>>,
 }
+
+trait AppRuntime {
+    fn start(&mut self);
+    fn hid_wait_handles(&self) -> Vec<usize>;
+    fn pump_hid(&mut self);
+    fn tick(&mut self, now: u32);
+    fn tick_in_nested_loop(&mut self, now: u32);
+    fn session_can_send_bulk(&self) -> bool;
+    fn rescan_hid(&mut self);
+    fn poll_clipboard(&mut self);
+    fn power_event(&mut self, event: u32);
+    fn begin_config_request(&mut self, request: &ApiRequest) -> Result<u32, String>;
+    fn take_config_answers(&mut self) -> Vec<(u32, Answer)>;
+    fn firmware_phase(&self) -> Phase;
+    fn start_firmware_update(&mut self, bytes: &[u8]) -> Result<(), String>;
+    fn accept_files(&mut self, id: u32);
+    fn decline_files(&mut self, id: u32);
+    fn abort_receive(&mut self);
+    fn abort_send(&mut self);
+    fn stop_transport(&mut self);
+}
+
+trait AppTray {
+    fn attach(&mut self, window: HWND);
+    fn detach(&mut self);
+    fn sync(&mut self, view: &TrayView, events: &[PresenceEvent]);
+    fn on_timer(&mut self);
+    fn on_callback(
+        &mut self,
+        parameter: LPARAM,
+        autostart_enabled: bool,
+        debug_logging_enabled: bool,
+    ) -> Option<TrayCommand>;
+    fn take_messages(&mut self) -> Vec<String>;
+}
+
+trait AppConfigHttp {
+    fn port(&self) -> u16;
+    fn idle_for(&self, milliseconds: u64) -> bool;
+    fn close_asked(&self) -> bool;
+    fn stop(&mut self);
+}
+
+trait AppAutostart {
+    fn enabled(&self) -> bool;
+    fn enable(&mut self);
+    fn disable(&mut self);
+}
+
+trait AppWindowsApi: Send + Sync {
+    fn set_timer(&self, window: HWND, timer: usize, interval: u32);
+    fn wait(&self, handles: &[HANDLE], timeout: u32, wake_mask: u32, wake_flags: u32) -> u32;
+    fn peek_message(&self, message: &mut MSG) -> bool;
+    fn translate_message(&self, message: &MSG);
+    fn dispatch_message(&self, message: &MSG);
+    fn def_window_proc(&self, window: HWND, message: u32, parameter: usize, detail: isize)
+    -> isize;
+    fn post_quit(&self, code: i32);
+    fn post_message(&self, window: HWND, message: u32) -> bool;
+    fn shell_execute(&self, window: HWND, target: &[u16]) -> isize;
+    fn remove_clipboard_listener(&self, window: HWND);
+    fn unregister_device_notification(&self, notification: HDEVNOTIFY);
+    fn unregister_suspend_notification(&self, notification: HPOWERNOTIFY);
+    fn unregister_power_notification(&self, notification: HPOWERNOTIFY);
+    fn destroy_window(&self, window: HWND);
+    fn uninitialize_com(&self);
+}
+
+struct SystemWindowsAppApi;
 
 impl RuntimePlatform for WindowsPlatform {
     fn store_board_key(&mut self, key: &[u8]) -> bool {
@@ -196,20 +266,268 @@ impl AutostartPlatform for LoggedAutostartPlatform {
     }
 }
 
+impl AppRuntime for HelperRuntime<WinClipboard, WindowsPlatform> {
+    fn start(&mut self) {
+        HelperRuntime::start(self);
+    }
+
+    fn hid_wait_handles(&self) -> Vec<usize> {
+        HelperRuntime::hid_wait_handles(self)
+    }
+
+    fn pump_hid(&mut self) {
+        HelperRuntime::pump_hid(self);
+    }
+
+    fn tick(&mut self, now: u32) {
+        HelperRuntime::tick(self, now);
+    }
+
+    fn tick_in_nested_loop(&mut self, now: u32) {
+        HelperRuntime::tick_in_nested_loop(self, now);
+    }
+
+    fn session_can_send_bulk(&self) -> bool {
+        self.session().can_send_bulk()
+    }
+
+    fn rescan_hid(&mut self) {
+        HelperRuntime::rescan_hid(self);
+    }
+
+    fn poll_clipboard(&mut self) {
+        HelperRuntime::poll_clipboard(self);
+    }
+
+    fn power_event(&mut self, event: u32) {
+        HelperRuntime::power_event(self, event);
+    }
+
+    fn begin_config_request(&mut self, request: &ApiRequest) -> Result<u32, String> {
+        HelperRuntime::begin_config_request(self, request)
+    }
+
+    fn take_config_answers(&mut self) -> Vec<(u32, Answer)> {
+        HelperRuntime::take_config_answers(self)
+    }
+
+    fn firmware_phase(&self) -> Phase {
+        self.firmware_update().phase()
+    }
+
+    fn start_firmware_update(&mut self, bytes: &[u8]) -> Result<(), String> {
+        HelperRuntime::start_firmware_update(self, bytes)
+    }
+
+    fn accept_files(&mut self, id: u32) {
+        HelperRuntime::accept_files(self, id);
+    }
+
+    fn decline_files(&mut self, id: u32) {
+        HelperRuntime::decline_files(self, id);
+    }
+
+    fn abort_receive(&mut self) {
+        HelperRuntime::abort_receive(self);
+    }
+
+    fn abort_send(&mut self) {
+        HelperRuntime::abort_send(self);
+    }
+
+    fn stop_transport(&mut self) {
+        HelperRuntime::transport_mut(self).stop();
+    }
+}
+
+impl AppTray for WinTray {
+    fn attach(&mut self, window: HWND) {
+        WinTray::attach(self, window);
+    }
+
+    fn detach(&mut self) {
+        WinTray::detach(self);
+    }
+
+    fn sync(&mut self, view: &TrayView, events: &[PresenceEvent]) {
+        WinTray::sync(self, view, events);
+    }
+
+    fn on_timer(&mut self) {
+        WinTray::on_timer(self);
+    }
+
+    fn on_callback(
+        &mut self,
+        parameter: LPARAM,
+        autostart_enabled: bool,
+        debug_logging_enabled: bool,
+    ) -> Option<TrayCommand> {
+        WinTray::on_callback(self, parameter, autostart_enabled, debug_logging_enabled)
+    }
+
+    fn take_messages(&mut self) -> Vec<String> {
+        WinTray::take_messages(self)
+    }
+}
+
+impl AppConfigHttp for ConfigHttp {
+    fn port(&self) -> u16 {
+        ConfigHttp::port(self)
+    }
+
+    fn idle_for(&self, milliseconds: u64) -> bool {
+        ConfigHttp::idle_for(self, milliseconds)
+    }
+
+    fn close_asked(&self) -> bool {
+        ConfigHttp::close_asked(self)
+    }
+
+    fn stop(&mut self) {
+        ConfigHttp::stop(self);
+    }
+}
+
+impl<P: AutostartPlatform> AppAutostart for Autostart<P> {
+    fn enabled(&self) -> bool {
+        self.record().enabled
+    }
+
+    fn enable(&mut self) {
+        Autostart::enable(self);
+    }
+
+    fn disable(&mut self) {
+        Autostart::disable(self);
+    }
+}
+
+impl AppWindowsApi for SystemWindowsAppApi {
+    fn set_timer(&self, window: HWND, timer: usize, interval: u32) {
+        unsafe {
+            SetTimer(window, timer, interval, None);
+        }
+    }
+
+    fn wait(&self, handles: &[HANDLE], timeout: u32, wake_mask: u32, wake_flags: u32) -> u32 {
+        unsafe {
+            MsgWaitForMultipleObjectsEx(
+                handles.len() as u32,
+                if handles.is_empty() {
+                    ptr::null()
+                } else {
+                    handles.as_ptr()
+                },
+                timeout,
+                wake_mask,
+                wake_flags,
+            )
+        }
+    }
+
+    fn peek_message(&self, message: &mut MSG) -> bool {
+        unsafe { PeekMessageW(message, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 }
+    }
+
+    fn translate_message(&self, message: &MSG) {
+        unsafe {
+            TranslateMessage(message);
+        }
+    }
+
+    fn dispatch_message(&self, message: &MSG) {
+        unsafe {
+            DispatchMessageW(message);
+        }
+    }
+
+    fn def_window_proc(
+        &self,
+        window: HWND,
+        message: u32,
+        parameter: usize,
+        detail: isize,
+    ) -> isize {
+        unsafe { DefWindowProcW(window, message, parameter, detail) }
+    }
+
+    fn post_quit(&self, code: i32) {
+        unsafe {
+            PostQuitMessage(code);
+        }
+    }
+
+    fn post_message(&self, window: HWND, message: u32) -> bool {
+        unsafe { PostMessageW(window, message, 0, 0) != 0 }
+    }
+
+    fn shell_execute(&self, window: HWND, target: &[u16]) -> isize {
+        (unsafe {
+            ShellExecuteW(
+                window,
+                w!("open"),
+                target.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        }) as isize
+    }
+
+    fn remove_clipboard_listener(&self, window: HWND) {
+        unsafe {
+            windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(window);
+        }
+    }
+
+    fn unregister_device_notification(&self, notification: HDEVNOTIFY) {
+        unsafe {
+            UnregisterDeviceNotification(notification);
+        }
+    }
+
+    fn unregister_suspend_notification(&self, notification: HPOWERNOTIFY) {
+        unsafe {
+            UnregisterSuspendResumeNotification(notification);
+        }
+    }
+
+    fn unregister_power_notification(&self, notification: HPOWERNOTIFY) {
+        unsafe {
+            UnregisterPowerSettingNotification(notification);
+        }
+    }
+
+    fn destroy_window(&self, window: HWND) {
+        unsafe {
+            DestroyWindow(window);
+        }
+    }
+
+    fn uninitialize_com(&self) {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
 pub struct WindowsApp {
     window: HWND,
     taskbar_created: u32,
-    tray: WinTray,
+    tray: Box<dyn AppTray>,
     _gdiplus: Option<GdiplusSession>,
     tray_model: Rc<RefCell<TrayModel>>,
-    runtime: HelperRuntime<WinClipboard, WindowsPlatform>,
-    config_http: Option<ConfigHttp>,
+    runtime: Box<dyn AppRuntime>,
+    config_http: Option<Box<dyn AppConfigHttp>>,
     config_jobs: Arc<Mutex<VecDeque<ConfigJob>>>,
     config_replies: HashMap<u32, Reply>,
     config_connected: Arc<AtomicBool>,
-    autostart: Autostart<LoggedAutostartPlatform>,
+    autostart: Box<dyn AppAutostart>,
     _single_instance: SingleInstance,
     log: Arc<Mutex<DebugLog>>,
+    os: Arc<dyn AppWindowsApi>,
+    choose_firmware: Box<dyn FnMut(HWND) -> Option<PathBuf>>,
     device_notification: HDEVNOTIFY,
     suspend_notification: HPOWERNOTIFY,
     display_notification: HPOWERNOTIFY,
@@ -431,17 +749,19 @@ impl WindowsApp {
         Ok(Box::new(Self {
             window,
             taskbar_created,
-            tray: WinTray::default(),
+            tray: Box::new(WinTray::default()),
             _gdiplus: gdiplus,
             tray_model,
-            runtime,
+            runtime: Box::new(runtime),
             config_http: None,
             config_jobs: Arc::new(Mutex::new(VecDeque::new())),
             config_replies: HashMap::new(),
             config_connected: Arc::new(AtomicBool::new(false)),
-            autostart,
+            autostart: Box::new(autostart),
             _single_instance: single_instance,
             log,
+            os: Arc::new(SystemWindowsAppApi),
+            choose_firmware: Box::new(choose_firmware),
             device_notification,
             suspend_notification,
             display_notification,
@@ -457,9 +777,7 @@ impl WindowsApp {
     fn start(&mut self) {
         self.tray.attach(self.window);
         self.sync_tray();
-        unsafe {
-            SetTimer(self.window, BEAT_TIMER_ID, TICK_MS, None);
-        }
+        self.os.set_timer(self.window, BEAT_TIMER_ID, TICK_MS);
         write_log(&self.log, "deskhop helper started; waiting for the channel");
         self.runtime.start();
         self.sync_tray();
@@ -471,43 +789,28 @@ impl WindowsApp {
                 .runtime
                 .hid_wait_handles()
                 .into_iter()
-                .map(|handle| handle as HANDLE)
                 .take(64)
+                .map(|handle| handle as HANDLE)
                 .collect::<Vec<_>>();
             let count = handles.len() as u32;
-            let result = unsafe {
-                MsgWaitForMultipleObjectsEx(
-                    count,
-                    if handles.is_empty() {
-                        ptr::null()
-                    } else {
-                        handles.as_ptr()
-                    },
-                    TICK_MS,
-                    QS_ALLINPUT,
-                    MWMO_INPUTAVAILABLE,
-                )
-            };
+            let result = self
+                .os
+                .wait(&handles, TICK_MS, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 
             let mut exit = None;
             if result == WAIT_OBJECT_0 + count {
                 loop {
                     let mut message = MSG::default();
-                    if unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } == 0
-                    {
+                    if !self.os.peek_message(&mut message) {
                         break;
                     }
                     if message.message == WM_QUIT {
                         exit = Some(message.wParam as i32);
                         break;
                     }
-                    unsafe {
-                        TranslateMessage(&message);
-                    }
+                    self.os.translate_message(&message);
                     self.dispatching = message.message;
-                    unsafe {
-                        DispatchMessageW(&message);
-                    }
+                    self.os.dispatch_message(&message);
                     self.dispatching = 0;
                 }
             }
@@ -534,7 +837,7 @@ impl WindowsApp {
                 self.runtime.tick(now);
             }
             self.config_connected
-                .store(self.runtime.session().can_send_bulk(), Ordering::Release);
+                .store(self.runtime.session_can_send_bulk(), Ordering::Release);
             if let Some(http) = self.config_http.as_ref()
                 && (http.close_asked() || http.idle_for(CONFIG_IDLE_MS))
             {
@@ -603,7 +906,7 @@ impl WindowsApp {
             TRAY_CALLBACK_MESSAGE => {
                 if let Some(command) = self.tray.on_callback(
                     detail as LPARAM,
-                    self.autostart.record().enabled,
+                    self.autostart.enabled(),
                     self.log.lock().map(|log| log.enabled()).unwrap_or(false),
                 ) {
                     self.execute_command(command);
@@ -612,21 +915,17 @@ impl WindowsApp {
                 0
             }
             WM_CLOSE | WM_ENDSESSION => {
-                unsafe {
-                    PostQuitMessage(0);
-                }
+                self.os.post_quit(0);
                 0
             }
             WM_DESTROY => {
                 if window == self.window {
                     self.window = ptr::null_mut();
                 }
-                unsafe {
-                    PostQuitMessage(0);
-                }
+                self.os.post_quit(0);
                 0
             }
-            _ => unsafe { DefWindowProcW(window, message, parameter, detail) },
+            _ => self.os.def_window_proc(window, message, parameter, detail),
         }
     }
 
@@ -703,6 +1002,7 @@ impl WindowsApp {
         let connected = Arc::clone(&self.config_connected);
         let log = Arc::clone(&self.log);
         let window = self.window as usize;
+        let os = Arc::clone(&self.os);
         let mut http = ConfigHttp::new(
             CONFIG_PAGE,
             CONFIG_PORT,
@@ -722,10 +1022,7 @@ impl WindowsApp {
                     ));
                     return;
                 }
-                if unsafe { PostMessageW(window as HWND, CONFIG_JOBS_MESSAGE, 0, 0) } == 0 {
-                    // The posted message failing is seen by the waiting HTTP
-                    // thread as its normal two-second timeout.
-                }
+                let _ = os.post_message(window as HWND, CONFIG_JOBS_MESSAGE);
             },
         );
         if !http.start() {
@@ -735,28 +1032,19 @@ impl WindowsApp {
             );
             return;
         }
-        self.config_http = Some(http);
+        self.config_http = Some(Box::new(http));
     }
 
     fn open_config_page(&mut self) {
         self.start_config_page();
-        let Some(port) = self.config_http.as_ref().map(ConfigHttp::port) else {
+        let Some(port) = self.config_http.as_ref().map(|http| http.port()) else {
             return;
         };
         if port == 0 {
             return;
         }
         let url = wide(&format!("http://127.0.0.1:{port}/"));
-        let opened = unsafe {
-            ShellExecuteW(
-                self.window,
-                w!("open"),
-                url.as_ptr(),
-                ptr::null(),
-                ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        } as isize;
+        let opened = self.os.shell_execute(self.window, &url);
         if opened <= 32 {
             write_log(
                 &self.log,
@@ -766,14 +1054,11 @@ impl WindowsApp {
     }
 
     fn start_firmware_update(&mut self) {
-        if !matches!(
-            self.runtime.firmware_update().phase(),
-            Phase::Idle | Phase::Failed
-        ) {
+        if !matches!(self.runtime.firmware_phase(), Phase::Idle | Phase::Failed) {
             write_log(&self.log, "firmware: a push is already running");
             return;
         }
-        let Some(path) = choose_firmware(self.window) else {
+        let Some(path) = (self.choose_firmware)(self.window) else {
             write_log(&self.log, "firmware: no file chosen");
             return;
         };
@@ -814,7 +1099,7 @@ impl WindowsApp {
             TrayCommand::AbortReceive => self.runtime.abort_receive(),
             TrayCommand::AbortSend => self.runtime.abort_send(),
             TrayCommand::Autostart => {
-                if self.autostart.record().enabled {
+                if self.autostart.enabled() {
                     self.autostart.disable();
                 } else {
                     self.autostart.enable();
@@ -823,9 +1108,7 @@ impl WindowsApp {
             TrayCommand::DebugLogging => self.toggle_debug_logging(),
             TrayCommand::ConfigPage => self.open_config_page(),
             TrayCommand::UpdateFirmware => self.start_firmware_update(),
-            TrayCommand::Quit => unsafe {
-                PostQuitMessage(0);
-            },
+            TrayCommand::Quit => self.os.post_quit(0),
         }
     }
 
@@ -873,44 +1156,35 @@ impl WindowsApp {
             match action {
                 ShutdownAction::RemoveClipboardListener => {
                     if self.clipboard_listener && !window.is_null() {
-                        unsafe {
-                            windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(
-                                window,
-                            );
-                        }
+                        self.os.remove_clipboard_listener(window);
                         self.clipboard_listener = false;
                     }
                 }
                 ShutdownAction::UnregisterNotifications => {
                     if !self.device_notification.is_null() {
-                        unsafe {
-                            UnregisterDeviceNotification(self.device_notification);
-                        }
+                        self.os
+                            .unregister_device_notification(self.device_notification);
                         self.device_notification = ptr::null_mut();
                     }
                     if self.suspend_notification != 0 {
-                        unsafe {
-                            UnregisterSuspendResumeNotification(self.suspend_notification);
-                        }
+                        self.os
+                            .unregister_suspend_notification(self.suspend_notification);
                         self.suspend_notification = 0;
                     }
                     if self.display_notification != 0 {
-                        unsafe {
-                            UnregisterPowerSettingNotification(self.display_notification);
-                        }
+                        self.os
+                            .unregister_power_notification(self.display_notification);
                         self.display_notification = 0;
                     }
                 }
                 ShutdownAction::DetachTray => self.tray.detach(),
                 ShutdownAction::DestroyWindow => {
                     if !window.is_null() {
-                        unsafe {
-                            DestroyWindow(window);
-                        }
+                        self.os.destroy_window(window);
                         self.window = ptr::null_mut();
                     }
                 }
-                ShutdownAction::StopTransport => self.runtime.transport_mut().stop(),
+                ShutdownAction::StopTransport => self.runtime.stop_transport(),
                 ShutdownAction::StopConfigHttp => {
                     if let Some(mut http) = self.config_http.take() {
                         http.stop();
@@ -918,9 +1192,7 @@ impl WindowsApp {
                 }
                 ShutdownAction::UninitializeCom => {
                     if self.com_initialized {
-                        unsafe {
-                            CoUninitialize();
-                        }
+                        self.os.uninitialize_com();
                         self.com_initialized = false;
                     }
                 }
@@ -951,12 +1223,26 @@ unsafe extern "system" fn window_proc(
     detail: isize,
 ) -> isize {
     let app = APP_POINTER.load(Ordering::Acquire);
-    if app.is_null() {
-        return unsafe { DefWindowProcW(window, message, parameter, detail) };
-    }
-    let app = unsafe { &mut *app };
+    let app = if app.is_null() {
+        None
+    } else {
+        Some(unsafe { &mut *app })
+    };
+    dispatch_window_message(app, window, message, parameter, detail)
+}
+
+fn dispatch_window_message(
+    app: Option<&mut WindowsApp>,
+    window: HWND,
+    message: u32,
+    parameter: usize,
+    detail: isize,
+) -> isize {
+    let Some(app) = app else {
+        return SystemWindowsAppApi.def_window_proc(window, message, parameter, detail);
+    };
     if app.window != window {
-        return unsafe { DefWindowProcW(window, message, parameter, detail) };
+        return SystemWindowsAppApi.def_window_proc(window, message, parameter, detail);
     }
     app.handle_message(window, message, parameter, detail)
 }
@@ -1072,6 +1358,528 @@ fn wide(text: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clip::{FileEntry, FileOffer};
+    use crate::single_instance::InstanceLock;
+
+    #[derive(Default)]
+    struct FakeRuntimeState {
+        calls: Vec<String>,
+        handles: Vec<usize>,
+        session_bulk: bool,
+        config_results: VecDeque<Result<u32, String>>,
+        config_answers: VecDeque<(u32, Answer)>,
+        firmware_phase: Phase,
+        firmware_result: Option<Result<(), String>>,
+        firmware_bytes: Vec<u8>,
+    }
+
+    struct FakeRuntime {
+        state: Rc<RefCell<FakeRuntimeState>>,
+    }
+
+    impl AppRuntime for FakeRuntime {
+        fn start(&mut self) {
+            self.state.borrow_mut().calls.push("start".to_owned());
+        }
+
+        fn hid_wait_handles(&self) -> Vec<usize> {
+            self.state.borrow().handles.clone()
+        }
+
+        fn pump_hid(&mut self) {
+            self.state.borrow_mut().calls.push("pump".to_owned());
+        }
+
+        fn tick(&mut self, now: u32) {
+            self.state.borrow_mut().calls.push(format!("tick:{now}"));
+        }
+
+        fn tick_in_nested_loop(&mut self, now: u32) {
+            self.state.borrow_mut().calls.push(format!("nested:{now}"));
+        }
+
+        fn session_can_send_bulk(&self) -> bool {
+            self.state.borrow().session_bulk
+        }
+
+        fn rescan_hid(&mut self) {
+            self.state.borrow_mut().calls.push("rescan".to_owned());
+        }
+
+        fn poll_clipboard(&mut self) {
+            self.state.borrow_mut().calls.push("clipboard".to_owned());
+        }
+
+        fn power_event(&mut self, event: u32) {
+            self.state.borrow_mut().calls.push(format!("power:{event}"));
+        }
+
+        fn begin_config_request(&mut self, request: &ApiRequest) -> Result<u32, String> {
+            self.state.borrow_mut().calls.push(format!(
+                "config:{}:{}:{}",
+                request.method, request.target, request.body
+            ));
+            self.state
+                .borrow_mut()
+                .config_results
+                .pop_front()
+                .unwrap_or_else(|| Err("no synthetic config result".to_owned()))
+        }
+
+        fn take_config_answers(&mut self) -> Vec<(u32, Answer)> {
+            self.state.borrow_mut().config_answers.drain(..).collect()
+        }
+
+        fn firmware_phase(&self) -> Phase {
+            self.state.borrow().firmware_phase
+        }
+
+        fn start_firmware_update(&mut self, bytes: &[u8]) -> Result<(), String> {
+            let mut state = self.state.borrow_mut();
+            state.calls.push("firmware".to_owned());
+            state.firmware_bytes = bytes.to_vec();
+            state.firmware_result.take().unwrap_or(Ok(()))
+        }
+
+        fn accept_files(&mut self, id: u32) {
+            self.state.borrow_mut().calls.push(format!("accept:{id}"));
+        }
+
+        fn decline_files(&mut self, id: u32) {
+            self.state.borrow_mut().calls.push(format!("decline:{id}"));
+        }
+
+        fn abort_receive(&mut self) {
+            self.state
+                .borrow_mut()
+                .calls
+                .push("abort-receive".to_owned());
+        }
+
+        fn abort_send(&mut self) {
+            self.state.borrow_mut().calls.push("abort-send".to_owned());
+        }
+
+        fn stop_transport(&mut self) {
+            self.state.borrow_mut().calls.push("stop".to_owned());
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeTrayState {
+        calls: Vec<String>,
+        syncs: Vec<(TrayView, Vec<PresenceEvent>)>,
+        callback: Option<TrayCommand>,
+        messages: VecDeque<String>,
+    }
+
+    struct FakeTray {
+        state: Rc<RefCell<FakeTrayState>>,
+    }
+
+    impl AppTray for FakeTray {
+        fn attach(&mut self, window: HWND) {
+            self.state
+                .borrow_mut()
+                .calls
+                .push(format!("attach:{}", window as usize));
+        }
+
+        fn detach(&mut self) {
+            self.state.borrow_mut().calls.push("detach".to_owned());
+        }
+
+        fn sync(&mut self, view: &TrayView, events: &[PresenceEvent]) {
+            self.state
+                .borrow_mut()
+                .syncs
+                .push((view.clone(), events.to_vec()));
+        }
+
+        fn on_timer(&mut self) {
+            self.state.borrow_mut().calls.push("timer".to_owned());
+        }
+
+        fn on_callback(
+            &mut self,
+            parameter: LPARAM,
+            autostart_enabled: bool,
+            debug_logging_enabled: bool,
+        ) -> Option<TrayCommand> {
+            let mut state = self.state.borrow_mut();
+            state.calls.push(format!(
+                "callback:{parameter}:{autostart_enabled}:{debug_logging_enabled}"
+            ));
+            state.callback.take()
+        }
+
+        fn take_messages(&mut self) -> Vec<String> {
+            self.state.borrow_mut().messages.drain(..).collect()
+        }
+    }
+
+    struct FakeConfigHttpState {
+        port: u16,
+        idle: bool,
+        close: bool,
+        idle_queries: Vec<u64>,
+        stops: usize,
+    }
+
+    impl Default for FakeConfigHttpState {
+        fn default() -> Self {
+            Self {
+                port: 45_000,
+                idle: false,
+                close: false,
+                idle_queries: Vec::new(),
+                stops: 0,
+            }
+        }
+    }
+
+    struct FakeConfigHttp {
+        state: Rc<RefCell<FakeConfigHttpState>>,
+    }
+
+    impl AppConfigHttp for FakeConfigHttp {
+        fn port(&self) -> u16 {
+            self.state.borrow().port
+        }
+
+        fn idle_for(&self, milliseconds: u64) -> bool {
+            let mut state = self.state.borrow_mut();
+            state.idle_queries.push(milliseconds);
+            state.idle
+        }
+
+        fn close_asked(&self) -> bool {
+            self.state.borrow().close
+        }
+
+        fn stop(&mut self) {
+            self.state.borrow_mut().stops += 1;
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeAutostartState {
+        enabled: bool,
+        calls: Vec<&'static str>,
+    }
+
+    struct FakeAutostart {
+        state: Rc<RefCell<FakeAutostartState>>,
+    }
+
+    impl AppAutostart for FakeAutostart {
+        fn enabled(&self) -> bool {
+            self.state.borrow().enabled
+        }
+
+        fn enable(&mut self) {
+            let mut state = self.state.borrow_mut();
+            state.enabled = true;
+            state.calls.push("enable");
+        }
+
+        fn disable(&mut self) {
+            let mut state = self.state.borrow_mut();
+            state.enabled = false;
+            state.calls.push("disable");
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct FakeMessage {
+        message: u32,
+        w_param: usize,
+    }
+
+    struct FakeWindowsState {
+        calls: Vec<String>,
+        wait_results: VecDeque<u32>,
+        messages: VecDeque<FakeMessage>,
+        post_message_result: bool,
+        shell_result: isize,
+        default_result: isize,
+    }
+
+    impl Default for FakeWindowsState {
+        fn default() -> Self {
+            Self {
+                calls: Vec::new(),
+                wait_results: VecDeque::new(),
+                messages: VecDeque::new(),
+                post_message_result: true,
+                shell_result: 42,
+                default_result: -17,
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct FakeWindowsApi {
+        state: Arc<Mutex<FakeWindowsState>>,
+    }
+
+    impl AppWindowsApi for FakeWindowsApi {
+        fn set_timer(&self, window: HWND, timer: usize, interval: u32) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("timer:{}:{timer}:{interval}", window as usize));
+        }
+
+        fn wait(&self, handles: &[HANDLE], timeout: u32, wake_mask: u32, wake_flags: u32) -> u32 {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(format!(
+                "wait:{}:{timeout}:{wake_mask}:{wake_flags}",
+                handles.len()
+            ));
+            state.wait_results.pop_front().unwrap_or(WAIT_OBJECT_0)
+        }
+
+        fn peek_message(&self, message: &mut MSG) -> bool {
+            let mut state = self.state.lock().unwrap();
+            let Some(queued) = state.messages.pop_front() else {
+                state.calls.push("peek:empty".to_owned());
+                return false;
+            };
+            state.calls.push(format!("peek:{}", queued.message));
+            *message = MSG {
+                message: queued.message,
+                wParam: queued.w_param,
+                ..MSG::default()
+            };
+            true
+        }
+
+        fn translate_message(&self, message: &MSG) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("translate:{}", message.message));
+        }
+
+        fn dispatch_message(&self, message: &MSG) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("dispatch:{}", message.message));
+        }
+
+        fn def_window_proc(
+            &self,
+            window: HWND,
+            message: u32,
+            parameter: usize,
+            detail: isize,
+        ) -> isize {
+            self.state.lock().unwrap().calls.push(format!(
+                "default:{}:{message}:{parameter}:{detail}",
+                window as usize
+            ));
+            self.state.lock().unwrap().default_result
+        }
+
+        fn post_quit(&self, code: i32) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("quit:{code}"));
+        }
+
+        fn post_message(&self, window: HWND, message: u32) -> bool {
+            let mut state = self.state.lock().unwrap();
+            state
+                .calls
+                .push(format!("post:{}:{message}", window as usize));
+            state.post_message_result
+        }
+
+        fn shell_execute(&self, window: HWND, target: &[u16]) -> isize {
+            let length = target
+                .iter()
+                .position(|character| *character == 0)
+                .unwrap_or(target.len());
+            let target = String::from_utf16_lossy(&target[..length]);
+            let mut state = self.state.lock().unwrap();
+            state
+                .calls
+                .push(format!("shell:{}:{target}", window as usize));
+            state.shell_result
+        }
+
+        fn remove_clipboard_listener(&self, window: HWND) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("clipboard-listener:{}", window as usize));
+        }
+
+        fn unregister_device_notification(&self, notification: HDEVNOTIFY) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("device-notification:{}", notification as usize));
+        }
+
+        fn unregister_suspend_notification(&self, notification: HPOWERNOTIFY) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("suspend-notification:{notification}"));
+        }
+
+        fn unregister_power_notification(&self, notification: HPOWERNOTIFY) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("power-notification:{notification}"));
+        }
+
+        fn destroy_window(&self, window: HWND) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push(format!("destroy:{}", window as usize));
+        }
+
+        fn uninitialize_com(&self) {
+            self.state
+                .lock()
+                .unwrap()
+                .calls
+                .push("uninitialize-com".to_owned());
+        }
+    }
+
+    struct FakeInstanceLock;
+
+    impl InstanceLock for FakeInstanceLock {
+        fn try_acquire(&mut self, _name: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        fn release(&mut self) {}
+    }
+
+    struct Fixture {
+        app: Option<WindowsApp>,
+        runtime: Rc<RefCell<FakeRuntimeState>>,
+        tray: Rc<RefCell<FakeTrayState>>,
+        autostart: Rc<RefCell<FakeAutostartState>>,
+        os: Arc<Mutex<FakeWindowsState>>,
+        directory: PathBuf,
+    }
+
+    impl Fixture {
+        fn take_app(&mut self) -> WindowsApp {
+            self.app.take().expect("the fixture app is available once")
+        }
+
+        fn cleanup(self) {
+            let directory = self.directory.clone();
+            drop(self);
+            let _ = std::fs::remove_dir_all(directory);
+        }
+    }
+
+    fn fixture_with_log(directory: PathBuf, debug_enabled: bool) -> Fixture {
+        std::fs::create_dir_all(&directory).unwrap();
+        let runtime = Rc::new(RefCell::new(FakeRuntimeState {
+            handles: vec![10, 20],
+            session_bulk: true,
+            firmware_phase: Phase::Idle,
+            ..FakeRuntimeState::default()
+        }));
+        let tray = Rc::new(RefCell::new(FakeTrayState::default()));
+        let autostart = Rc::new(RefCell::new(FakeAutostartState::default()));
+        let os = Arc::new(Mutex::new(FakeWindowsState::default()));
+        let tray_model = Rc::new(RefCell::new(TrayModel::default()));
+        let log = Arc::new(Mutex::new(DebugLog::start(&directory, debug_enabled)));
+        let mut instance = SingleInstance::new(Box::new(FakeInstanceLock));
+        assert_eq!(instance.acquire(), Acquire::Acquired);
+
+        let app = WindowsApp {
+            window: 0x1000usize as HWND,
+            taskbar_created: 0x2000,
+            tray: Box::new(FakeTray {
+                state: Rc::clone(&tray),
+            }),
+            _gdiplus: None,
+            tray_model,
+            runtime: Box::new(FakeRuntime {
+                state: Rc::clone(&runtime),
+            }),
+            config_http: None,
+            config_jobs: Arc::new(Mutex::new(VecDeque::new())),
+            config_replies: HashMap::new(),
+            config_connected: Arc::new(AtomicBool::new(false)),
+            autostart: Box::new(FakeAutostart {
+                state: Rc::clone(&autostart),
+            }),
+            _single_instance: instance,
+            log,
+            os: Arc::new(FakeWindowsApi {
+                state: Arc::clone(&os),
+            }),
+            choose_firmware: Box::new(|_| None),
+            device_notification: 0x3000usize as HDEVNOTIFY,
+            suspend_notification: 0x4000,
+            display_notification: 0x5000,
+            clipboard_listener: true,
+            com_initialized: true,
+            last_tick: 0,
+            in_beat: false,
+            dispatching: 0,
+            shutting_down: false,
+        };
+        Fixture {
+            app: Some(app),
+            runtime,
+            tray,
+            autostart,
+            os,
+            directory,
+        }
+    }
+
+    fn fixture() -> Fixture {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let ordinal = NEXT.fetch_add(1, Ordering::Relaxed);
+        fixture_with_log(
+            std::env::temp_dir().join(format!(
+                "deskhopplus-windows-app-{}-{ordinal}",
+                std::process::id()
+            )),
+            true,
+        )
+    }
+
+    fn answer(status: u8, value: &[u8]) -> Answer {
+        let mut answer = Answer {
+            ok: status == 0,
+            status,
+            value: [0; crate::core::DH_CFG_VALUE_SLOT],
+        };
+        answer.value[..value.len()].copy_from_slice(value);
+        answer
+    }
+
+    fn log_text(fixture: &Fixture) -> String {
+        std::fs::read_to_string(fixture.directory.join("helper.log")).unwrap_or_default()
+    }
 
     #[test]
     fn a_poisoned_config_queue_fails_without_panicking_the_http_thread() {
@@ -1106,5 +1914,859 @@ mod tests {
             SHUTDOWN_ACTIONS.last(),
             Some(&ShutdownAction::UninitializeCom)
         );
+    }
+
+    #[test]
+    fn start_attaches_trays_starts_the_runtime_and_arms_the_window_timer() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+
+        app.start();
+
+        assert_eq!(
+            fixture.tray.borrow().calls[0],
+            format!("attach:{}", app.window as usize)
+        );
+        assert_eq!(fixture.runtime.borrow().calls, ["start"]);
+        assert!(
+            fixture
+                .os
+                .lock()
+                .unwrap()
+                .calls
+                .contains(&format!("timer:{}:1:250", app.window as usize))
+        );
+        assert_eq!(fixture.tray.borrow().syncs.len(), 2);
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn run_loop_pumps_and_dispatches_queued_messages_before_returning_the_quit_code() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        app.window = 0x1000usize as HWND;
+        fixture
+            .os
+            .lock()
+            .unwrap()
+            .wait_results
+            .extend([WAIT_OBJECT_0, WAIT_OBJECT_0 + 2]);
+        fixture.os.lock().unwrap().messages.push_back(FakeMessage {
+            message: WM_QUIT,
+            w_param: 9,
+        });
+
+        assert_eq!(app.run_loop(), 9);
+
+        assert!(
+            fixture
+                .runtime
+                .borrow()
+                .calls
+                .iter()
+                .any(|call| call == "pump")
+        );
+        assert!(!fixture.tray.borrow().syncs.is_empty());
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn run_loop_translates_and_dispatches_every_message_until_wm_quit() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        fixture
+            .os
+            .lock()
+            .unwrap()
+            .wait_results
+            .push_back(WAIT_OBJECT_0 + 2);
+        fixture.os.lock().unwrap().messages.extend([
+            FakeMessage {
+                message: WM_APP + 9,
+                w_param: 0,
+            },
+            FakeMessage {
+                message: WM_QUIT,
+                w_param: 3,
+            },
+        ]);
+
+        assert_eq!(app.run_loop(), 3);
+
+        let calls = fixture.os.lock().unwrap().calls.clone();
+        assert!(calls.contains(&format!("translate:{}", WM_APP + 9)));
+        assert!(calls.contains(&format!("dispatch:{}", WM_APP + 9)));
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn beat_ignores_reentry_and_updates_inner_outer_and_http_state() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let http = Rc::new(RefCell::new(FakeConfigHttpState {
+            port: 45_000,
+            idle: true,
+            ..FakeConfigHttpState::default()
+        }));
+        app.config_http = Some(Box::new(FakeConfigHttp {
+            state: Rc::clone(&http),
+        }));
+
+        app.in_beat = true;
+        app.beat(TICK_MS, false);
+        assert!(fixture.runtime.borrow().calls.is_empty());
+        app.in_beat = false;
+
+        app.last_tick = 0;
+        app.beat(TICK_MS, true);
+        assert_eq!(
+            fixture.runtime.borrow().calls,
+            ["pump", &format!("nested:{TICK_MS}")]
+        );
+        assert!(app.config_connected.load(Ordering::Acquire));
+        assert_eq!(http.borrow().idle_queries, [CONFIG_IDLE_MS]);
+        assert_eq!(http.borrow().stops, 1);
+        assert!(app.config_http.is_none());
+        assert!(log_text(&fixture).contains("config page: stopped"));
+
+        let close = Rc::new(RefCell::new(FakeConfigHttpState {
+            close: true,
+            idle: false,
+            ..FakeConfigHttpState::default()
+        }));
+        app.config_http = Some(Box::new(FakeConfigHttp {
+            state: Rc::clone(&close),
+        }));
+        app.last_tick = 0;
+        app.beat(TICK_MS, false);
+        assert_eq!(close.borrow().stops, 1);
+        assert!(
+            fixture
+                .runtime
+                .borrow()
+                .calls
+                .iter()
+                .any(|call| call == "tick:250")
+        );
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn queued_config_requests_refuse_failures_and_return_board_answers() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let accepted = Reply::new_for_test();
+        let refused = Reply::new_for_test();
+        app.config_jobs.lock().unwrap().extend([
+            ConfigJob {
+                request: ApiRequest {
+                    method: "GET".to_owned(),
+                    target: "/api/field?id=7".to_owned(),
+                    body: String::new(),
+                },
+                reply: accepted.clone(),
+            },
+            ConfigJob {
+                request: ApiRequest {
+                    method: "POST".to_owned(),
+                    target: "/api/save".to_owned(),
+                    body: String::new(),
+                },
+                reply: refused.clone(),
+            },
+        ]);
+        fixture
+            .runtime
+            .borrow_mut()
+            .config_results
+            .extend([Ok(42), Err("synthetic refusal".to_owned())]);
+
+        assert_eq!(app.handle_message(app.window, CONFIG_JOBS_MESSAGE, 0, 0), 0);
+
+        assert_eq!(
+            refused.answer_for_test().as_deref(),
+            Some(r#"{"status":4,"detail":"synthetic refusal"}"#)
+        );
+        fixture
+            .runtime
+            .borrow_mut()
+            .config_answers
+            .extend([(42, answer(0, &[9, 8])), (404, answer(0, &[1]))]);
+        app.drain_config_answers();
+        assert_eq!(
+            accepted.answer_for_test().as_deref(),
+            Some(r#"{"status":0,"value":[9,8,0,0,0,0,0,0]}"#)
+        );
+        assert!(app.config_replies.is_empty());
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn window_messages_reach_the_runtime_tray_and_lifecycle_handlers() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let window = app.window;
+
+        assert_eq!(app.handle_message(window, app.taskbar_created, 0, 0), 0);
+        assert_eq!(fixture.tray.borrow().calls, ["detach", "attach:4096"]);
+
+        app.dispatching = 0;
+        app.last_tick = now_ms().wrapping_sub(TICK_MS);
+        assert_eq!(app.handle_message(window, WM_TIMER, BEAT_TIMER_ID, 0), 0);
+        assert!(
+            fixture
+                .runtime
+                .borrow()
+                .calls
+                .iter()
+                .any(|call| call.starts_with("nested:"))
+        );
+        app.last_tick = now_ms().wrapping_sub(TICK_MS);
+        app.dispatching = WM_TIMER;
+        assert_eq!(
+            app.handle_message(window, WM_TIMER, MENU_READ_TIMER_ID, 0),
+            0
+        );
+        assert!(
+            fixture
+                .runtime
+                .borrow()
+                .calls
+                .iter()
+                .any(|call| call.starts_with("tick:"))
+        );
+        fixture
+            .tray
+            .borrow_mut()
+            .messages
+            .push_back("promoted".to_owned());
+        assert_eq!(
+            app.handle_message(window, WM_TIMER, TRAY_PROMOTE_TIMER_ID, 0),
+            0
+        );
+        assert_eq!(app.handle_message(window, WM_TIMER, 999, 0), 0);
+        assert!(fixture.tray.borrow().calls.contains(&"timer".to_owned()));
+        assert!(log_text(&fixture).contains("promoted"));
+
+        assert_eq!(
+            app.handle_message(window, WM_DEVICECHANGE, DBT_DEVICEARRIVAL as usize, 0),
+            1
+        );
+        assert_eq!(
+            app.handle_message(
+                window,
+                WM_DEVICECHANGE,
+                DBT_DEVICEREMOVECOMPLETE as usize,
+                0
+            ),
+            1
+        );
+        assert_eq!(app.handle_message(window, WM_DEVICECHANGE, 0, 0), 1);
+        assert_eq!(app.handle_message(window, WM_CLIPBOARDUPDATE, 0, 0), 0);
+        assert_eq!(
+            app.handle_message(window, CLIPBOARD_READ_DONE_MESSAGE, 0, 0),
+            0
+        );
+        assert_eq!(app.handle_message(window, WM_POWERBROADCAST, 0x4, 0), 1);
+
+        fixture.tray.borrow_mut().callback = Some(TrayCommand::AbortSend);
+        assert_eq!(app.handle_message(window, TRAY_CALLBACK_MESSAGE, 0, 123), 0);
+        assert!(
+            fixture
+                .runtime
+                .borrow()
+                .calls
+                .contains(&"abort-send".to_owned())
+        );
+        assert_eq!(app.handle_message(window, TRAY_CALLBACK_MESSAGE, 0, 0), 0);
+
+        assert_eq!(app.handle_message(window, WM_CLOSE, 0, 0), 0);
+        assert_eq!(app.handle_message(window, WM_ENDSESSION, 0, 0), 0);
+        assert_eq!(app.handle_message(window, WM_APP + 77, 1, 2), -17);
+        assert_eq!(app.handle_message(window, WM_DESTROY, 0, 0), 0);
+        assert!(app.window.is_null());
+        assert_eq!(app.handle_message(window, WM_DESTROY, 0, 0), 0);
+
+        let calls = fixture.os.lock().unwrap().calls.clone();
+        assert!(calls.contains(&"quit:0".to_owned()));
+        assert!(calls.contains(&format!("default:4096:{}:1:2", WM_APP + 77)));
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn power_events_log_sleep_wake_and_each_display_state() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+
+        for event in [0x4, 0x12, 0x7, 0x99] {
+            app.handle_power(event, 0);
+        }
+
+        let mut storage = [0u8; 64];
+        let setting = storage.as_mut_ptr().cast::<POWERBROADCAST_SETTING>();
+        unsafe {
+            (*setting).DataLength = 4;
+            for state in [0u32, 1, 2, 99] {
+                std::ptr::copy_nonoverlapping(
+                    state.to_ne_bytes().as_ptr(),
+                    (*setting).Data.as_ptr().cast_mut(),
+                    4,
+                );
+                app.handle_power(0x8013, setting as isize);
+            }
+            (*setting).DataLength = 2;
+            app.handle_power(0x8013, setting as isize);
+        }
+        app.handle_power(0x8013, 0);
+
+        let log = log_text(&fixture);
+        assert!(log.contains("Windows is going to sleep"));
+        assert!(log.contains("Windows woke up (PBT_APMRESUMEAUTOMATIC)"));
+        assert!(log.contains("Windows woke up for the user"));
+        for word in ["screen off", "screen on", "screen dimmed", "screen state ?"] {
+            assert!(log.contains(word), "missing {word}");
+        }
+        assert!(
+            fixture
+                .runtime
+                .borrow()
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("power:"))
+                .count()
+                >= 10
+        );
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn tray_commands_cover_files_transfers_autostart_debug_page_firmware_and_quit() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let http = Rc::new(RefCell::new(FakeConfigHttpState {
+            port: 45_123,
+            ..FakeConfigHttpState::default()
+        }));
+        app.config_http = Some(Box::new(FakeConfigHttp {
+            state: Rc::clone(&http),
+        }));
+        app.choose_firmware = Box::new(|_| None);
+
+        let offer = FileOffer {
+            id: 7,
+            total: 5,
+            files: vec![FileEntry {
+                name: "a.txt".to_owned(),
+                size: 5,
+            }],
+        };
+        app.tray_model.borrow_mut().ask_about_files(&offer);
+        app.execute_command(TrayCommand::AcceptFiles);
+        app.tray_model.borrow_mut().ask_about_files(&offer);
+        app.execute_command(TrayCommand::DeclineFiles);
+        app.execute_command(TrayCommand::AcceptFiles);
+        app.execute_command(TrayCommand::DeclineFiles);
+        app.execute_command(TrayCommand::AbortReceive);
+        app.execute_command(TrayCommand::AbortSend);
+
+        app.execute_command(TrayCommand::Autostart);
+        assert!(fixture.autostart.borrow().enabled);
+        app.execute_command(TrayCommand::Autostart);
+        assert!(!fixture.autostart.borrow().enabled);
+
+        app.execute_command(TrayCommand::DebugLogging);
+        assert!(!app.log.lock().unwrap().enabled());
+        app.execute_command(TrayCommand::DebugLogging);
+        assert!(app.log.lock().unwrap().enabled());
+
+        app.execute_command(TrayCommand::ConfigPage);
+        assert!(
+            fixture
+                .os
+                .lock()
+                .unwrap()
+                .calls
+                .contains(&"shell:4096:http://127.0.0.1:45123/".to_owned())
+        );
+        app.execute_command(TrayCommand::UpdateFirmware);
+        app.execute_command(TrayCommand::Quit);
+
+        {
+            let runtime = fixture.runtime.borrow();
+            assert!(runtime.calls.contains(&"accept:7".to_owned()));
+            assert!(runtime.calls.contains(&"decline:7".to_owned()));
+            assert!(runtime.calls.contains(&"abort-receive".to_owned()));
+            assert!(runtime.calls.contains(&"abort-send".to_owned()));
+        }
+        assert_eq!(fixture.autostart.borrow().calls, ["enable", "disable"]);
+        assert!(
+            fixture
+                .os
+                .lock()
+                .unwrap()
+                .calls
+                .contains(&"quit:0".to_owned())
+        );
+        assert!(log_text(&fixture).contains("firmware: no file chosen"));
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn firmware_choices_cover_busy_cancel_read_failure_runtime_rejection_and_start() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let firmware = fixture.directory.join("firmware.uf2");
+        std::fs::write(&firmware, [1, 2, 3]).unwrap();
+
+        fixture.runtime.borrow_mut().firmware_phase = Phase::Beginning;
+        let chosen = firmware.clone();
+        app.choose_firmware = Box::new(move |_| Some(chosen.clone()));
+        app.start_firmware_update();
+        assert!(
+            !fixture
+                .runtime
+                .borrow()
+                .calls
+                .contains(&"firmware".to_owned())
+        );
+
+        fixture.runtime.borrow_mut().firmware_phase = Phase::Failed;
+        app.choose_firmware = Box::new(|_| None);
+        app.start_firmware_update();
+
+        fixture.runtime.borrow_mut().firmware_phase = Phase::Idle;
+        let missing = fixture.directory.join("missing-firmware.uf2");
+        app.choose_firmware = Box::new(move |_| Some(missing.clone()));
+        app.start_firmware_update();
+
+        let chosen = firmware;
+        app.choose_firmware = Box::new(move |_| Some(chosen.clone()));
+        fixture
+            .runtime
+            .borrow_mut()
+            .firmware_result
+            .replace(Err("synthetic board refusal".to_owned()));
+        app.start_firmware_update();
+
+        fixture.runtime.borrow_mut().firmware_result.replace(Ok(()));
+        app.start_firmware_update();
+
+        assert_eq!(fixture.runtime.borrow().firmware_bytes, [1, 2, 3]);
+        let log = log_text(&fixture);
+        assert!(log.contains("firmware: a push is already running"));
+        assert!(log.contains("firmware: no file chosen"));
+        assert!(log.contains("firmware: the file could not be opened"));
+        assert!(log.contains("firmware: synthetic board refusal"));
+        let events = fixture
+            .tray
+            .borrow()
+            .syncs
+            .iter()
+            .flat_map(|(_, events)| events.iter())
+            .any(|event| matches!(event, PresenceEvent::Balloon { warning: true, .. }));
+        assert!(
+            events,
+            "the firmware rejection must be announced through the tray"
+        );
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn opening_the_config_page_logs_shell_failure_and_ignores_an_unbound_page() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let http = Rc::new(RefCell::new(FakeConfigHttpState {
+            port: 45_321,
+            ..FakeConfigHttpState::default()
+        }));
+        app.config_http = Some(Box::new(FakeConfigHttp {
+            state: Rc::clone(&http),
+        }));
+        fixture.os.lock().unwrap().shell_result = 5;
+
+        app.open_config_page();
+        assert!(
+            log_text(&fixture)
+                .contains("could not open the config page in a browser; it is at 127.0.0.1:45321")
+        );
+
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn debug_logging_toggle_reports_save_failures_and_tolerates_a_poisoned_log() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let blocker = fixture.directory.join("not-a-directory");
+        std::fs::write(&blocker, []).unwrap();
+        app.log = Arc::new(Mutex::new(DebugLog::start(&blocker, false)));
+
+        app.toggle_debug_logging();
+        assert!(app.log.lock().unwrap().enabled());
+
+        let log = Arc::clone(&app.log);
+        let _ = std::thread::spawn(move || {
+            let _held = log.lock().unwrap();
+            panic!("poison debug log");
+        })
+        .join();
+        app.toggle_debug_logging();
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn shutdown_runs_each_platform_action_once_and_skips_absent_resources() {
+        let mut stopping_fixture = fixture();
+        let mut app = stopping_fixture.take_app();
+        let stopping = Rc::new(RefCell::new(FakeConfigHttpState::default()));
+        app.config_http = Some(Box::new(FakeConfigHttp {
+            state: Rc::clone(&stopping),
+        }));
+
+        app.shutdown();
+        let first_calls = stopping_fixture.os.lock().unwrap().calls.clone();
+        app.shutdown();
+
+        assert_eq!(first_calls, stopping_fixture.os.lock().unwrap().calls);
+        assert_eq!(stopping.borrow().stops, 1);
+        assert!(first_calls.contains(&"clipboard-listener:4096".to_owned()));
+        assert!(first_calls.contains(&"device-notification:12288".to_owned()));
+        assert!(first_calls.contains(&"suspend-notification:16384".to_owned()));
+        assert!(first_calls.contains(&"power-notification:20480".to_owned()));
+        assert!(first_calls.contains(&"destroy:4096".to_owned()));
+        assert!(first_calls.contains(&"uninitialize-com".to_owned()));
+        assert!(
+            stopping_fixture
+                .runtime
+                .borrow()
+                .calls
+                .contains(&"stop".to_owned())
+        );
+        assert!(
+            stopping_fixture
+                .tray
+                .borrow()
+                .calls
+                .contains(&"detach".to_owned())
+        );
+
+        let mut empty = fixture();
+        let mut empty_app = empty.take_app();
+        empty_app.window = ptr::null_mut();
+        empty_app.clipboard_listener = false;
+        empty_app.device_notification = ptr::null_mut();
+        empty_app.suspend_notification = 0;
+        empty_app.display_notification = 0;
+        empty_app.com_initialized = false;
+        empty_app.shutdown();
+        assert!(
+            empty
+                .os
+                .lock()
+                .unwrap()
+                .calls
+                .iter()
+                .all(|call| !call.starts_with("destroy:") && !call.starts_with("uninitialize"))
+        );
+        empty.cleanup();
+        stopping_fixture.cleanup();
+    }
+
+    #[test]
+    fn window_proc_delegates_unknown_and_unregistered_windows() {
+        assert_eq!(
+            unsafe { window_proc(ptr::null_mut(), WM_APP + 77, 0, 0,) },
+            0
+        );
+        assert_eq!(
+            dispatch_window_message(None, ptr::null_mut(), WM_APP + 77, 0, 0),
+            0
+        );
+
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let window = app.window;
+
+        assert_eq!(
+            dispatch_window_message(Some(&mut app), window, WM_APP + 77, 4, 9),
+            -17
+        );
+        assert_eq!(
+            dispatch_window_message(
+                Some(&mut app),
+                (window as usize + 1) as HWND,
+                WM_APP + 77,
+                0,
+                0,
+            ),
+            0
+        );
+        assert!(
+            fixture
+                .os
+                .lock()
+                .unwrap()
+                .calls
+                .contains(&format!("default:4096:{}:4:9", WM_APP + 77))
+        );
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn small_windows_helpers_cover_empty_and_nonempty_values_and_poisoning() {
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0, 1, 15, 255]), "00010fff");
+        assert_eq!(wide("A\u{1f600}"), [0x41, 0xd83d, 0xde00, 0]);
+        let _ = now_ms();
+
+        let fixture = fixture();
+        write_log(&fixture.app.as_ref().unwrap().log, "recorded");
+        assert!(log_text(&fixture).contains("recorded"));
+        let log = Arc::clone(&fixture.app.as_ref().unwrap().log);
+        let poisoned = Arc::clone(&log);
+        let _ = std::thread::spawn(move || {
+            let _held = poisoned.lock().unwrap();
+            panic!("poison write log");
+        })
+        .join();
+        write_log(&log, "ignored");
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn system_windows_api_smoke_paths_are_safe_with_null_handles() {
+        let api = SystemWindowsAppApi;
+        api.set_timer(ptr::null_mut(), 99, 0);
+        let _ = api.wait(&[], 0, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        let invalid = [ptr::null_mut()];
+        let _ = api.wait(&invalid, 0, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+
+        let mut message = MSG {
+            message: WM_APP + 123,
+            ..MSG::default()
+        };
+        let _ = api.peek_message(&mut message);
+        api.translate_message(&message);
+        api.dispatch_message(&message);
+        assert_eq!(api.def_window_proc(ptr::null_mut(), WM_APP + 123, 0, 0), 0);
+        api.post_quit(0);
+        let _ = api.peek_message(&mut message);
+        if api.post_message(ptr::null_mut(), WM_APP + 123) {
+            let _ = api.peek_message(&mut message);
+        }
+        assert!(api.shell_execute(ptr::null_mut(), &wide("")) <= 32);
+        api.remove_clipboard_listener(ptr::null_mut());
+        api.unregister_device_notification(ptr::null_mut());
+        api.unregister_suspend_notification(0);
+        api.unregister_power_notification(0);
+        api.destroy_window(ptr::null_mut());
+
+        let com = unsafe {
+            CoInitializeEx(
+                ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as CLSCTX,
+            )
+        };
+        if com >= 0 {
+            api.uninitialize_com();
+        }
+    }
+
+    #[test]
+    fn windows_platform_callbacks_reach_the_tray_and_log() {
+        let fixture = fixture();
+        let directory = fixture.directory.clone();
+        let tray = Rc::new(RefCell::new(TrayModel::default()));
+        let log = Arc::clone(&fixture.app.as_ref().unwrap().log);
+        let mut platform = WindowsPlatform {
+            secrets: SecretStore::new(&directory, DpapiProtection, BcryptRandom),
+            tray: Rc::clone(&tray),
+            log: Arc::clone(&log),
+        };
+        let offer = FileOffer {
+            id: 4,
+            total: 10,
+            files: vec![FileEntry {
+                name: "one.bin".to_owned(),
+                size: 10,
+            }],
+        };
+
+        assert!(!RuntimePlatform::store_board_key(&mut platform, &[]));
+        RuntimePlatform::show_state(&mut platform, 23);
+        RuntimePlatform::ask_about_files(&mut platform, &offer);
+        RuntimePlatform::withdraw_file_question(&mut platform, 4);
+        RuntimePlatform::tell_user(&mut platform, "user message");
+        RuntimePlatform::tell_news(&mut platform, "news message");
+        RuntimePlatform::show_peer(&mut platform, true);
+        RuntimePlatform::show_progress(&mut platform, 5, 10);
+        RuntimePlatform::show_sending(&mut platform, true);
+        RuntimePlatform::show_firmware(&mut platform, 1, 2);
+        RuntimePlatform::note_firmware(&mut platform, "firmware message", true);
+        RuntimePlatform::log(&mut platform, "platform log");
+
+        let view = tray.borrow().view();
+        assert_eq!(view.state, 23);
+        assert!(view.sending);
+        assert_eq!(view.progress_received, 5);
+        assert_eq!(view.firmware_line, "firmware message");
+        assert!(log_text(&fixture).contains("platform log"));
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn logged_autostart_platform_delegates_without_running_a_registration_command() {
+        let fixture = fixture();
+        let log = Arc::clone(&fixture.app.as_ref().unwrap().log);
+        let mut platform = LoggedAutostartPlatform {
+            inner: WinAutostartPlatform::with_entry_name("deskhopplus-test-entry"),
+            log,
+        };
+
+        assert!(!AutostartPlatform::current_exe(&mut platform).is_empty());
+        let _ = AutostartPlatform::launched_by_autostart(&mut platform);
+        assert!(!AutostartPlatform::write(
+            &mut platform,
+            Mechanism::None,
+            "helper.exe"
+        ));
+        assert!(!AutostartPlatform::reads_back(
+            &mut platform,
+            Mechanism::None,
+            "helper.exe"
+        ));
+        AutostartPlatform::remove(&mut platform, Mechanism::None);
+        AutostartPlatform::log(&mut platform, "autostart log");
+
+        assert!(log_text(&fixture).contains("autostart log"));
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn real_runtime_and_generic_autostart_adapters_cover_every_delegation() {
+        struct TestAutostartPlatform {
+            exe: String,
+            writes: usize,
+            removes: usize,
+        }
+
+        impl AutostartPlatform for TestAutostartPlatform {
+            fn current_exe(&mut self) -> String {
+                self.exe.clone()
+            }
+
+            fn launched_by_autostart(&mut self) -> bool {
+                false
+            }
+
+            fn write(&mut self, mechanism: Mechanism, _exe: &str) -> bool {
+                self.writes += 1;
+                mechanism == Mechanism::LogonTask
+            }
+
+            fn reads_back(&mut self, mechanism: Mechanism, _exe: &str) -> bool {
+                mechanism == Mechanism::LogonTask
+            }
+
+            fn remove(&mut self, _mechanism: Mechanism) {
+                self.removes += 1;
+            }
+        }
+
+        let fixture = fixture();
+        let directory = fixture.directory.clone();
+        let tray = Rc::new(RefCell::new(TrayModel::default()));
+        let log = Arc::clone(&fixture.app.as_ref().unwrap().log);
+        let platform = WindowsPlatform {
+            secrets: SecretStore::new(&directory, DpapiProtection, BcryptRandom),
+            tray,
+            log,
+        };
+        let identity = SessionIdentity::from_private_key([1; 64], [2; 8], {
+            let mut key = [0; 32];
+            key[31] = 1;
+            key
+        });
+        let session = HelperSession::new(identity, None, |bytes| bytes.fill(3));
+        let clipboard_service = ClipService::without_aead(|bytes| bytes.fill(4), 1024);
+        let cursor = CursorPlacement::new(Box::new(WindowsCursorPlatform::default()));
+        let clipboard = ClipboardHost::new(WinClipboard::new(ptr::null_mut()));
+        let transport = HidTransport::new(Box::new(WinHidBackend::default()));
+        let mut runtime = HelperRuntime::new(
+            RuntimeParts {
+                session,
+                transport,
+                clipboard_service,
+                cursor,
+                clipboard,
+                platform,
+                now_ms: 1,
+            },
+            directory.join("files"),
+        );
+
+        AppRuntime::start(&mut runtime);
+        let _ = AppRuntime::hid_wait_handles(&runtime);
+        AppRuntime::pump_hid(&mut runtime);
+        AppRuntime::tick(&mut runtime, 2);
+        AppRuntime::tick_in_nested_loop(&mut runtime, 3);
+        let _ = AppRuntime::session_can_send_bulk(&runtime);
+        AppRuntime::rescan_hid(&mut runtime);
+        AppRuntime::poll_clipboard(&mut runtime);
+        AppRuntime::power_event(&mut runtime, 4);
+        assert!(
+            AppRuntime::begin_config_request(
+                &mut runtime,
+                &ApiRequest {
+                    method: "POST".to_owned(),
+                    target: "/api/save".to_owned(),
+                    body: String::new(),
+                },
+            )
+            .is_err()
+        );
+        assert!(AppRuntime::take_config_answers(&mut runtime).is_empty());
+        assert_eq!(AppRuntime::firmware_phase(&runtime), Phase::Idle);
+        assert!(AppRuntime::start_firmware_update(&mut runtime, &[0]).is_err());
+        AppRuntime::accept_files(&mut runtime, 1);
+        AppRuntime::decline_files(&mut runtime, 1);
+        AppRuntime::abort_receive(&mut runtime);
+        AppRuntime::abort_send(&mut runtime);
+        AppRuntime::stop_transport(&mut runtime);
+
+        let mut autostart = Autostart::new(
+            directory.join("autostart-test"),
+            TestAutostartPlatform {
+                exe: "helper.exe".to_owned(),
+                writes: 0,
+                removes: 0,
+            },
+        );
+        assert!(!AppAutostart::enabled(&autostart));
+        AppAutostart::enable(&mut autostart);
+        assert!(AppAutostart::enabled(&autostart));
+        AppAutostart::disable(&mut autostart);
+        assert!(!AppAutostart::enabled(&autostart));
+        assert_eq!(autostart.platform().writes, 1);
+        assert_eq!(autostart.platform().removes, 1);
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn concrete_tray_and_config_http_adapters_delegate_every_method() {
+        let mut tray = WinTray::default();
+        AppTray::attach(&mut tray, ptr::null_mut());
+        let view = TrayModel::default().view();
+        AppTray::sync(&mut tray, &view, &[]);
+        AppTray::on_timer(&mut tray);
+        assert_eq!(AppTray::on_callback(&mut tray, 0, false, false), None);
+        assert!(AppTray::take_messages(&mut tray).is_empty());
+        AppTray::detach(&mut tray);
+
+        let mut http = ConfigHttp::new("", 0, || false, |_| {}, |_, _| {});
+        assert_eq!(AppConfigHttp::port(&http), 0);
+        assert!(!AppConfigHttp::idle_for(&http, 1));
+        assert!(!AppConfigHttp::close_asked(&http));
+        AppConfigHttp::stop(&mut http);
     }
 }

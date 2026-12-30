@@ -146,17 +146,24 @@ impl FileStore {
     }
 
     fn make_directory(&mut self) -> Option<PathBuf> {
-        if fs::create_dir_all(&self.root).is_err() {
+        self.make_directory_with(|path| fs::create_dir_all(path), |path| fs::create_dir(path))
+    }
+
+    fn make_directory_with(
+        &mut self,
+        mut create_all: impl FnMut(&Path) -> std::io::Result<()>,
+        mut create: impl FnMut(&Path) -> std::io::Result<()>,
+    ) -> Option<PathBuf> {
+        if create_all(&self.root).is_err() {
             (self.log)("a directory for the arriving files could not be made");
             return None;
         }
-
         loop {
             self.sequence = self.sequence.saturating_add(1);
             let directory = self
                 .root
                 .join(format!("{}-{}", self.run_order, self.sequence));
-            match fs::create_dir(&directory) {
+            match create(&directory) {
                 Ok(()) => return Some(directory),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(_) => {
@@ -202,5 +209,32 @@ mod tests {
         assert!(root.join("1-1").exists());
         assert!(root.join("2-1").exists());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_arrival_directory_that_cannot_be_created_is_not_treated_as_a_collision() {
+        let root =
+            std::env::temp_dir().join(format!("deskhopplus-unwritable-set-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let logs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captured = std::rc::Rc::clone(&logs);
+        let mut store = FileStore::with_log(&root, move |line| {
+            captured.borrow_mut().push(line.to_owned());
+        });
+
+        assert!(
+            store
+                .make_directory_with(
+                    |_| Ok(()),
+                    |_| Err(std::io::Error::other("synthetic directory failure")),
+                )
+                .is_none()
+        );
+
+        assert_eq!(store.sequence, 1);
+        assert_eq!(
+            logs.borrow().as_slice(),
+            ["a directory for the arriving files could not be made"]
+        );
     }
 }

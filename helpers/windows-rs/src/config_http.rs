@@ -59,12 +59,22 @@ impl Reply {
         }
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn new_for_test() -> Self {
+        Self::new()
+    }
+
     pub fn send(&self, answer: impl Into<String>) {
         let mut pending = self.state.answer.lock().unwrap();
         if pending.is_none() {
             *pending = Some(answer.into());
             self.state.ready.notify_all();
         }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn answer_for_test(&self) -> Option<String> {
+        self.state.answer.lock().unwrap().clone()
     }
 
     fn wait(&self, timeout: Duration) -> Option<String> {
