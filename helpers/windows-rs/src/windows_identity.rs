@@ -860,14 +860,14 @@ mod tests {
 
     #[test]
     fn failures_after_key_creation_or_open_are_fatal_and_release_handles() {
-        for failure in ["policy", "finalize", "export"] {
+        let failures: [fn(&mut FakeRawState); 3] = [
+            |fake| fake.set_policy_results.push_back(NTE_PERM),
+            |fake| fake.finalize_results.push_back(NTE_PERM),
+            |fake| fake.export_results.push_back(NTE_PERM),
+        ];
+        for configure in failures {
             let mut fake = FakeRawState::fixed_vector();
-            match failure {
-                "policy" => fake.set_policy_results.push_back(NTE_PERM),
-                "finalize" => fake.finalize_results.push_back(NTE_PERM),
-                "export" => fake.export_results.push_back(NTE_PERM),
-                _ => unreachable!(),
-            }
+            configure(&mut fake);
             let (mut provider, state) = provider_with(fake);
             assert!(matches!(
                 HardwareIdentityProvider::create(&mut provider),
@@ -903,29 +903,21 @@ mod tests {
 
     #[test]
     fn malformed_cng_public_blobs_and_ecdh_failures_are_refused_without_leaks() {
-        for variant in [
-            "size",
-            "second_export",
-            "written",
-            "magic",
-            "coordinate",
-            "point",
-        ] {
+        type RawFailure = fn(&mut FakeRawState);
+        let variants: [fn(&mut FakeRawState); 6] = [
+            |fake| fake.export_sizes.push_back(71),
+            |fake| fake.export_results.extend([0, NTE_PERM]),
+            |fake| fake.export_sizes.extend([72, 71]),
+            |fake| fake.export_blob[0] ^= 0xFF,
+            |fake| {
+                let length = u32::from_ne_bytes(fake.export_blob[4..8].try_into().unwrap());
+                fake.export_blob[4..8].copy_from_slice(&(length + 1).to_ne_bytes());
+            },
+            |fake| fake.export_blob[8..].fill(0),
+        ];
+        for configure in variants {
             let mut fake = FakeRawState::fixed_vector();
-            match variant {
-                "size" => fake.export_sizes.push_back(71),
-                "second_export" => fake.export_results.extend([0, NTE_PERM]),
-                "written" => {
-                    fake.export_sizes.extend([72, 71]);
-                }
-                "magic" => fake.export_blob[0] ^= 0xFF,
-                "coordinate" => {
-                    let length = u32::from_ne_bytes(fake.export_blob[4..8].try_into().unwrap());
-                    fake.export_blob[4..8].copy_from_slice(&(length + 1).to_ne_bytes());
-                }
-                "point" => fake.export_blob[8..].fill(0),
-                _ => unreachable!(),
-            }
+            configure(&mut fake);
             let (mut provider, state) = provider_with(fake);
             assert!(matches!(
                 HardwareIdentityProvider::create(&mut provider),
@@ -935,21 +927,29 @@ mod tests {
             assert!(state.borrow().freed.contains(&12));
         }
 
-        for failure in ["import", "secret", "derive", "length"] {
+        let failures: [(RawFailure, bool, bool); 4] = [
+            (
+                |fake| fake.import_results = VecDeque::from([(NTE_PERM, 0)]),
+                false,
+                false,
+            ),
+            (
+                |fake| fake.secret_results = VecDeque::from([(NTE_PERM, 0)]),
+                true,
+                false,
+            ),
+            (|fake| fake.derive_results.push_back(NTE_PERM), true, true),
+            (|fake| fake.derive_sizes.push_back(31), true, true),
+        ];
+        for (configure, public_handle_freed, secret_handle_freed) in failures {
             let mut fake = FakeRawState::fixed_vector();
-            match failure {
-                "import" => fake.import_results = VecDeque::from([(NTE_PERM, 0)]),
-                "secret" => fake.secret_results = VecDeque::from([(NTE_PERM, 0)]),
-                "derive" => fake.derive_results.push_back(NTE_PERM),
-                "length" => fake.derive_sizes.push_back(31),
-                _ => unreachable!(),
-            }
+            configure(&mut fake);
             let (mut provider, state) = provider_with(fake);
             let mut identity = provider.create().unwrap();
             let mut shared = [0u8; 32];
             assert!(!identity.ecdh(&BOARD_PUBLIC, &mut shared));
-            assert!(state.borrow().freed.contains(&13) == (failure != "import"));
-            assert!(state.borrow().freed.contains(&14) == matches!(failure, "derive" | "length"));
+            assert_eq!(state.borrow().freed.contains(&13), public_handle_freed);
+            assert_eq!(state.borrow().freed.contains(&14), secret_handle_freed);
         }
 
         let (mut provider, state) = provider_with(FakeRawState::fixed_vector());

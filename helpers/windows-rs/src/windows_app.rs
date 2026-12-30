@@ -1662,6 +1662,14 @@ mod tests {
     static APP_POINTER_TEST_LOCK: Mutex<()> = Mutex::new(());
     static CONFIG_PAGE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    struct RefusingRandom;
+
+    impl RandomSource for RefusingRandom {
+        fn fill(&mut self, _output: &mut [u8]) -> bool {
+            false
+        }
+    }
+
     #[derive(Default)]
     struct FakeRuntimeState {
         calls: Vec<String>,
@@ -2815,14 +2823,6 @@ mod tests {
         let mut bytes = [0u8; 32];
         production_entropy()(&mut bytes);
 
-        struct RefusingRandom;
-
-        impl RandomSource for RefusingRandom {
-            fn fill(&mut self, _output: &mut [u8]) -> bool {
-                false
-            }
-        }
-
         fn refuse() -> ! {
             panic!("the required random source stopped");
         }
@@ -3645,6 +3645,17 @@ mod tests {
         assert_eq!(view.firmware_line, "firmware message");
         assert!(log_text(&fixture).contains("platform log"));
         fixture.cleanup();
+    }
+
+    #[test]
+    fn windows_secret_store_adapter_propagates_identity_loading_failures() {
+        let directory = scripted_directory("secret-load-failure");
+        let mut secrets = SecretStore::new(directory, DpapiProtection, RefusingRandom);
+
+        let error = HelperSecrets::load_identity(&mut secrets)
+            .err()
+            .expect("identity loading unexpectedly succeeded");
+        assert_eq!(error, "the random source refused a helper private key");
     }
 
     #[test]

@@ -526,10 +526,11 @@ fn descriptor_size(count: usize) -> Option<usize> {
     if count == 0 {
         return None;
     }
+    let group_header_size =
+        std::mem::size_of::<FILEGROUPDESCRIPTORW>() - std::mem::size_of::<FILEDESCRIPTORW>();
     count
-        .checked_sub(1)?
         .checked_mul(std::mem::size_of::<FILEDESCRIPTORW>())?
-        .checked_add(std::mem::size_of::<FILEGROUPDESCRIPTORW>())
+        .checked_add(group_header_size)
 }
 
 unsafe fn write_descriptor(destination: *mut u8, name: impl Iterator<Item = u16>, size: u64) {
@@ -624,10 +625,10 @@ mod tests {
     }
 
     fn error_code<T>(result: windows::core::Result<T>) -> HRESULT {
-        match result {
-            Ok(_) => panic!("the COM call unexpectedly succeeded"),
-            Err(error) => error.code(),
-        }
+        result
+            .err()
+            .expect("the COM call unexpectedly succeeded")
+            .code()
     }
 
     #[test]
@@ -811,6 +812,15 @@ mod tests {
         unsafe { cloned.Reset().unwrap() };
         assert_eq!(unsafe { cloned.Next(&mut second, None) }, S_OK);
         assert_eq!(second[0].cfFormat, DESCRIPTOR);
+        unsafe { cloned.Reset().unwrap() };
+        let mut pair = [FORMATETC::default(); 2];
+        assert_eq!(unsafe { cloned.Next(&mut pair, Some(&mut fetched)) }, S_OK);
+        assert_eq!(fetched, 2);
+        assert_eq!(
+            unsafe { cloned.Next(&mut second, Some(&mut fetched)) },
+            S_FALSE
+        );
+        assert_eq!(fetched, 1);
     }
 
     #[test]

@@ -199,14 +199,18 @@ impl FileStore {
 }
 
 fn write_stream_to_file(path: &Path, stream: &mut VirtualFileStream) -> std::io::Result<()> {
-    let mut handle = File::create(path)?;
+    let handle = File::create(path)?;
+    write_stream_to(handle, stream)
+}
+
+fn write_stream_to(mut output: impl Write, stream: &mut VirtualFileStream) -> std::io::Result<()> {
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let read = stream.read(&mut buffer);
         if read == 0 {
             return Ok(());
         }
-        handle.write_all(&buffer[..read])?;
+        output.write_all(&buffer[..read])?;
     }
 }
 
@@ -340,9 +344,7 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_virtual_stream_write_failure_is_propagated() {
+    fn one_byte_virtual_stream() -> VirtualFileStream {
         let files = VirtualFileSet::prepare(FileDelivery {
             files: vec![crate::clip::FileEntry {
                 name: "report.bin".to_owned(),
@@ -351,10 +353,29 @@ mod tests {
             bytes: b"x".to_vec(),
         })
         .unwrap();
-        let mut stream = files.open(0).unwrap();
+        files.open(0).unwrap()
+    }
 
-        let error = write_stream_to_file(Path::new("/dev/full"), &mut stream).unwrap_err();
+    #[test]
+    fn a_virtual_stream_write_failure_is_propagated() {
+        let output: &mut [u8] = &mut [];
+        let error = write_stream_to(output, &mut one_byte_virtual_stream()).unwrap_err();
 
-        assert_eq!(error.raw_os_error(), Some(28));
+        assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
+    }
+
+    #[test]
+    fn a_virtual_stream_file_creation_failure_is_propagated() {
+        let path = std::env::temp_dir().join(format!(
+            "deskhopplus-virtual-stream-directory-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+
+        let error = write_stream_to_file(&path, &mut one_byte_virtual_stream()).unwrap_err();
+
+        assert!(error.raw_os_error().is_some());
+        fs::remove_dir_all(path).unwrap();
     }
 }

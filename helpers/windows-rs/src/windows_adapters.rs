@@ -4732,7 +4732,20 @@ mod tests {
 
     #[test]
     fn every_native_entry_point_detects_a_replaced_virtual_clipboard() {
-        for operation in ["owner", "snapshot", "begin"] {
+        type ClipboardOperation = fn(&mut WinClipboard);
+        let operations: [(&str, ClipboardOperation); 3] = [
+            ("owner", |clipboard| {
+                assert_eq!(NativeClipboard::owner_token(clipboard), 0);
+            }),
+            ("snapshot", |clipboard| {
+                let _ = NativeClipboard::read_snapshot(clipboard, true);
+            }),
+            ("begin", |clipboard| {
+                let _ = NativeClipboard::begin_read(clipboard, true);
+                clipboard.pending_read = None;
+            }),
+        ];
+        for (operation, run) in operations {
             let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
             let (mut clipboard, _, _, _) =
                 fake_clipboard_with_virtual(|state| state.sequence = 83, virtual_clipboard);
@@ -4743,19 +4756,7 @@ mod tests {
             );
             virtual_state.borrow_mut().current_id = None;
 
-            match operation {
-                "owner" => {
-                    assert_eq!(NativeClipboard::owner_token(&mut clipboard), 0);
-                }
-                "snapshot" => {
-                    let _ = NativeClipboard::read_snapshot(&mut clipboard, true);
-                }
-                "begin" => {
-                    let _ = NativeClipboard::begin_read(&mut clipboard, true);
-                    clipboard.pending_read = None;
-                }
-                _ => unreachable!(),
-            }
+            run(&mut clipboard);
 
             assert!(files.is_released(), "{operation} must retire replaced data");
             assert_eq!(virtual_state.borrow().clear_attempts, 0);
