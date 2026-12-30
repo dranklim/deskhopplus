@@ -529,8 +529,15 @@ impl WinTray {
         data.uCallbackMessage = TRAY_CALLBACK_MESSAGE;
         data.hIcon = self.icon_for(look);
         self.icon_shown = self.platform.notify_icon(NIM_ADD, &data);
-        if self.icon_shown && !self.promoted {
-            self.promote();
+        if self.icon_shown {
+            self.messages
+                .push_back("tray icon registered with the Windows shell".to_owned());
+            if !self.promoted {
+                self.promote();
+            }
+        } else {
+            self.messages
+                .push_back("the Windows shell refused the tray icon".to_owned());
         }
     }
 
@@ -1719,6 +1726,10 @@ mod tests {
         assert_eq!(added.callback, TRAY_CALLBACK_MESSAGE);
         assert_eq!(added.icon, ICON as usize);
         assert!(!tray.icon_shown);
+        assert_eq!(
+            tray.take_messages(),
+            ["the Windows shell refused the tray icon"]
+        );
     }
 
     #[test]
@@ -1732,6 +1743,10 @@ mod tests {
         });
 
         tray.attach(WINDOW);
+        assert_eq!(
+            tray.take_messages(),
+            ["tray icon registered with the Windows shell"]
+        );
         {
             let state = state.borrow();
             assert_eq!(state.notifications.len(), 1);

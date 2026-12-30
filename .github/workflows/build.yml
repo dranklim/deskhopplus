@@ -375,7 +375,6 @@ jobs:
 
     - name: Measure Rust helper coverage on Windows
       shell: bash
-      continue-on-error: true
       run: |
         rustup component add llvm-tools-preview
         cargo install cargo-llvm-cov --locked --version 0.9.4
@@ -414,12 +413,25 @@ jobs:
       run: |
         $ErrorActionPreference = 'Stop'
         $exe = (Resolve-Path 'helpers/windows-rs/target/x86_64-pc-windows-msvc/release/deskhop-helper.exe').Path
+        $state = Join-Path $env:LOCALAPPDATA 'deskhopplus'
+        $marker = Join-Path $state 'debug-logging'
+        $log = Join-Path $state 'helper.log'
+        New-Item -ItemType Directory -Path $state -Force | Out-Null
+        Remove-Item -Path $marker, $log -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType File -Path $marker | Out-Null
         $first = Start-Process -FilePath $exe -PassThru
         try {
           Start-Sleep -Seconds 2
           $first.Refresh()
           if ($first.HasExited) {
             throw "the first helper launch exited with code $($first.ExitCode)"
+          }
+          if (-not (Test-Path $log)) {
+            throw 'the first helper launch did not write its debug log'
+          }
+          $startupLog = Get-Content -Path $log -Raw
+          if ($startupLog -notmatch '(?m)^\[[0-9]+ms\] tray icon registered with the Windows shell$') {
+            throw "the helper did not register a tray icon with the Windows shell:`n$startupLog"
           }
 
           $second = Start-Process -FilePath $exe -PassThru -Wait
@@ -432,6 +444,7 @@ jobs:
             Stop-Process -Id $first.Id -Force
             Wait-Process -Id $first.Id -ErrorAction SilentlyContinue
           }
+          Remove-Item -Path $marker, $log -Force -ErrorAction SilentlyContinue
         }
 
     # The static-CRT rule is a property of the produced PE, not merely of a
