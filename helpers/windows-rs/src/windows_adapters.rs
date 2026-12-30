@@ -106,7 +106,16 @@ trait ThreadCom {
     fn uninitialize(&self);
 }
 
+trait GlobalMemoryApi {
+    fn size(&mut self, handle: HANDLE) -> usize;
+    fn lock(&mut self, handle: HANDLE) -> *mut c_void;
+    fn unlock(&mut self, handle: HANDLE);
+    fn allocate(&mut self, bytes: usize) -> HGLOBAL;
+    fn free(&mut self, handle: HGLOBAL);
+}
+
 struct WindowsThreadCom;
+struct SystemGlobalMemoryApi;
 
 impl ThreadCom for WindowsThreadCom {
     fn initialize(&self) -> i32 {
@@ -116,6 +125,32 @@ impl ThreadCom for WindowsThreadCom {
     fn uninitialize(&self) {
         unsafe {
             CoUninitialize();
+        }
+    }
+}
+
+impl GlobalMemoryApi for SystemGlobalMemoryApi {
+    fn size(&mut self, handle: HANDLE) -> usize {
+        unsafe { GlobalSize(handle) }
+    }
+
+    fn lock(&mut self, handle: HANDLE) -> *mut c_void {
+        unsafe { GlobalLock(handle) }
+    }
+
+    fn unlock(&mut self, handle: HANDLE) {
+        unsafe {
+            GlobalUnlock(handle);
+        }
+    }
+
+    fn allocate(&mut self, bytes: usize) -> HGLOBAL {
+        unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) }
+    }
+
+    fn free(&mut self, handle: HGLOBAL) {
+        unsafe {
+            GlobalFree(handle);
         }
     }
 }
@@ -865,85 +900,114 @@ fn open_with_retry(window: HWND) -> Option<u32> {
 }
 
 fn global_bytes(handle: HANDLE) -> Vec<u8> {
+    global_bytes_with(&mut SystemGlobalMemoryApi, handle)
+}
+
+fn global_bytes_with(api: &mut impl GlobalMemoryApi, handle: HANDLE) -> Vec<u8> {
     if handle.is_null() {
         return Vec::new();
     }
-    let size = unsafe { GlobalSize(handle) };
+    let size = api.size(handle);
     if size == 0 {
         return Vec::new();
     }
-    let pointer = unsafe { GlobalLock(handle) };
+    let pointer = api.lock(handle);
     if pointer.is_null() {
         return Vec::new();
     }
     let result = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) }.to_vec();
-    unsafe {
-        GlobalUnlock(handle);
-    }
+    api.unlock(handle);
     result
 }
 
 fn global_from_bytes(bytes: &[u8]) -> Option<HGLOBAL> {
+    global_from_bytes_with(&mut SystemGlobalMemoryApi, bytes)
+}
+
+fn global_from_bytes_with(api: &mut impl GlobalMemoryApi, bytes: &[u8]) -> Option<HGLOBAL> {
     if bytes.is_empty() {
         return None;
     }
-    let block = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+    let block = api.allocate(bytes.len());
     if block.is_null() {
         return None;
     }
-    let destination = unsafe { GlobalLock(block) };
+    let destination = api.lock(block);
     if destination.is_null() {
-        free_global(block);
+        free_global_with(api, block);
         return None;
     }
     unsafe {
         ptr::copy_nonoverlapping(bytes.as_ptr(), destination.cast::<u8>(), bytes.len());
-        GlobalUnlock(block);
     }
+    api.unlock(block);
     Some(block)
 }
 
 fn global_from_wide(wide: &[u16]) -> Option<HGLOBAL> {
-    let bytes_len = (wide.len() + 1).checked_mul(std::mem::size_of::<u16>())?;
-    let block = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes_len) };
+    global_from_wide_with(&mut SystemGlobalMemoryApi, wide)
+}
+
+fn wide_bytes_len(length: usize) -> Option<usize> {
+    length
+        .checked_add(1)?
+        .checked_mul(std::mem::size_of::<u16>())
+}
+
+fn global_from_wide_with(api: &mut impl GlobalMemoryApi, wide: &[u16]) -> Option<HGLOBAL> {
+    let bytes_len = wide_bytes_len(wide.len())?;
+    let block = api.allocate(bytes_len);
     if block.is_null() {
         return None;
     }
-    let destination = unsafe { GlobalLock(block) };
+    let destination = api.lock(block);
     if destination.is_null() {
-        free_global(block);
+        free_global_with(api, block);
         return None;
     }
     unsafe {
         ptr::copy_nonoverlapping(wide.as_ptr(), destination.cast::<u16>(), wide.len());
         *destination.cast::<u16>().add(wide.len()) = 0;
-        GlobalUnlock(block);
     }
+    api.unlock(block);
     Some(block)
 }
 
 fn global_from_paths(paths: &[PathBuf]) -> Option<HGLOBAL> {
+    global_from_paths_with(&mut SystemGlobalMemoryApi, paths)
+}
+
+fn path_payload_len(wide_len: usize) -> Option<usize> {
+    let wide_bytes = wide_len.checked_mul(std::mem::size_of::<u16>())?;
+    std::mem::size_of::<u32>()
+        .checked_mul(5)?
+        .checked_add(wide_bytes)
+}
+
+fn global_from_paths_with(api: &mut impl GlobalMemoryApi, paths: &[PathBuf]) -> Option<HGLOBAL> {
     let mut wide: Vec<u16> = Vec::new();
     for path in paths {
         wide.extend(path.as_os_str().encode_wide());
         wide.push(0);
     }
     wide.push(0);
-    let bytes_len = 20usize.checked_add(wide.len().checked_mul(2)?)?;
+    let bytes_len = path_payload_len(wide.len())?;
     let mut bytes = vec![0u8; bytes_len];
     bytes[0..4].copy_from_slice(&20u32.to_ne_bytes());
     bytes[16..20].copy_from_slice(&1u32.to_ne_bytes());
     for (index, character) in wide.into_iter().enumerate() {
         bytes[20 + index * 2..22 + index * 2].copy_from_slice(&character.to_ne_bytes());
     }
-    global_from_bytes(&bytes)
+    global_from_bytes_with(api, &bytes)
 }
 
 fn free_global(block: HGLOBAL) {
+    free_global_with(&mut SystemGlobalMemoryApi, block);
+}
+
+fn free_global_with(api: &mut impl GlobalMemoryApi, block: HGLOBAL) {
     if !block.is_null() {
-        unsafe {
-            GlobalFree(block);
-        }
+        api.free(block);
     }
 }
 
@@ -965,14 +1029,21 @@ fn utf8_to_wide(utf8: &[u8]) -> Option<Vec<u16>> {
 }
 
 fn read_unicode_text(handle: HANDLE) -> Option<Vec<u8>> {
+    read_unicode_text_with(&mut SystemGlobalMemoryApi, handle)
+}
+
+fn read_unicode_text_with(api: &mut impl GlobalMemoryApi, handle: HANDLE) -> Option<Vec<u8>> {
     if handle.is_null() {
         return None;
     }
-    let pointer = unsafe { GlobalLock(handle) };
+    let capacity = api.size(handle) / std::mem::size_of::<u16>();
+    if capacity == 0 {
+        return Some(Vec::new());
+    }
+    let pointer = api.lock(handle);
     if pointer.is_null() {
         return None;
     }
-    let capacity = unsafe { GlobalSize(handle) as usize } / std::mem::size_of::<u16>();
     let mut len = 0usize;
     let wide = pointer.cast::<u16>();
     while len < capacity && unsafe { *wide.add(len) } != 0 {
@@ -980,9 +1051,7 @@ fn read_unicode_text(handle: HANDLE) -> Option<Vec<u8>> {
     }
     let bytes =
         String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(wide, len) }).into_bytes();
-    unsafe {
-        GlobalUnlock(handle);
-    }
+    api.unlock(handle);
     Some(bytes)
 }
 
@@ -2031,6 +2100,273 @@ mod tests {
 
     use super::*;
 
+    struct FakeGlobalBlock {
+        storage: Vec<u64>,
+        len: usize,
+    }
+
+    impl FakeGlobalBlock {
+        fn from_bytes(bytes: &[u8]) -> Self {
+            let mut storage = vec![0u64; bytes.len().div_ceil(std::mem::size_of::<u64>())];
+            if !bytes.is_empty() {
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        bytes.as_ptr(),
+                        storage.as_mut_ptr().cast::<u8>(),
+                        bytes.len(),
+                    );
+                }
+            }
+            Self {
+                storage,
+                len: bytes.len(),
+            }
+        }
+
+        fn as_bytes(&self) -> &[u8] {
+            unsafe { std::slice::from_raw_parts(self.storage.as_ptr().cast::<u8>(), self.len) }
+        }
+
+        fn as_mut_pointer(&mut self) -> *mut c_void {
+            self.storage.as_mut_ptr().cast()
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeGlobalMemoryApi {
+        blocks: HashMap<usize, FakeGlobalBlock>,
+        next_handle: usize,
+        allocation_sizes: Vec<usize>,
+        freed: Vec<usize>,
+        unlocks: usize,
+        fail_allocation: bool,
+        fail_lock: bool,
+    }
+
+    impl FakeGlobalMemoryApi {
+        fn insert(&mut self, bytes: &[u8]) -> HANDLE {
+            self.next_handle += 1;
+            let handle = self.next_handle as HANDLE;
+            self.blocks
+                .insert(self.next_handle, FakeGlobalBlock::from_bytes(bytes));
+            handle
+        }
+
+        fn bytes(&self, handle: HANDLE) -> Option<&[u8]> {
+            self.blocks
+                .get(&(handle as usize))
+                .map(FakeGlobalBlock::as_bytes)
+        }
+    }
+
+    impl GlobalMemoryApi for FakeGlobalMemoryApi {
+        fn size(&mut self, handle: HANDLE) -> usize {
+            self.blocks
+                .get(&(handle as usize))
+                .map_or(0, |block| block.len)
+        }
+
+        fn lock(&mut self, handle: HANDLE) -> *mut c_void {
+            if self.fail_lock {
+                return ptr::null_mut();
+            }
+            self.blocks
+                .get_mut(&(handle as usize))
+                .map_or(ptr::null_mut(), FakeGlobalBlock::as_mut_pointer)
+        }
+
+        fn unlock(&mut self, _handle: HANDLE) {
+            self.unlocks += 1;
+        }
+
+        fn allocate(&mut self, bytes: usize) -> HGLOBAL {
+            self.allocation_sizes.push(bytes);
+            if self.fail_allocation {
+                return ptr::null_mut();
+            }
+            self.insert(&vec![0; bytes])
+        }
+
+        fn free(&mut self, handle: HGLOBAL) {
+            let key = handle as usize;
+            self.freed.push(key);
+            self.blocks.remove(&key);
+        }
+    }
+
+    #[test]
+    fn global_byte_blocks_round_trip_and_unlock_once_per_use() {
+        let mut api = FakeGlobalMemoryApi::default();
+        let handle =
+            global_from_bytes_with(&mut api, b"clipboard bytes").expect("memory is allocated");
+
+        assert_eq!(api.allocation_sizes, vec![15]);
+        assert_eq!(api.bytes(handle), Some(&b"clipboard bytes"[..]));
+        assert_eq!(api.unlocks, 1);
+        assert_eq!(
+            global_bytes_with(&mut api, handle),
+            b"clipboard bytes".to_vec()
+        );
+        assert_eq!(api.unlocks, 2);
+
+        free_global_with(&mut api, handle);
+        assert_eq!(api.freed, vec![handle as usize]);
+        assert!(global_bytes_with(&mut api, handle).is_empty());
+    }
+
+    #[test]
+    fn global_byte_allocation_and_lock_failures_release_only_owned_blocks() {
+        let mut allocation_failed = FakeGlobalMemoryApi {
+            fail_allocation: true,
+            ..FakeGlobalMemoryApi::default()
+        };
+        assert!(global_from_bytes_with(&mut allocation_failed, b"abc").is_none());
+        assert_eq!(allocation_failed.allocation_sizes, vec![3]);
+        assert!(allocation_failed.freed.is_empty());
+        assert_eq!(allocation_failed.unlocks, 0);
+
+        let mut lock_failed = FakeGlobalMemoryApi {
+            fail_lock: true,
+            ..FakeGlobalMemoryApi::default()
+        };
+        assert!(global_from_bytes_with(&mut lock_failed, b"abc").is_none());
+        assert_eq!(lock_failed.allocation_sizes, vec![3]);
+        assert_eq!(lock_failed.freed, vec![1]);
+        assert_eq!(lock_failed.unlocks, 0);
+    }
+
+    #[test]
+    fn empty_null_zero_sized_and_unlockable_global_has_no_contents() {
+        let mut api = FakeGlobalMemoryApi::default();
+
+        assert!(global_from_bytes_with(&mut api, b"").is_none());
+        assert!(api.allocation_sizes.is_empty());
+        assert!(global_bytes_with(&mut api, ptr::null_mut()).is_empty());
+
+        let empty = api.insert(&[]);
+        assert!(global_bytes_with(&mut api, empty).is_empty());
+        assert_eq!(api.unlocks, 0);
+
+        let populated = api.insert(b"abc");
+        let mut locked = FakeGlobalMemoryApi {
+            blocks: std::mem::take(&mut api.blocks),
+            fail_lock: true,
+            ..FakeGlobalMemoryApi::default()
+        };
+        assert!(global_bytes_with(&mut locked, populated).is_empty());
+        assert_eq!(locked.unlocks, 0);
+    }
+
+    #[test]
+    fn wide_global_text_has_a_trailing_nul_and_frees_a_failed_lock() {
+        let mut api = FakeGlobalMemoryApi::default();
+        let wide = [0x0041, 0x4e2d, 0xd83d, 0xde00];
+        let handle = global_from_wide_with(&mut api, &wide).expect("memory is allocated");
+        let expected = [0x41, 0x00, 0x2d, 0x4e, 0x3d, 0xd8, 0x00, 0xde, 0x00, 0x00];
+
+        assert_eq!(api.allocation_sizes, vec![10]);
+        assert_eq!(api.bytes(handle), Some(&expected[..]));
+        assert_eq!(api.unlocks, 1);
+
+        let mut lock_failed = FakeGlobalMemoryApi {
+            fail_lock: true,
+            ..FakeGlobalMemoryApi::default()
+        };
+        assert!(global_from_wide_with(&mut lock_failed, &wide).is_none());
+        assert_eq!(lock_failed.freed, vec![1]);
+        assert_eq!(lock_failed.unlocks, 0);
+    }
+
+    #[test]
+    fn hdrop_paths_use_the_wide_dropfiles_layout() {
+        let mut api = FakeGlobalMemoryApi::default();
+        let handle = global_from_paths_with(&mut api, &[PathBuf::from(r"C:\a")])
+            .expect("memory is allocated");
+        let bytes = api.bytes(handle).expect("the block exists");
+
+        assert_eq!(api.allocation_sizes, vec![32]);
+        assert_eq!(&bytes[0..4], &20u32.to_ne_bytes());
+        assert!(bytes[4..16].iter().all(|byte| *byte == 0));
+        assert_eq!(&bytes[16..20], &1u32.to_ne_bytes());
+        assert_eq!(
+            &bytes[20..],
+            &[b'C', 0, b':', 0, b'\\', 0, b'a', 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn unicode_text_stops_at_the_first_nul_and_replaces_unpaired_surrogates() {
+        let mut api = FakeGlobalMemoryApi::default();
+        let handle = api.insert(&[b'A', 0, 0, 0, b'B', 0, 0, 0xd8, b'C', 0, 0, 0]);
+
+        assert_eq!(
+            read_unicode_text_with(&mut api, handle),
+            Some(b"A".to_vec())
+        );
+        assert_eq!(api.unlocks, 1);
+
+        let handle = api.insert(&[0, 0xd8, b'C', 0]);
+        assert_eq!(
+            read_unicode_text_with(&mut api, handle),
+            Some(vec![0xef, 0xbf, 0xbd, b'C'])
+        );
+        assert_eq!(api.unlocks, 2);
+    }
+
+    #[test]
+    fn unicode_text_handles_absent_blocks_failed_locks_and_missing_terminators() {
+        let mut api = FakeGlobalMemoryApi::default();
+        assert_eq!(read_unicode_text_with(&mut api, ptr::null_mut()), None);
+
+        let untruncated = api.insert(&[b'A', 0, b'B', 0, b'C', 0]);
+        assert_eq!(
+            read_unicode_text_with(&mut api, untruncated),
+            Some(b"ABC".to_vec())
+        );
+        assert_eq!(api.unlocks, 1);
+
+        let empty = api.insert(&[]);
+        assert_eq!(read_unicode_text_with(&mut api, empty), Some(Vec::new()));
+        assert_eq!(api.unlocks, 1);
+
+        let mut lock_failed = FakeGlobalMemoryApi {
+            blocks: std::mem::take(&mut api.blocks),
+            fail_lock: true,
+            ..FakeGlobalMemoryApi::default()
+        };
+        assert_eq!(read_unicode_text_with(&mut lock_failed, untruncated), None);
+        assert_eq!(lock_failed.unlocks, 0);
+    }
+
+    #[test]
+    fn global_length_arithmetic_rejects_overflow() {
+        assert_eq!(wide_bytes_len(usize::MAX), None);
+        assert_eq!(path_payload_len(usize::MAX), None);
+
+        let mut api = FakeGlobalMemoryApi::default();
+        free_global_with(&mut api, ptr::null_mut());
+        assert!(api.freed.is_empty());
+    }
+
+    #[test]
+    fn system_global_memory_adapter_allocates_locks_reads_and_frees_a_block() {
+        let mut api = SystemGlobalMemoryApi;
+        let handle = api.allocate(64);
+        assert!(!handle.is_null());
+
+        let size = api.size(handle);
+        assert!(size >= 64);
+        let destination = api.lock(handle);
+        assert!(!destination.is_null());
+        unsafe {
+            ptr::write_bytes(destination.cast::<u8>(), 0x5a, size);
+        }
+        api.unlock(handle);
+
+        assert_eq!(global_bytes_with(&mut api, handle), vec![0x5a; size]);
+        api.free(handle);
+    }
+
     #[test]
     fn snapshot_formats_are_queried_only_after_the_clipboard_is_open() {
         let events = RefCell::new(Vec::new());
@@ -2096,6 +2432,7 @@ mod tests {
 
     #[test]
     fn malformed_utf8_text_is_converted_with_windows_replacement_characters() {
+        assert_eq!(utf8_to_wide(&[]), Some(Vec::new()));
         assert_eq!(
             utf8_to_wide(&[b'a', 0xff, b'b']),
             Some(vec![u16::from(b'a'), 0xfffd, u16::from(b'b')])
