@@ -817,7 +817,7 @@ mod tests {
         assert_eq!(unsafe { cloned.Next(&mut pair, Some(&mut fetched)) }, S_OK);
         assert_eq!(fetched, 2);
         assert_eq!(
-            unsafe { cloned.Next(&mut second, Some(&mut fetched)) },
+            unsafe { cloned.Next(&mut pair, Some(&mut fetched)) },
             S_FALSE
         );
         assert_eq!(fetched, 1);
