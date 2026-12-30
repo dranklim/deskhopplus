@@ -19,11 +19,9 @@ use windows_sys::Win32::Devices::HumanInterfaceDevice::GUID_DEVINTERFACE_HID;
 use windows_sys::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HMODULE, HWND, LPARAM, S_OK, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::System::Com::{
-    CLSCTX, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
-};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::System::Power::{
     HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
     RegisterSuspendResumeNotification, UnregisterPowerSettingNotification,
@@ -62,8 +60,11 @@ use crate::fw_push::Phase;
 use crate::fw_update::read_firmware_file;
 use crate::hid_transport::HidTransport;
 use crate::runtime::{HelperRuntime, RuntimeParts, RuntimePlatform};
-use crate::secret_store::{Identity, Protection, RandomSource, SecretStore};
-use crate::session::{HelperSession, Identity as SessionIdentity};
+use crate::secret_store::{
+    HardwareIdentityProvider, IdentityBackend, IdentityManager, LoadedIdentity, Protection,
+    RandomSource, SecretStore,
+};
+use crate::session::HelperSession;
 use crate::single_instance::{Acquire, SingleInstance};
 use crate::tray_model::{PresenceEvent, TrayCommand, TrayModel, TrayView};
 use crate::windows_adapters::{
@@ -71,6 +72,7 @@ use crate::windows_adapters::{
     WinClipboard, WinHidBackend, WindowsCursorPlatform,
 };
 use crate::windows_autostart::WinAutostartPlatform;
+use crate::windows_identity::TpmIdentityProvider;
 use crate::windows_tray::{
     GdiplusSession, MENU_READ_TIMER_ID, TRAY_CALLBACK_MESSAGE, TRAY_PROMOTE_TIMER_ID, WinTray,
 };
@@ -124,7 +126,7 @@ struct NotificationHandles {
 }
 
 trait HelperSecrets {
-    fn load_identity(&mut self) -> Result<Identity, String>;
+    fn load_identity(&mut self) -> Result<LoadedIdentity, String>;
     fn load_board_key(&mut self) -> Vec<u8>;
     fn save_board_key(&mut self, key: &[u8]) -> bool;
 }
@@ -134,8 +136,15 @@ where
     P: Protection,
     R: RandomSource,
 {
-    fn load_identity(&mut self) -> Result<Identity, String> {
-        SecretStore::load_identity(self)
+    fn load_identity(&mut self) -> Result<LoadedIdentity, String> {
+        let identity = SecretStore::load_identity(self)?;
+        let persisted = identity.persisted;
+        Ok(LoadedIdentity {
+            session: identity.into_session_identity(),
+            backend: IdentityBackend::Dpapi,
+            persisted,
+            fallback_reason: None,
+        })
     }
 
     fn load_board_key(&mut self) -> Vec<u8> {
@@ -144,6 +153,25 @@ where
 
     fn save_board_key(&mut self, key: &[u8]) -> bool {
         SecretStore::save_board_key(self, key)
+    }
+}
+
+impl<P, R, H> HelperSecrets for IdentityManager<P, R, H>
+where
+    P: Protection,
+    R: RandomSource,
+    H: HardwareIdentityProvider,
+{
+    fn load_identity(&mut self) -> Result<LoadedIdentity, String> {
+        IdentityManager::load_identity(self)
+    }
+
+    fn load_board_key(&mut self) -> Vec<u8> {
+        IdentityManager::load_board_key(self)
+    }
+
+    fn save_board_key(&mut self, key: &[u8]) -> bool {
+        IdentityManager::save_board_key(self, key)
     }
 }
 
@@ -200,6 +228,7 @@ trait AppRuntime {
     fn abort_receive(&mut self);
     fn abort_send(&mut self);
     fn stop_transport(&mut self);
+    fn shutdown(&mut self);
 }
 
 trait AppTray {
@@ -405,6 +434,10 @@ impl AppRuntime for HelperRuntime<WinClipboard, WindowsPlatform> {
     fn stop_transport(&mut self) {
         HelperRuntime::transport_mut(self).stop();
     }
+
+    fn shutdown(&mut self) {
+        self.clipboard_mut().shutdown();
+    }
 }
 
 impl AppTray for WinTray {
@@ -582,7 +615,7 @@ impl AppWindowsApi for SystemWindowsAppApi {
 
     fn uninitialize_com(&self) {
         unsafe {
-            CoUninitialize();
+            OleUninitialize();
         }
     }
 }
@@ -593,12 +626,7 @@ impl WindowsStartup for SystemWindowsStartup {
     }
 
     fn initialize_com(&mut self) -> bool {
-        unsafe {
-            CoInitializeEx(
-                ptr::null(),
-                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as CLSCTX,
-            ) >= 0
-        }
+        unsafe { OleInitialize(ptr::null()) >= 0 }
     }
 
     fn application_directory(&mut self) -> PathBuf {
@@ -646,7 +674,12 @@ impl WindowsStartup for SystemWindowsStartup {
     }
 
     fn secrets(&mut self, directory: &Path) -> Box<dyn HelperSecrets> {
-        Box::new(SecretStore::new(directory, DpapiProtection, BcryptRandom))
+        Box::new(IdentityManager::new(
+            directory,
+            DpapiProtection,
+            BcryptRandom,
+            TpmIdentityProvider::new(),
+        ))
     }
 
     fn aead(&mut self) -> Option<CngAeadProvider> {
@@ -811,18 +844,36 @@ impl WindowsApp {
         }
 
         let mut secrets = startup.secrets(&directory);
-        let identity = match secrets.load_identity() {
+        let loaded = match secrets.load_identity() {
             Ok(identity) => identity,
-            Err(_) => {
+            Err(error) => {
                 write_log(
                     &log,
-                    "could not load or create this helper's key; the system RNG refused",
+                    &format!("could not load or create this helper's key: {error}"),
                 );
                 return Err("could not load or create this helper's key".to_owned());
             }
         };
-        write_log(&log, &format!("helper key id: {}", hex(&identity.key_id)));
-        if !identity.persisted {
+        let LoadedIdentity {
+            session: session_identity,
+            backend,
+            persisted,
+            fallback_reason,
+        } = loaded;
+        write_log(
+            &log,
+            &format!("helper key id: {}", hex(&session_identity.key_id)),
+        );
+        match backend {
+            IdentityBackend::Tpm => write_log(&log, "helper identity: TPM-backed CNG key"),
+            IdentityBackend::Dpapi => match fallback_reason {
+                Some(reason) => {
+                    write_log(&log, &format!("helper identity: DPAPI fallback ({reason})"))
+                }
+                None => write_log(&log, "helper identity: DPAPI-protected key"),
+            },
+        }
+        if !persisted {
             write_log(
                 &log,
                 "this key could not be written and exists only in memory; pairing will work now and be gone after a restart, because the next start draws a different key",
@@ -838,11 +889,6 @@ impl WindowsApp {
             },
         );
         let board_key = <[u8; 64]>::try_from(board_key.as_slice()).ok();
-        let session_identity = SessionIdentity::from_private_key(
-            identity.public_key,
-            identity.key_id,
-            identity.private_key,
-        );
         let session = HelperSession::new(session_identity, board_key, production_entropy());
 
         let clipboard_service = match startup.aead() {
@@ -1342,6 +1388,7 @@ impl WindowsApp {
                     }
                 }
                 ShutdownAction::UninitializeCom => {
+                    self.runtime.shutdown();
                     if self.com_initialized {
                         self.os.uninitialize_com();
                         self.com_initialized = false;
@@ -1609,6 +1656,7 @@ fn wide(text: &str) -> Vec<u16> {
 mod tests {
     use super::*;
     use crate::clip::{FileEntry, FileOffer};
+    use crate::session::Identity as SessionIdentity;
     use crate::single_instance::InstanceLock;
 
     static APP_POINTER_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -1715,6 +1763,10 @@ mod tests {
 
         fn stop_transport(&mut self) {
             self.state.borrow_mut().calls.push("stop".to_owned());
+        }
+
+        fn shutdown(&mut self) {
+            self.state.borrow_mut().calls.push("shutdown".to_owned());
         }
     }
 
@@ -2061,7 +2113,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeSecretsState {
-        identity: Option<Result<Identity, String>>,
+        identity: Option<Result<LoadedIdentity, String>>,
         board_key: Option<Vec<u8>>,
         save_result: bool,
         saved: Vec<Vec<u8>>,
@@ -2072,7 +2124,7 @@ mod tests {
     }
 
     impl HelperSecrets for FakeSecrets {
-        fn load_identity(&mut self) -> Result<Identity, String> {
+        fn load_identity(&mut self) -> Result<LoadedIdentity, String> {
             self.state
                 .borrow_mut()
                 .identity
@@ -2090,14 +2142,18 @@ mod tests {
         }
     }
 
-    fn scripted_identity(persisted: bool) -> Identity {
+    fn scripted_identity(
+        persisted: bool,
+        backend: IdentityBackend,
+        fallback_reason: Option<&str>,
+    ) -> LoadedIdentity {
         let mut private_key = [0u8; 32];
         private_key[31] = 1;
-        Identity {
-            private_key,
-            public_key: [2; 64],
-            key_id: [3; 8],
+        LoadedIdentity {
+            session: SessionIdentity::from_private_key([2; 64], [3; 8], private_key),
+            backend,
             persisted,
+            fallback_reason: fallback_reason.map(str::to_owned),
         }
     }
 
@@ -2137,7 +2193,7 @@ mod tests {
                 suspend_notification: 0x4000,
                 display_notification: 0x5000,
                 secrets: Rc::new(RefCell::new(FakeSecretsState {
-                    identity: Some(Ok(scripted_identity(false))),
+                    identity: Some(Ok(scripted_identity(false, IdentityBackend::Tpm, None))),
                     board_key: Some(vec![7; 64]),
                     save_result: true,
                     ..FakeSecretsState::default()
@@ -3417,6 +3473,13 @@ mod tests {
         );
         assert!(
             stopping_fixture
+                .runtime
+                .borrow()
+                .calls
+                .contains(&"shutdown".to_owned())
+        );
+        assert!(
+            stopping_fixture
                 .tray
                 .borrow()
                 .calls
@@ -3529,12 +3592,7 @@ mod tests {
         api.destroy_window(ptr::null_mut());
 
         std::thread::spawn(|| {
-            let com = unsafe {
-                CoInitializeEx(
-                    ptr::null(),
-                    (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as CLSCTX,
-                )
-            };
+            let com = unsafe { OleInitialize(ptr::null()) };
             assert!(com >= 0, "the fresh test thread initializes COM");
             SystemWindowsAppApi.uninitialize_com();
         })
@@ -3548,8 +3606,13 @@ mod tests {
         let directory = fixture.directory.clone();
         let tray = Rc::new(RefCell::new(TrayModel::default()));
         let log = Arc::clone(&fixture.app.as_ref().unwrap().log);
+        let mut secrets = SecretStore::new(&directory, DpapiProtection, BcryptRandom);
+        let identity = HelperSecrets::load_identity(&mut secrets).unwrap();
+        assert_eq!(identity.backend, IdentityBackend::Dpapi);
+        assert!(HelperSecrets::save_board_key(&mut secrets, &[7; 64]));
+        assert_eq!(HelperSecrets::load_board_key(&mut secrets), [7; 64]);
         let mut platform = WindowsPlatform {
-            secrets: Box::new(SecretStore::new(&directory, DpapiProtection, BcryptRandom)),
+            secrets: Box::new(secrets),
             tray: Rc::clone(&tray),
             log: Arc::clone(&log),
         };
@@ -3711,6 +3774,7 @@ mod tests {
         AppRuntime::abort_receive(&mut runtime);
         AppRuntime::abort_send(&mut runtime);
         AppRuntime::stop_transport(&mut runtime);
+        AppRuntime::shutdown(&mut runtime);
 
         let mut test_platform = TestAutostartPlatform {
             exe: "helper.exe".to_owned(),
@@ -3817,6 +3881,7 @@ mod tests {
         assert_eq!(startup.autostart.borrow().calls, ["start"]);
         let log = directory_log_text(&directory);
         assert!(log.contains("helper key id: 0303030303030303"));
+        assert!(log.contains("helper identity: TPM-backed CNG key"));
         assert!(log.contains("this key could not be written"));
         assert!(log.contains("stored board key found"));
         assert!(log.contains("1 set(s) of files left by a previous run were removed"));
@@ -3848,7 +3913,11 @@ mod tests {
         startup.device_notification = ptr::null_mut();
         startup.suspend_notification = 0;
         startup.display_notification = 0;
-        startup.secrets.borrow_mut().identity = Some(Ok(scripted_identity(true)));
+        startup.secrets.borrow_mut().identity = Some(Ok(scripted_identity(
+            true,
+            IdentityBackend::Dpapi,
+            Some("no TPM provider"),
+        )));
         startup.secrets.borrow_mut().board_key = None;
         startup.aead = false;
         startup.clipboard_listener = false;
@@ -3865,10 +3934,31 @@ mod tests {
         assert!(log.contains("could not register for device notifications"));
         assert!(log.contains("could not register for sleep notifications"));
         assert!(log.contains("could not register for screen on/off notifications"));
+        assert!(log.contains("helper identity: DPAPI fallback (no TPM provider)"));
         assert!(log.contains("no stored board key"));
         assert!(log.contains("this machine has no AES-GCM provider"));
         assert!(log.contains("the clipboard listener could not be registered"));
         assert!(!log.contains("this key could not be written"));
+
+        app.shutdown();
+        drop(app);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn scripted_startup_logs_an_existing_dpapi_identity_without_mislabeling_a_fallback() {
+        let directory = scripted_directory("existing-dpapi");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(crate::debug_logging::marker(&directory), []).unwrap();
+        let mut startup = ScriptedStartup::new(directory.clone());
+        startup.secrets.borrow_mut().identity =
+            Some(Ok(scripted_identity(true, IdentityBackend::Dpapi, None)));
+
+        let mut app = WindowsApp::new_with_startup(&mut startup).unwrap();
+
+        let log = directory_log_text(&directory);
+        assert!(log.contains("helper identity: DPAPI-protected key"));
+        assert!(!log.contains("helper identity: DPAPI fallback"));
 
         app.shutdown();
         drop(app);
@@ -3928,7 +4018,7 @@ mod tests {
         );
         assert!(
             directory_log_text(&directory)
-                .contains("could not load or create this helper's key; the system RNG refused")
+                .contains("could not load or create this helper's key: random source refused")
         );
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -3971,7 +4061,7 @@ mod tests {
 
         let mut secrets = startup.secrets(&directory);
         let identity = secrets.load_identity().unwrap();
-        assert_eq!(identity.public_key.len(), 64);
+        assert_eq!(identity.session.public_key.len(), 64);
         assert!(secrets.load_board_key().is_empty());
         assert!(secrets.save_board_key(&[9; 64]));
         assert_eq!(secrets.load_board_key(), [9; 64]);

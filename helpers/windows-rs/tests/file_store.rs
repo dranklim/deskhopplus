@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use deskhop_helper::clip::{FileDelivery, FileEntry};
 use deskhop_helper::file_store::FileStore;
+use deskhop_helper::virtual_clipboard::VirtualFileSet;
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
 
@@ -51,6 +52,87 @@ fn a_file_set_is_written_whole_and_reported_by_path() {
     for path in &written.paths {
         assert_eq!(path.parent(), Some(written.directory.as_path()));
     }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_virtual_file_set_can_be_materialized_without_rebuilding_its_file_boundaries() {
+    let root = temporary_root();
+    let _ = fs::remove_dir_all(&root);
+    let mut store = FileStore::new(&root);
+    let files = VirtualFileSet::prepare(FileDelivery {
+        files: vec![
+            FileEntry {
+                name: "report.txt".to_owned(),
+                size: 3,
+            },
+            FileEntry {
+                name: "Report.txt".to_owned(),
+                size: 4,
+            },
+        ],
+        bytes: b"abcwxyz".to_vec(),
+    })
+    .unwrap();
+
+    let written = store
+        .write_virtual(&files)
+        .expect("the fallback file set must be written");
+
+    assert_eq!(written.paths.len(), 2);
+    assert_eq!(fs::read(&written.paths[0]).unwrap(), b"abc");
+    assert_eq!(fs::read(&written.paths[1]).unwrap(), b"wxyz");
+    assert_eq!(
+        written.paths[1].file_name().unwrap(),
+        std::ffi::OsStr::new("Report-2.txt")
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_retired_virtual_file_set_cannot_be_materialized_for_fallback() {
+    let root = temporary_root();
+    let _ = fs::remove_dir_all(&root);
+    let mut store = FileStore::new(&root);
+    let files = VirtualFileSet::prepare(FileDelivery {
+        files: vec![FileEntry {
+            name: "report.txt".to_owned(),
+            size: 1,
+        }],
+        bytes: b"x".to_vec(),
+    })
+    .unwrap();
+
+    files.retire();
+
+    assert!(store.write_virtual(&files).is_none());
+    assert!(!root.exists());
+}
+
+#[test]
+fn a_virtual_fallback_write_failure_discards_the_whole_set() {
+    let root = temporary_root();
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let logs_in_store = Rc::clone(&logs);
+    let mut store = FileStore::with_log(&root, move |line| {
+        logs_in_store.borrow_mut().push(line.to_owned());
+    });
+    let files = VirtualFileSet::prepare(FileDelivery {
+        files: vec![FileEntry {
+            name: "x".repeat(259),
+            size: 1,
+        }],
+        bytes: b"x".to_vec(),
+    })
+    .expect("the virtual set itself is valid");
+
+    assert!(store.write_virtual(&files).is_none());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    assert!(
+        logs.borrow()
+            .iter()
+            .any(|line| line == "a fallback file could not be written; the whole set was discarded")
+    );
     let _ = fs::remove_dir_all(root);
 }
 

@@ -99,7 +99,7 @@ impl HelperEffects for Recorder {
         self.effects.push(format!("withdraw_file_question({id})"));
     }
 
-    fn deliver_files(&mut self, delivery: &FileDelivery) {
+    fn deliver_files(&mut self, delivery: FileDelivery) {
         self.effects.push(format!(
             "deliver_files({},{})",
             delivery.files.len(),

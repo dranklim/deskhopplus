@@ -6,14 +6,18 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
+use crate::clip::FileDelivery;
 use crate::clipboard_logic::{
     ClipboardCopy, ClipboardReads, SlowRead, clipboard_update_is_external,
 };
+use crate::file_store::FileStore;
+use crate::virtual_clipboard::VirtualFileSet;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ClipboardWriteResult {
     pub sequence: Option<u32>,
     pub accepted: bool,
+    pub fallback_required: bool,
 }
 
 impl ClipboardWriteResult {
@@ -21,6 +25,7 @@ impl ClipboardWriteResult {
         Self {
             sequence: Some(sequence),
             accepted: true,
+            fallback_required: false,
         }
     }
 
@@ -28,6 +33,7 @@ impl ClipboardWriteResult {
         Self {
             sequence: Some(sequence),
             accepted: false,
+            fallback_required: false,
         }
     }
 
@@ -35,6 +41,15 @@ impl ClipboardWriteResult {
         Self {
             sequence: None,
             accepted: false,
+            fallback_required: false,
+        }
+    }
+
+    pub const fn fallback_required() -> Self {
+        Self {
+            sequence: None,
+            accepted: false,
+            fallback_required: true,
         }
     }
 }
@@ -61,7 +76,11 @@ pub trait NativeClipboard {
     fn write_text(&mut self, utf8: &[u8]) -> ClipboardWriteResult;
     fn write_image(&mut self, png: &[u8], expected_sequence: Option<u32>) -> ClipboardWriteResult;
     fn write_bundle(&mut self, utf8: &[u8], png: &[u8]) -> ClipboardWriteResult;
+    fn write_virtual_files(&mut self, _files: &VirtualFileSet) -> ClipboardWriteResult {
+        ClipboardWriteResult::fallback_required()
+    }
     fn write_files(&mut self, paths: &[PathBuf]) -> ClipboardWriteResult;
+    fn shutdown(&mut self) {}
 }
 
 enum ClipboardWrite {
@@ -74,11 +93,13 @@ enum ClipboardWrite {
         utf8: Vec<u8>,
         png: Vec<u8>,
     },
+    VirtualFiles(VirtualFileSet),
     Files(Vec<PathBuf>),
 }
 
 pub struct ClipboardHost<C: NativeClipboard> {
     clipboard: C,
+    files: FileStore,
     reads: ClipboardReads<ClipboardWrite>,
     self_sequence: u32,
     slow_read: SlowRead,
@@ -89,10 +110,15 @@ pub struct ClipboardHost<C: NativeClipboard> {
 
 impl<C: NativeClipboard> ClipboardHost<C> {
     pub fn new(clipboard: C) -> Self {
+        Self::new_with_file_store(clipboard, FileStore::new(FileStore::default_root()))
+    }
+
+    pub fn new_with_file_store(clipboard: C, files: FileStore) -> Self {
         let mut clipboard = clipboard;
         let self_sequence = clipboard.sequence_number();
         Self {
             clipboard,
+            files,
             reads: ClipboardReads::new(self_sequence),
             self_sequence,
             slow_read: SlowRead::default(),
@@ -100,6 +126,10 @@ impl<C: NativeClipboard> ClipboardHost<C> {
             pending_copies: VecDeque::new(),
             local_replacement: false,
         }
+    }
+
+    pub fn replace_file_store(&mut self, files: FileStore) {
+        self.files = files;
     }
 
     pub fn poll(&mut self, want_files: bool) -> Option<ClipboardCopy> {
@@ -204,7 +234,14 @@ impl<C: NativeClipboard> ClipboardHost<C> {
         self.queue_write(ClipboardWrite::Bundle { utf8, png })
     }
 
-    pub fn deliver_files(&mut self, paths: Vec<PathBuf>) -> bool {
+    pub fn deliver_files(&mut self, delivery: FileDelivery) -> bool {
+        let Ok(files) = VirtualFileSet::prepare(delivery) else {
+            return false;
+        };
+        self.queue_write(ClipboardWrite::VirtualFiles(files))
+    }
+
+    pub fn deliver_file_paths(&mut self, paths: Vec<PathBuf>) -> bool {
         self.queue_write(ClipboardWrite::Files(paths))
     }
 
@@ -236,6 +273,10 @@ impl<C: NativeClipboard> ClipboardHost<C> {
         &mut self.clipboard
     }
 
+    pub fn shutdown(&mut self) {
+        self.clipboard.shutdown();
+    }
+
     fn queue_write(&mut self, write: ClipboardWrite) -> bool {
         if let Some(write) = self.reads.write(write) {
             self.apply_write(write)
@@ -260,8 +301,22 @@ impl<C: NativeClipboard> ClipboardHost<C> {
                 expected_sequence,
             } => self.clipboard.write_image(&png, expected_sequence),
             ClipboardWrite::Bundle { utf8, png } => self.clipboard.write_bundle(&utf8, &png),
+            ClipboardWrite::VirtualFiles(files) => {
+                let result = self.clipboard.write_virtual_files(&files);
+                if !result.fallback_required {
+                    return self.finish_write(result);
+                }
+                let Some(written) = self.files.write_virtual(&files) else {
+                    return false;
+                };
+                self.clipboard.write_files(&written.paths)
+            }
             ClipboardWrite::Files(paths) => self.clipboard.write_files(&paths),
         };
+        self.finish_write(result)
+    }
+
+    fn finish_write(&mut self, result: ClipboardWriteResult) -> bool {
         if let Some(sequence) = result.sequence {
             self.self_sequence = sequence;
         }

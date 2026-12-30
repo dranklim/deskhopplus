@@ -123,6 +123,11 @@ impl Identity {
             core::dh_p256_ecdh(private_key.0.as_ptr(), peer.as_ptr(), shared.as_mut_ptr())
         })
     }
+
+    #[cfg(test)]
+    pub(crate) fn ecdh(&mut self, peer: &[u8; 64], shared: &mut [u8; 32]) -> bool {
+        (self.ecdh)(peer, shared)
+    }
 }
 
 struct PrivateKey([u8; 32]);
@@ -487,6 +492,15 @@ mod tests {
             );
         }
         assert_eq!(entropy, [0x54; 4]);
+    }
+
+    #[test]
+    fn the_test_only_ecdh_accessor_uses_the_identity_callback() {
+        let mut identity = identity();
+        let mut shared = [0; 32];
+
+        assert!(identity.ecdh(&[0x23; 64], &mut shared));
+        assert_eq!(shared, [0x53; 32]);
     }
 
     #[test]

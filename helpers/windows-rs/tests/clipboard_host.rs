@@ -2,19 +2,49 @@
 // Copyright (c) 2026 Derek Reynolds
 
 use std::collections::VecDeque;
+use std::fs;
 use std::path::PathBuf;
 
+use deskhop_helper::clip::{FileDelivery, FileEntry};
 use deskhop_helper::clipboard_host::{ClipboardHost, ClipboardWriteResult, NativeClipboard};
 use deskhop_helper::clipboard_logic::ClipboardCopy;
+use deskhop_helper::file_store::FileStore;
+use deskhop_helper::virtual_clipboard::VirtualFileSet;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
+enum VirtualWriteMode {
+    #[default]
+    Accepted,
+    Fallback,
+    Rejected,
+}
+
 struct FakeClipboard {
     sequence: u32,
     owner: usize,
     overwrite_after_write_capture: Option<u32>,
     return_no_sequence: bool,
     next_copy: ClipboardCopy,
+    virtual_write_mode: VirtualWriteMode,
+    published: Option<VirtualFileSet>,
+    shutdowns: usize,
     writes: Vec<String>,
+}
+
+impl Default for FakeClipboard {
+    fn default() -> Self {
+        Self {
+            sequence: 0,
+            owner: 0,
+            overwrite_after_write_capture: None,
+            return_no_sequence: false,
+            next_copy: ClipboardCopy::default(),
+            virtual_write_mode: VirtualWriteMode::Accepted,
+            published: None,
+            shutdowns: 0,
+            writes: Vec::new(),
+        }
+    }
 }
 
 impl NativeClipboard for FakeClipboard {
@@ -69,6 +99,23 @@ impl NativeClipboard for FakeClipboard {
         }
     }
 
+    fn write_virtual_files(&mut self, files: &VirtualFileSet) -> ClipboardWriteResult {
+        self.writes.push("virtual".to_owned());
+        match self.virtual_write_mode {
+            VirtualWriteMode::Accepted => {
+                self.published = Some(files.clone());
+                self.sequence = self.sequence.wrapping_add(1);
+                if self.return_no_sequence {
+                    ClipboardWriteResult::rejected()
+                } else {
+                    ClipboardWriteResult::accepted(self.sequence)
+                }
+            }
+            VirtualWriteMode::Fallback => ClipboardWriteResult::fallback_required(),
+            VirtualWriteMode::Rejected => ClipboardWriteResult::rejected(),
+        }
+    }
+
     fn write_files(&mut self, _paths: &[PathBuf]) -> ClipboardWriteResult {
         self.writes.push("files".to_owned());
         self.sequence = self.sequence.wrapping_add(1);
@@ -77,6 +124,10 @@ impl NativeClipboard for FakeClipboard {
         } else {
             ClipboardWriteResult::accepted(self.sequence)
         }
+    }
+
+    fn shutdown(&mut self) {
+        self.shutdowns += 1;
     }
 }
 
@@ -367,9 +418,134 @@ fn clipboard_host_delivers_every_native_format_and_reports_sequences() {
 
     assert!(host.deliver_image(vec![1, 2, 3], Some(9)));
     assert!(host.deliver_bundle(b"caption".to_vec(), vec![4, 5]));
-    assert!(host.deliver_files(vec![PathBuf::from("report.txt")]));
+    assert!(host.deliver_file_paths(vec![PathBuf::from("report.txt")]));
     assert_eq!(host.current_sequence(), 3);
     assert_eq!(host.clipboard().writes, ["image", "bundle", "files"]);
+
+    let mut native_without_cleanup = ClipboardHost::new(DefaultTakeClipboard { sequence: 4 });
+    native_without_cleanup.shutdown();
+}
+
+#[test]
+fn virtual_file_delivery_never_creates_temporary_files_and_can_be_read_repeatedly() {
+    let root = std::env::temp_dir().join(format!(
+        "deskhopplus-no-fallback-files-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let mut host =
+        ClipboardHost::new_with_file_store(FakeClipboard::default(), FileStore::new(&root));
+    let delivery = FileDelivery {
+        files: vec![FileEntry {
+            name: "report.bin".to_owned(),
+            size: 6,
+        }],
+        bytes: b"abcdef".to_vec(),
+    };
+
+    assert!(host.deliver_files(delivery));
+    assert_eq!(host.clipboard().writes, ["virtual"]);
+    assert!(!root.exists());
+
+    let published = host.clipboard().published.as_ref().unwrap();
+    let mut first = published.open(0).unwrap();
+    let mut second = published.open(0).unwrap();
+    let mut first_bytes = [0; 6];
+    let mut second_bytes = [0; 6];
+    assert_eq!(first.read(&mut first_bytes), 6);
+    assert_eq!(second.read(&mut second_bytes), 6);
+    assert_eq!(&first_bytes, b"abcdef");
+    assert_eq!(&second_bytes, b"abcdef");
+    host.shutdown();
+    assert_eq!(host.clipboard().shutdowns, 1);
+}
+
+#[test]
+fn ole_fallback_writes_the_same_virtual_files_before_publishing_cf_hdrop() {
+    let root =
+        std::env::temp_dir().join(format!("deskhopplus-fallback-files-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let mut host = ClipboardHost::new_with_file_store(
+        FakeClipboard {
+            virtual_write_mode: VirtualWriteMode::Fallback,
+            ..FakeClipboard::default()
+        },
+        FileStore::new(&root),
+    );
+
+    assert!(host.deliver_files(FileDelivery {
+        files: vec![
+            FileEntry {
+                name: "first.txt".to_owned(),
+                size: 3,
+            },
+            FileEntry {
+                name: "first.txt".to_owned(),
+                size: 2,
+            },
+        ],
+        bytes: b"abcde".to_vec(),
+    }));
+
+    assert_eq!(host.clipboard().writes, ["virtual", "files"]);
+    let written = fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("fallback directory")
+        .path();
+    assert_eq!(fs::read(written.join("first.txt")).unwrap(), b"abc");
+    assert_eq!(fs::read(written.join("first-2.txt")).unwrap(), b"de");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn invalid_file_deliveries_never_reach_a_native_clipboard() {
+    let root =
+        std::env::temp_dir().join(format!("deskhopplus-invalid-files-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let mut host =
+        ClipboardHost::new_with_file_store(FakeClipboard::default(), FileStore::new(&root));
+
+    assert!(!host.deliver_files(FileDelivery {
+        files: vec![FileEntry {
+            name: "short.bin".to_owned(),
+            size: 1,
+        }],
+        bytes: Vec::new(),
+    }));
+
+    assert!(host.clipboard().writes.is_empty());
+    assert!(host.clipboard().published.is_none());
+    assert!(!root.exists());
+}
+
+#[test]
+fn a_native_virtual_refusal_does_not_silently_create_fallback_files() {
+    let root = std::env::temp_dir().join(format!(
+        "deskhopplus-refused-virtual-files-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let mut host = ClipboardHost::new_with_file_store(
+        FakeClipboard {
+            virtual_write_mode: VirtualWriteMode::Rejected,
+            ..FakeClipboard::default()
+        },
+        FileStore::new(&root),
+    );
+
+    assert!(!host.deliver_files(FileDelivery {
+        files: vec![FileEntry {
+            name: "refused.bin".to_owned(),
+            size: 1,
+        }],
+        bytes: b"x".to_vec(),
+    }));
+
+    assert_eq!(host.clipboard().writes, ["virtual"]);
+    assert!(host.clipboard().published.is_none());
+    assert!(!root.exists());
 }
 
 #[test]
@@ -540,7 +716,7 @@ fn a_partial_native_write_keeps_its_sequence_without_reporting_success() {
     assert!(!host.deliver_image(vec![1, 2], None));
     assert_eq!(host.self_sequence(), 11);
 
-    assert!(!host.deliver_files(vec![PathBuf::from("partial.txt")]));
+    assert!(!host.deliver_file_paths(vec![PathBuf::from("partial.txt")]));
     assert_eq!(host.self_sequence(), 12);
 }
 

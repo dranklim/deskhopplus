@@ -28,7 +28,7 @@ pub trait HelperEffects {
     fn tell_news(&mut self, message: &str);
     fn show_peer(&mut self, connected: bool);
     fn withdraw_file_question(&mut self, id: u32);
-    fn deliver_files(&mut self, delivery: &FileDelivery);
+    fn deliver_files(&mut self, delivery: FileDelivery);
     fn schedule_retry(&mut self, after_ms: u32);
     fn clip_policy_changed(&mut self, flags: u8, cap_mb: u8) -> Vec<ClipOutput>;
     fn log(&mut self, message: &str);
@@ -103,6 +103,18 @@ impl<'a, E: HelperEffects> OutputDispatch<'a, E> {
     }
 
     pub fn emit(&mut self, output: &ClipOutput) {
+        self.emit_ref(output);
+    }
+
+    pub fn emit_owned(&mut self, output: ClipOutput) {
+        if let ClipOutput::DeliverFiles(delivery) = output {
+            self.effects.deliver_files(delivery);
+        } else {
+            self.emit_ref(&output);
+        }
+    }
+
+    fn emit_ref(&mut self, output: &ClipOutput) {
         match output {
             ClipOutput::Send { kind, body } => {
                 self.send_payload(
@@ -131,7 +143,7 @@ impl<'a, E: HelperEffects> OutputDispatch<'a, E> {
             ClipOutput::FileOfferWithdrawn { transfer_id } => {
                 self.effects.withdraw_file_question(*transfer_id);
             }
-            ClipOutput::DeliverFiles(delivery) => self.effects.deliver_files(delivery),
+            ClipOutput::DeliverFiles(delivery) => self.effects.deliver_files(delivery.clone()),
             ClipOutput::Note(note) => self.effects.log(note),
             ClipOutput::TellUser(note) => {
                 self.effects.log(note);

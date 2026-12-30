@@ -270,3 +270,25 @@ stays rejected for the same reason it was: a behaviour that has been measured bo
 macOS versions is not a property to rest a security claim on. What changes is only what a run
 sheet can measure — a listener cannot attach beside the running helper on this macOS, so the
 listener probes (`probe_manufactured_chord_trap.swift`, #189) cannot run here.
+
+## Amendment, 2026-12-30 - Windows TPM identity and local clipboard limits
+
+The Windows helper now creates new identities as persisted, non-exportable CNG P-256 keys through
+the Microsoft Platform Crypto Provider. A durable `tpm-identity-v1` marker records which backend owns
+the identity. Once that marker exists, a key that cannot be opened is a startup error; the helper
+does not replace it. If TPM creation is unavailable before a key exists, the helper records an
+explicit DPAPI fallback. An existing DPAPI identity is never migrated automatically, and the pinned
+board key remains DPAPI-protected.
+
+TPM-backed storage prevents the private key bytes from being exported from the provider. It does not
+isolate the helper from every process running as the same Windows user: such a process can try to
+use the persisted key while the account and machine are trusted, and it can read the public key.
+The guarantee is key non-exportability, not a separate execution boundary.
+
+The end-to-end seal protects clipboard payloads across the helpers and boards. It does not make the
+content secret from local clipboard consumers. Windows virtual-file clipboard publication avoids a
+temporary plaintext file and a full-file copy on the normal paste path, but clipboard-format
+listeners can still read public formats, and the operating system may page the helper's memory to
+disk. The `CF_HDROP` compatibility fallback recreates plaintext files under `%TEMP%\deskhopplus`.
+Virtual clipboard generations have no time-based expiry; they last until the clipboard is replaced
+or the helper's lifecycle ends.

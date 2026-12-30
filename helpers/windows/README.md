@@ -40,7 +40,9 @@ that name from the exe's `FileDescription` (#237).
 Files arriving from the other computer are **offered, not pushed**
 ([ADR-0011](../../docs/adr/0011-paste-side-acceptance-starts-a-file-transfer.md)): a set over
 1 MB waits in the notification area until it is accepted here, and only then does anything cross
-the link. They are written under `%TEMP%\deskhopplus`, which is emptied when the helper starts.
+the link. This C++ reference writes them under `%TEMP%\deskhopplus`, which is emptied when the
+helper starts. The shipping Rust helper normally publishes repeatable OLE virtual-file streams from
+memory, without a time-based expiry; `%TEMP%\deskhopplus` is its `CF_HDROP` fallback.
 
 **It decides none of that.** The session machine is `src/core/dh_helper.c`, compiled in place —
 the same code the firmware ships and the macOS helper drives. This helper is a transport and a
@@ -96,9 +98,9 @@ The key is agreed per seal over ephemeral P-256 keys, and the cipher is CNG's AE
 `BCryptEncrypt` in GCM chaining mode, from `bcrypt.dll`, which is already on this helper's list of
 inbox libraries. ChaCha20-Poly1305 would have needed Windows 11 and so was never a candidate here.
 
-The DPAPI-held identity below is **not** part of the seal: a seal needs no long-term identity, and
-its keys do not outlive the session. Cursor placement is authenticated but not sealed — the
-coordinates cross in the clear, by decision.
+The helper identity below is **not** part of the seal: a seal needs no long-term identity, and its
+keys do not outlive the session. Cursor placement is authenticated but not sealed — the coordinates
+cross in the clear, by decision.
 
 No build turns this off. #44's development-build exemption is the *board's*, and the board is not
 a party to this key.
@@ -109,19 +111,19 @@ a party to this key.
 
 | File | What it is |
 | --- | --- |
-| `identity` | this helper's P-256 private key, DPAPI-protected |
+| `identity` | a pre-TPM helper's P-256 private key, DPAPI-protected |
+| `tpm-identity-v1` | records that the shipping Rust helper's P-256 private key is TPM-backed |
 | `board_key` | the board's public key, pinned at pairing, DPAPI-protected |
 | `autostart` | which autostart mechanism took, and whether it has been seen to fire |
 | `debug-logging` | present while **Debug logging** is ticked in the tray |
 | `helper.log` | what the helper has been doing, written only while **Debug logging** is ticked |
 
-**What DPAPI here does and does not protect.** It binds the blobs to this Windows account on this
-machine, so copying them elsewhere yields nothing. It does **not** defend against a process
-running as the same user: anything with this account's token can unprotect them and read the
-private key. There is no Secure Enclave equivalent on Windows, and the macOS helper's key really
-is non-extractable where this one is not. The mitigation that applies is rotation — a fresh chord
-press registers a new key and the old one stops being accepted. `secret_store.h` says the same
-thing at more length, and says why there is deliberately no optional entropy.
+**What key storage does and does not protect.** New Rust helper identities prefer a persisted,
+non-exportable CNG key in the Windows platform TPM provider. Existing DPAPI identities are preserved
+without automatic migration, and the pinned board key remains DPAPI-protected. DPAPI binds its blobs
+to this Windows account and machine, so copying them elsewhere yields nothing, but it does not
+defend against a process running as the same user. TPM prevents private-key export; it is not a
+same-user process-isolation boundary. Re-pairing rotates the registered key and retires the old one.
 
 ## Autostart
 
@@ -147,4 +149,6 @@ the helper starts (the log trim). Other programs can read the file while the hel
 
 ## Removing it
 
-The user guide's [Uninstall](../../docs/user-guide.md#uninstall). There is nothing else to remove.
+The user guide's [Uninstall](../../docs/user-guide.md#uninstall) covers the local files and exe.
+Windows retains a persisted, non-exportable TPM key outside `%LOCALAPPDATA%`; it stores no clipboard
+data and is reused if the helper is installed again.

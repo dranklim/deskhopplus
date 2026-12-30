@@ -2364,7 +2364,7 @@ fn runtime_clipboard_effects_cover_images_bundles_notes_and_file_failures() {
         FakeCursor::default(),
         root.clone(),
     );
-    failing.deliver_files(&deskhop_helper::clip::FileDelivery {
+    failing.deliver_files(deskhop_helper::clip::FileDelivery {
         files: vec![FileEntry {
             name: "blocked.bin".to_owned(),
             size: 1,

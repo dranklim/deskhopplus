@@ -1141,6 +1141,28 @@ between the helpers**; the firmware relays its messages opaquely.
 - **Supersede.** A newer offer replaces an incomplete transfer in either direction; stale
   messages for the old id are ignored.
 
+## Windows file clipboard presentation
+
+The wire protocol carries one ordered file set; it does not prescribe how the paste side exposes
+that set. Windows starts by publishing an OLE `IDataObject` with `FileGroupDescriptorW` and one
+`FileContents` stream index per file. The streams are backed by the already-received byte buffer,
+support independent reads and seeks, and are recreated for each paste without copying or rewriting
+the whole set.
+
+A published generation has **no time-based expiry**. It remains pasteable repeatedly until the
+clipboard is replaced, the helper exits or logs out, or the Windows clipboard stops identifying
+that OLE object as current. Replacing the clipboard retires the generation and refuses new readers,
+but an application that already opened a stream is allowed to finish.
+
+If OLE publication is unavailable, the helper may materialize the same virtual set under
+`%TEMP%\deskhopplus` and publish `CF_HDROP`. That compatibility path is the only one that creates
+temporary plaintext files.
+
+This presentation is not a same-user confidentiality boundary. Windows clipboard-format listeners
+can still inspect public clipboard formats while the helper runs, and the operating system may page
+helper memory to disk. Virtual files reduce temporary-file exposure and full-file copying; they do
+not claim to prevent clipboard observation.
+
 ## Development builds
 
 The **board** skips its authentication checks exactly as

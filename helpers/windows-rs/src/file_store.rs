@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::clip::FileDelivery;
 use crate::file_naming::unused_file_name;
+use crate::virtual_clipboard::{VirtualFileSet, VirtualFileStream};
 
 type LogFn = Box<dyn FnMut(&str)>;
 
@@ -134,6 +135,39 @@ impl FileStore {
         Some(Written { directory, paths })
     }
 
+    pub fn write_virtual(&mut self, delivery: &VirtualFileSet) -> Option<Written> {
+        self.write_virtual_with(delivery, write_stream_to_file)
+    }
+
+    fn write_virtual_with<F>(
+        &mut self,
+        delivery: &VirtualFileSet,
+        mut write_file: F,
+    ) -> Option<Written>
+    where
+        F: FnMut(&Path, &mut VirtualFileStream) -> std::io::Result<()>,
+    {
+        let mut streams = delivery
+            .files()
+            .iter()
+            .enumerate()
+            .map(|(index, _)| delivery.open(index))
+            .collect::<Option<Vec<_>>>()?;
+        let directory = self.make_directory()?;
+        let mut paths = Vec::with_capacity(delivery.files().len());
+        for (file, stream) in delivery.files().iter().zip(&mut streams) {
+            let path = directory.join(&file.name);
+            let result = write_file(&path, stream);
+            if result.is_err() {
+                (self.log)("a fallback file could not be written; the whole set was discarded");
+                let _ = fs::remove_dir_all(&directory);
+                return None;
+            }
+            paths.push(path);
+        }
+        Some(Written { directory, paths })
+    }
+
     fn make_directory(&mut self) -> Option<PathBuf> {
         self.make_directory_with(|path| fs::create_dir_all(path), |path| fs::create_dir(path))
     }
@@ -161,6 +195,18 @@ impl FileStore {
                 }
             }
         }
+    }
+}
+
+fn write_stream_to_file(path: &Path, stream: &mut VirtualFileStream) -> std::io::Result<()> {
+    let mut handle = File::create(path)?;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = stream.read(&mut buffer);
+        if read == 0 {
+            return Ok(());
+        }
+        handle.write_all(&buffer[..read])?;
     }
 }
 
@@ -264,5 +310,51 @@ mod tests {
             Some(&OsString::from("same"))
         );
         assert_eq!(newest_set(&[]), None);
+    }
+
+    #[test]
+    fn a_virtual_write_failure_discards_the_whole_set() {
+        let root = std::env::temp_dir().join(format!(
+            "deskhopplus-virtual-write-failure-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let mut store = FileStore::new(&root);
+        let files = VirtualFileSet::prepare(FileDelivery {
+            files: vec![crate::clip::FileEntry {
+                name: "report.bin".to_owned(),
+                size: 1,
+            }],
+            bytes: b"x".to_vec(),
+        })
+        .unwrap();
+
+        assert!(
+            store
+                .write_virtual_with(&files, |_, _| {
+                    Err(std::io::Error::other("synthetic file write failure"))
+                })
+                .is_none()
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_virtual_stream_write_failure_is_propagated() {
+        let files = VirtualFileSet::prepare(FileDelivery {
+            files: vec![crate::clip::FileEntry {
+                name: "report.bin".to_owned(),
+                size: 1,
+            }],
+            bytes: b"x".to_vec(),
+        })
+        .unwrap();
+        let mut stream = files.open(0).unwrap();
+
+        let error = write_stream_to_file(Path::new("/dev/full"), &mut stream).unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(28));
     }
 }

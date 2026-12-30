@@ -572,6 +572,7 @@ unsafe extern "C" {
     pub fn dh_rs_file_list_encode_max() -> u16;
     pub fn dh_crc32(data: *const u8, len: usize) -> u32;
     pub fn dh_p256_public_from_private(private_key: *const u8, public_key: *mut u8) -> bool;
+    pub fn dh_p256_public_valid(public_key: *const u8) -> bool;
     pub fn dh_p256_ecdh(
         private_key: *const u8,
         peer_public_key: *const u8,

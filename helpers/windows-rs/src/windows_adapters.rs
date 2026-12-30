@@ -92,6 +92,10 @@ use crate::file_read::{FileReadOutcome, FileReadResult, read_offered};
 use crate::hid_transport::{HidBackend, HidChannel, HidInterface};
 use crate::secret_store::{Protection, RandomSource};
 use crate::single_instance::InstanceLock;
+use crate::virtual_clipboard::VirtualFileSet;
+use crate::virtual_ole::{
+    PublishedVirtualClipboard, SystemVirtualClipboardApi, VirtualClipboardApi,
+};
 
 type ClipboardLog = Rc<RefCell<Box<dyn FnMut(&str)>>>;
 
@@ -996,6 +1000,13 @@ pub struct WinClipboard {
     spawner: Rc<dyn ClipboardReadSpawner>,
     log: ClipboardLog,
     pending_read: Option<Receiver<WinClipboardRead>>,
+    virtual_clipboard: Rc<dyn VirtualClipboardApi>,
+    published_virtual: Option<PublishedVirtualFiles>,
+}
+
+struct PublishedVirtualFiles {
+    files: VirtualFileSet,
+    publication: Box<dyn PublishedVirtualClipboard>,
 }
 
 struct WinClipboardRead {
@@ -1030,6 +1041,7 @@ impl WinClipboard {
             Rc::new(RefCell::new(Box::new(SystemGlobalMemoryApi))),
             Arc::new(SystemClipboardRead),
             Rc::new(ThreadClipboardReadSpawner),
+            Rc::new(SystemVirtualClipboardApi),
             log,
         )
     }
@@ -1040,6 +1052,7 @@ impl WinClipboard {
         memory: Rc<RefCell<Box<dyn GlobalMemoryApi>>>,
         reader: Arc<dyn ClipboardRead>,
         spawner: Rc<dyn ClipboardReadSpawner>,
+        virtual_clipboard: Rc<dyn VirtualClipboardApi>,
         log: F,
     ) -> Self
     where
@@ -1055,6 +1068,8 @@ impl WinClipboard {
             spawner,
             log: Rc::new(RefCell::new(Box::new(log))),
             pending_read: None,
+            virtual_clipboard,
+            published_virtual: None,
         }
     }
 
@@ -1152,6 +1167,50 @@ impl WinClipboard {
         } else {
             self.write_text_block(utf8)
         }
+    }
+
+    fn retire_stale_virtual(&mut self) {
+        let stale = self
+            .published_virtual
+            .as_ref()
+            .is_some_and(|published| !published.publication.is_current());
+        if stale {
+            self.retire_virtual();
+        }
+    }
+
+    fn retire_virtual(&mut self) {
+        if let Some(published) = self.published_virtual.take() {
+            published.files.retire();
+        }
+    }
+
+    fn clear_virtual_on_shutdown(&mut self) {
+        self.retire_stale_virtual();
+        let Some(published) = self.published_virtual.take() else {
+            return;
+        };
+        published.files.retire();
+        let mut delay = 10u32;
+        for attempt in 1..=5 {
+            if !published.publication.is_current() {
+                return;
+            }
+            if published.publication.clear() {
+                return;
+            }
+            if attempt < 5 {
+                self.clipboard.sleep(delay);
+                delay *= 2;
+            }
+        }
+        self.log("the clipboard still owned retired virtual files after 5 clear attempts");
+    }
+}
+
+impl Drop for WinClipboard {
+    fn drop(&mut self) {
+        self.clear_virtual_on_shutdown();
     }
 }
 
@@ -1373,10 +1432,12 @@ fn clipboard_file_name(path: &Path) -> String {
 
 impl NativeClipboard for WinClipboard {
     fn sequence_number(&mut self) -> u32 {
+        self.retire_stale_virtual();
         self.clipboard.sequence_number()
     }
 
     fn owner_token(&mut self) -> usize {
+        self.retire_stale_virtual();
         self.clipboard.owner()
     }
 
@@ -1389,11 +1450,13 @@ impl NativeClipboard for WinClipboard {
     }
 
     fn read_snapshot(&mut self, want_files: bool) -> ClipboardCopy {
+        self.retire_stale_virtual();
         let read = self.reader.read(self.png_format, want_files);
         self.finish_read(read)
     }
 
     fn begin_read(&mut self, want_files: bool) -> Option<ClipboardCopy> {
+        self.retire_stale_virtual();
         let (sender, receiver) = mpsc::channel();
         let png_format = self.png_format;
         let window = self.window as usize;
@@ -1461,6 +1524,7 @@ impl NativeClipboard for WinClipboard {
             return ClipboardWriteResult::rejected();
         }
         self.clipboard.empty();
+        self.retire_virtual();
         let wrote = self.clipboard.set_data(FORMAT_TEXT, block);
         if !wrote {
             free_global_with(&mut **self.memory.borrow_mut(), block);
@@ -1536,6 +1600,7 @@ impl NativeClipboard for WinClipboard {
         }
 
         self.clipboard.empty();
+        self.retire_virtual();
         let png_block = png_block.unwrap();
         let png_written = self.clipboard.set_data(self.png_format, png_block);
         if !png_written {
@@ -1657,6 +1722,7 @@ impl NativeClipboard for WinClipboard {
         }
 
         self.clipboard.empty();
+        self.retire_virtual();
         let formats = [FORMAT_TEXT, self.png_format, FORMAT_DIBV5, FORMAT_DIB];
         let mut blocks = [
             text_block.unwrap(),
@@ -1712,6 +1778,7 @@ impl NativeClipboard for WinClipboard {
             return ClipboardWriteResult::rejected();
         }
         self.clipboard.empty();
+        self.retire_virtual();
         let wrote = self.clipboard.set_data(FORMAT_HDROP, block);
         if !wrote {
             free_global_with(&mut **self.memory.borrow_mut(), block);
@@ -1733,6 +1800,29 @@ impl NativeClipboard for WinClipboard {
         };
         self.log(&message);
         result
+    }
+
+    fn write_virtual_files(&mut self, files: &VirtualFileSet) -> ClipboardWriteResult {
+        self.retire_stale_virtual();
+        let Some(publication) = self.virtual_clipboard.publish(files) else {
+            self.log("the virtual file clipboard could not be published through OLE");
+            return ClipboardWriteResult::fallback_required();
+        };
+        self.retire_virtual();
+        self.published_virtual = Some(PublishedVirtualFiles {
+            files: files.clone(),
+            publication,
+        });
+        let sequence = self.clipboard.sequence_number();
+        self.log(&format!(
+            "{} virtual file(s) published; they remain available for repeated pastes until the clipboard changes",
+            files.files().len()
+        ));
+        ClipboardWriteResult::accepted(sequence)
+    }
+
+    fn shutdown(&mut self) {
+        self.clear_virtual_on_shutdown();
     }
 }
 
@@ -2938,6 +3028,80 @@ mod tests {
         state: Rc<RefCell<FakeClipboardState>>,
     }
 
+    #[derive(Default)]
+    struct FakeVirtualState {
+        next_id: usize,
+        current_id: Option<usize>,
+        publish_results: VecDeque<bool>,
+        current_results: VecDeque<bool>,
+        clear_results: VecDeque<bool>,
+        publications: Vec<VirtualFileSet>,
+        publish_attempts: usize,
+        current_queries: usize,
+        clear_attempts: usize,
+    }
+
+    #[derive(Clone)]
+    struct FakeVirtualClipboardApi {
+        state: Rc<RefCell<FakeVirtualState>>,
+    }
+
+    impl FakeVirtualClipboardApi {
+        fn create() -> (Rc<dyn VirtualClipboardApi>, Rc<RefCell<FakeVirtualState>>) {
+            let state = Rc::new(RefCell::new(FakeVirtualState::default()));
+            (
+                Rc::new(Self {
+                    state: Rc::clone(&state),
+                }),
+                state,
+            )
+        }
+    }
+
+    impl VirtualClipboardApi for FakeVirtualClipboardApi {
+        fn publish(&self, files: &VirtualFileSet) -> Option<Box<dyn PublishedVirtualClipboard>> {
+            let mut state = self.state.borrow_mut();
+            state.publish_attempts += 1;
+            state.publications.push(files.clone());
+            if !state.publish_results.pop_front().unwrap_or(true) {
+                return None;
+            }
+            state.next_id += 1;
+            let id = state.next_id;
+            state.current_id = Some(id);
+            Some(Box::new(FakeVirtualPublication {
+                id,
+                state: Rc::clone(&self.state),
+            }))
+        }
+    }
+
+    struct FakeVirtualPublication {
+        id: usize,
+        state: Rc<RefCell<FakeVirtualState>>,
+    }
+
+    impl PublishedVirtualClipboard for FakeVirtualPublication {
+        fn is_current(&self) -> bool {
+            let mut state = self.state.borrow_mut();
+            state.current_queries += 1;
+            state
+                .current_results
+                .pop_front()
+                .unwrap_or(state.current_id == Some(self.id))
+        }
+
+        fn clear(&self) -> bool {
+            let mut state = self.state.borrow_mut();
+            state.clear_attempts += 1;
+            let cleared = state.clear_results.pop_front().unwrap_or(true);
+            if cleared && state.current_id == Some(self.id) {
+                state.current_id = None;
+            }
+            cleared
+        }
+    }
+
     impl ClipboardApi for FakeClipboardApi {
         fn register_png_format(&self) -> u32 {
             self.state.borrow().png_format
@@ -3743,6 +3907,14 @@ mod tests {
     );
 
     fn fake_clipboard(configure: impl FnOnce(&mut FakeClipboardState)) -> FakeClipboardParts {
+        let (virtual_clipboard, _) = FakeVirtualClipboardApi::create();
+        fake_clipboard_with_virtual(configure, virtual_clipboard)
+    }
+
+    fn fake_clipboard_with_virtual(
+        configure: impl FnOnce(&mut FakeClipboardState),
+        virtual_clipboard: Rc<dyn VirtualClipboardApi>,
+    ) -> FakeClipboardParts {
         let mut state = FakeClipboardState {
             png_format: 0xC001,
             ..FakeClipboardState::default()
@@ -3764,6 +3936,7 @@ mod tests {
             memory,
             Arc::new(EmptyClipboardRead),
             Rc::new(ImmediateClipboardReadSpawner),
+            virtual_clipboard,
             move |message| logged.borrow_mut().push(message.to_owned()),
         );
         (clipboard, clipboard_state, memory_state, messages)
@@ -4483,6 +4656,243 @@ mod tests {
             accepted_messages.borrow().as_slice(),
             &["2 file(s) written and put on the clipboard".to_owned()]
         );
+    }
+
+    fn virtual_files(contents: &[u8]) -> VirtualFileSet {
+        VirtualFileSet::prepare(crate::clip::FileDelivery {
+            files: vec![crate::clip::FileEntry {
+                name: "report.bin".to_owned(),
+                size: contents.len() as u64,
+            }],
+            bytes: contents.to_vec(),
+        })
+        .expect("the virtual file fixture is valid")
+    }
+
+    #[test]
+    fn virtual_files_stay_current_until_replaced_and_active_readers_finish() {
+        let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+        let (mut clipboard, clipboard_state, _, messages) =
+            fake_clipboard_with_virtual(|state| state.sequence = 81, virtual_clipboard);
+        let first = virtual_files(b"first");
+        let second = virtual_files(b"second");
+        let mut active = first.open(0).expect("an active first-paste stream");
+
+        assert_eq!(
+            clipboard.write_virtual_files(&first),
+            ClipboardWriteResult::accepted(81)
+        );
+        assert!(first.is_available());
+        assert_eq!(
+            clipboard.write_virtual_files(&second),
+            ClipboardWriteResult::accepted(81)
+        );
+
+        assert!(!first.is_available());
+        assert!(!first.is_released(), "the active paste can still read");
+        assert!(second.is_available());
+        let mut contents = [0; 5];
+        assert_eq!(active.read(&mut contents), 5);
+        assert_eq!(&contents, b"first");
+        drop(active);
+        assert!(first.is_released());
+        assert_eq!(clipboard_state.borrow().opens.len(), 0);
+        assert_eq!(
+            messages.borrow().as_slice(),
+            [
+                "1 virtual file(s) published; they remain available for repeated pastes until the clipboard changes",
+                "1 virtual file(s) published; they remain available for repeated pastes until the clipboard changes",
+            ]
+        );
+        assert_eq!(
+            virtual_state.borrow().publications.len(),
+            2,
+            "each publication retained its independent generation"
+        );
+    }
+
+    #[test]
+    fn external_clipboard_replacement_retires_virtual_data_without_clearing_it() {
+        let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+        let (mut clipboard, _, _, _) =
+            fake_clipboard_with_virtual(|state| state.sequence = 82, virtual_clipboard);
+        let files = virtual_files(b"owned");
+
+        assert_eq!(
+            clipboard.write_virtual_files(&files),
+            ClipboardWriteResult::accepted(82)
+        );
+        virtual_state.borrow_mut().current_id = None;
+
+        assert_eq!(NativeClipboard::sequence_number(&mut clipboard), 82);
+        assert!(files.is_released());
+        assert_eq!(virtual_state.borrow().clear_attempts, 0);
+        assert!(clipboard.published_virtual.is_none());
+    }
+
+    #[test]
+    fn every_native_entry_point_detects_a_replaced_virtual_clipboard() {
+        for operation in ["owner", "snapshot", "begin"] {
+            let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+            let (mut clipboard, _, _, _) =
+                fake_clipboard_with_virtual(|state| state.sequence = 83, virtual_clipboard);
+            let files = virtual_files(b"owned");
+            assert_eq!(
+                clipboard.write_virtual_files(&files),
+                ClipboardWriteResult::accepted(83)
+            );
+            virtual_state.borrow_mut().current_id = None;
+
+            match operation {
+                "owner" => {
+                    assert_eq!(NativeClipboard::owner_token(&mut clipboard), 0);
+                }
+                "snapshot" => {
+                    let _ = NativeClipboard::read_snapshot(&mut clipboard, true);
+                }
+                "begin" => {
+                    let _ = NativeClipboard::begin_read(&mut clipboard, true);
+                    clipboard.pending_read = None;
+                }
+                _ => unreachable!(),
+            }
+
+            assert!(files.is_released(), "{operation} must retire replaced data");
+            assert_eq!(virtual_state.borrow().clear_attempts, 0);
+        }
+    }
+
+    #[test]
+    fn a_native_text_write_retires_the_virtual_file_generation() {
+        let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+        let (mut clipboard, clipboard_state, _, _) =
+            fake_clipboard_with_virtual(|state| state.sequence = 84, virtual_clipboard);
+        let files = virtual_files(b"owned");
+        clipboard.write_virtual_files(&files);
+
+        assert_eq!(
+            clipboard.write_text(b"replacement"),
+            ClipboardWriteResult::accepted(84)
+        );
+
+        assert!(files.is_released());
+        assert_eq!(clipboard_state.borrow().empties, 1);
+        assert_eq!(virtual_state.borrow().clear_attempts, 0);
+    }
+
+    #[test]
+    fn failed_ole_publication_requests_cf_hdrop_fallback_without_retiring_the_current_set() {
+        let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+        virtual_state
+            .borrow_mut()
+            .publish_results
+            .extend([true, false]);
+        let (mut clipboard, _, _, messages) =
+            fake_clipboard_with_virtual(|state| state.sequence = 85, virtual_clipboard);
+        let current = virtual_files(b"current");
+        let fallback = virtual_files(b"fallback");
+        clipboard.write_virtual_files(&current);
+
+        assert_eq!(
+            clipboard.write_virtual_files(&fallback),
+            ClipboardWriteResult::fallback_required()
+        );
+
+        assert!(current.is_available());
+        assert!(fallback.is_available());
+        assert_eq!(
+            messages.borrow().last().map(String::as_str),
+            Some("the virtual file clipboard could not be published through OLE")
+        );
+    }
+
+    #[test]
+    fn dropping_the_clipboard_clears_only_its_current_ole_generation() {
+        let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+        let (mut clipboard, _, _, _) =
+            fake_clipboard_with_virtual(|state| state.sequence = 86, virtual_clipboard);
+        let files = virtual_files(b"owned");
+        clipboard.write_virtual_files(&files);
+
+        NativeClipboard::shutdown(&mut clipboard);
+
+        assert!(files.is_released());
+        assert_eq!(virtual_state.borrow().clear_attempts, 1);
+        assert!(virtual_state.borrow().current_id.is_none());
+        drop(clipboard);
+        assert_eq!(virtual_state.borrow().clear_attempts, 1);
+
+        let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+        let (mut clipboard, _, _, _) =
+            fake_clipboard_with_virtual(|state| state.sequence = 87, virtual_clipboard);
+        let external = virtual_files(b"external");
+        clipboard.write_virtual_files(&external);
+        virtual_state.borrow_mut().current_id = None;
+
+        NativeClipboard::shutdown(&mut clipboard);
+
+        assert!(external.is_released());
+        assert_eq!(virtual_state.borrow().clear_attempts, 0);
+        drop(clipboard);
+    }
+
+    #[test]
+    fn shutdown_retries_ole_clear_and_reports_persistent_withdrawal_failure() {
+        let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+        virtual_state.borrow_mut().clear_results.extend([false; 5]);
+        let (mut clipboard, clipboard_state, _, messages) =
+            fake_clipboard_with_virtual(|state| state.sequence = 88, virtual_clipboard);
+        let files = virtual_files(b"stuck");
+        clipboard.write_virtual_files(&files);
+
+        drop(clipboard);
+
+        assert!(files.is_released());
+        assert_eq!(virtual_state.borrow().clear_attempts, 5);
+        assert_eq!(clipboard_state.borrow().sleeps, [10, 20, 40, 80]);
+        assert_eq!(
+            messages.borrow().last().map(String::as_str),
+            Some("the clipboard still owned retired virtual files after 5 clear attempts")
+        );
+    }
+
+    #[test]
+    fn shutdown_does_not_clear_a_virtual_clipboard_replaced_during_retirement() {
+        let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+        virtual_state
+            .borrow_mut()
+            .current_results
+            .extend([true, false]);
+        let (mut clipboard, _, _, _) =
+            fake_clipboard_with_virtual(|state| state.sequence = 89, virtual_clipboard);
+        let files = virtual_files(b"replaced concurrently");
+        clipboard.write_virtual_files(&files);
+
+        NativeClipboard::shutdown(&mut clipboard);
+
+        assert!(files.is_released());
+        assert_eq!(virtual_state.borrow().current_queries, 2);
+        assert_eq!(virtual_state.borrow().clear_attempts, 0);
+    }
+
+    #[test]
+    fn shutdown_does_not_clear_a_clipboard_replaced_during_a_retry_delay() {
+        let (virtual_clipboard, virtual_state) = FakeVirtualClipboardApi::create();
+        virtual_state.borrow_mut().clear_results.push_back(false);
+        virtual_state
+            .borrow_mut()
+            .current_results
+            .extend([true, true, false]);
+        let (mut clipboard, clipboard_state, _, _) =
+            fake_clipboard_with_virtual(|state| state.sequence = 90, virtual_clipboard);
+        let files = virtual_files(b"owned");
+        clipboard.write_virtual_files(&files);
+
+        drop(clipboard);
+
+        assert!(files.is_released());
+        assert_eq!(virtual_state.borrow().clear_attempts, 1);
+        assert_eq!(clipboard_state.borrow().sleeps, [10]);
     }
 
     #[test]

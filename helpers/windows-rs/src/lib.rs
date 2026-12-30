@@ -35,9 +35,12 @@ pub mod session;
 pub mod simulator;
 pub mod single_instance;
 pub mod tray_model;
+pub mod virtual_clipboard;
+pub mod virtual_ole;
 pub mod windows_adapters;
 pub mod windows_app;
 pub mod windows_autostart;
+pub mod windows_identity;
 pub mod windows_tray;
 pub mod words;
 

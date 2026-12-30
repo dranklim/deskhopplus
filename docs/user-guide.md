@@ -143,13 +143,24 @@ transfer.
 An offer you do not answer in two minutes is declined for you. Copy again to get it back.
 
 When the transfer completes, the files are put on the clipboard as if you had copied them locally.
-Paste them anywhere. They live in a temporary folder:
+Paste them anywhere, as many times as you like. Transferred file clipboard data has **no time-based
+expiry**: it stays available until the clipboard is replaced or the helper exits, logs out, or
+restarts.
 
-- macOS: `deskhopplus` inside your temporary directory. In Terminal: `open "$TMPDIR/deskhopplus"`.
-- Windows: `%TEMP%\deskhopplus`.
+On Windows, the helper normally keeps the file data in memory and exposes it through Windows'
+virtual-file clipboard formats. That avoids creating a temporary plaintext copy for the normal
+paste path. If Windows cannot provide the virtual-file clipboard, the helper falls back to ordinary
+file paths and writes the set under `%TEMP%\deskhopplus`.
 
-The helper empties that folder every time it starts. Only the newest set survives a restart. Move
-the files somewhere real if you want to keep them.
+On macOS the received set is stored under `deskhopplus` in your temporary directory. In Terminal:
+`open "$TMPDIR/deskhopplus"`.
+
+The helper empties the temporary folder every time it starts. Only the newest set there survives a
+restart. Move fallback or macOS files somewhere real if you want to keep them independently.
+
+Virtual files reduce temporary plaintext files and full-file copies; they do not make the clipboard
+private from another program running on the same computer. Clipboard-format listeners can still
+read the standard formats Windows exposes, and the operating system may page helper memory to disk.
 
 A file that grows between the copy and the accept, such as a log, arrives at the size it had when
 you copied it. A file that shrinks fails the transfer.
@@ -667,8 +678,13 @@ nothing else.
 1. Right-click the tray icon. If **Start at logon** is ticked, click it to untick it. (If the
    helper is not running, run the exe first.) This removes the logon entry it made.
 2. Click **Quit DeskHopPlus Helper**.
-3. Delete `%LOCALAPPDATA%\deskhopplus\`.
+3. Delete `%LOCALAPPDATA%\deskhopplus\` and `%TEMP%\deskhopplus\`.
 4. Delete the exe.
+
+Windows keeps the non-exportable TPM key outside `%LOCALAPPDATA%`; it holds no clipboard data and
+does not remain usable as an installed helper after the exe is deleted. A later installation reuses
+that key instead of creating a replacement. To revoke the computer's board registration, use the
+board wipe below as well.
 
 ### The boards
 

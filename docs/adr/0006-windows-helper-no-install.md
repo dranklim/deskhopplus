@@ -16,12 +16,13 @@ anything installed on the target machine.** Concretely, today:
 
 1. **Static CRT.** The release target builds with `+crt-static`, including the shared C core, so
    there is no redistributable to install.
-2. **Inbox libraries only** — `user32 shell32 ole32 setupapi hid cfgmgr32 crypt32 bcrypt`.
+2. **Inbox libraries only** — `user32 shell32 ole32 setupapi hid cfgmgr32 crypt32 bcrypt ncrypt`.
    Anything not already on a stock Windows install is not a candidate. `bcrypt` was added when
    the helper was built ([#82](https://github.com/myn/deskhopplus/issues/82)) for
    `BCryptGenRandom`, the documented system RNG the shared core's entropy seam is fed from; it
-   ships with Windows, so the rule above governs it unchanged. The list is what is linked
-   today, not a closed set — what is closed is the rule.
+   ships with Windows, so the rule above governs it unchanged. `ncrypt` is likewise inbox and
+   provides the persisted CNG TPM-backed helper identity; DPAPI remains the explicit fallback.
+   The list is what is linked today, not a closed set — what is closed is the rule.
 3. **No runtime package manager.** Cargo dependencies are compile-time inputs and are linked into
    the executable; nothing is installed on the target machine. No vcpkg, conan, or other
    target-side package manager is allowed.
@@ -71,7 +72,9 @@ rediscovering it.
   (`GetModuleFileNameW`) and rewrite themselves when it no longer matches, rather than assuming an
   install path. `mkroamer`'s `autostart.h` chose the Startup folder for exactly this reason; #49's
   three-mechanism ladder keeps that self-heal and adds the fallbacks a managed laptop needs.
-- **The secret cannot lean on an install location or a code signature.** DPAPI
-  (`CryptProtectData`, user-account-bound, no signature, no prompt) is what remains, and it is a
-  better fit here than the macOS helper's plain file — see `SecretStore.swift`, whose Keychain
-  reasoning does not transfer.
+- **The secret cannot lean on an install location or a code signature.** A new Windows helper
+  identity uses a persisted, non-exportable CNG key in the platform TPM provider when available.
+  DPAPI (`CryptProtectData`, user-account-bound, no signature, no prompt) is the explicit fallback
+  for machines with no usable TPM, the storage for the pinned board key, and the unchanged backend
+  for identities created by older builds. TPM protection prevents key export; it is not a same-user
+  process-isolation boundary.

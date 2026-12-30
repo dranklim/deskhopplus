@@ -119,7 +119,6 @@ pub struct HelperRuntime<C: NativeClipboard, P: RuntimePlatform> {
     config_callbacks: Rc<RefCell<ConfigCallbacks>>,
     config_answers: VecDeque<(u32, Answer)>,
     firmware: FirmwareUpdate,
-    files: FileStore,
     platform: P,
     payloads: PayloadQueue,
     pending_hid: VecDeque<HidEvent>,
@@ -139,7 +138,8 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
         Self::new_with_file_store(parts, FileStore::new(file_root))
     }
 
-    pub fn new_with_file_store(parts: RuntimeParts<C, P>, files: FileStore) -> Self {
+    pub fn new_with_file_store(mut parts: RuntimeParts<C, P>, files: FileStore) -> Self {
+        parts.clipboard.replace_file_store(files);
         let RuntimeParts {
             mut session,
             transport,
@@ -189,7 +189,6 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
             config_callbacks,
             config_answers: VecDeque::new(),
             firmware: FirmwareUpdate::default(),
-            files,
             platform,
             payloads,
             pending_hid: VecDeque::new(),
@@ -531,7 +530,7 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
             refused |= frame_refused;
             while let Some(output) = self.pending_clip.pop_front() {
                 let mut dispatch = OutputDispatch::new(self);
-                dispatch.emit(&output);
+                dispatch.emit_owned(output);
                 changed = true;
             }
             while let Some(event) = self.pending_hid.pop_front() {
@@ -934,15 +933,14 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperEffects for HelperRuntime<C, 
         self.platform.withdraw_file_question(id);
     }
 
-    fn deliver_files(&mut self, delivery: &FileDelivery) {
-        let Some(written) = self.files.write(delivery) else {
+    fn deliver_files(&mut self, delivery: FileDelivery) {
+        let count = delivery.files.len();
+        if !self.clipboard.deliver_files(delivery) {
             self.platform.log(&format!(
                 "{} file(s) arrived and could not be written; nothing was put on the clipboard",
-                delivery.files.len()
+                count
             ));
-            return;
-        };
-        self.clipboard.deliver_files(written.paths);
+        }
     }
 
     fn schedule_retry(&mut self, after_ms: u32) {

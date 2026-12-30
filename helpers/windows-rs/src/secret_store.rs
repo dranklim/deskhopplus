@@ -9,11 +9,13 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use crate::core;
+use crate::session::Identity as SessionIdentity;
 
 pub const PRIVATE_KEY_SIZE: usize = 32;
 pub const PUBLIC_KEY_SIZE: usize = 64;
 pub const KEY_ID_SIZE: usize = 8;
 const MAX_PROTECTED_BLOB: u64 = 64 * 1024;
+const HARDWARE_IDENTITY_MARKER: &str = "tpm-identity-v1";
 
 pub trait Protection {
     fn protect(&mut self, plain: &[u8]) -> Option<Vec<u8>>;
@@ -37,10 +39,137 @@ impl Drop for Identity {
     }
 }
 
+impl Identity {
+    pub(crate) fn into_session_identity(mut self) -> SessionIdentity {
+        let private_key = std::mem::take(&mut self.private_key);
+        SessionIdentity::from_private_key(self.public_key, self.key_id, private_key)
+    }
+}
+
 pub struct SecretStore<P, R> {
     directory: PathBuf,
     protection: P,
     random: R,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IdentityBackend {
+    Dpapi,
+    Tpm,
+}
+
+pub struct LoadedIdentity {
+    pub session: SessionIdentity,
+    pub backend: IdentityBackend,
+    pub persisted: bool,
+    pub fallback_reason: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum HardwareIdentityError {
+    Unavailable(String),
+    Failed(String),
+}
+
+pub trait HardwareIdentityProvider {
+    fn create(&mut self) -> Result<SessionIdentity, HardwareIdentityError>;
+    fn open(&mut self) -> Result<SessionIdentity, String>;
+}
+
+pub struct IdentityManager<P, R, H> {
+    store: SecretStore<P, R>,
+    hardware: H,
+}
+
+impl<P: Protection, R: RandomSource, H: HardwareIdentityProvider> IdentityManager<P, R, H> {
+    pub fn new(directory: impl Into<PathBuf>, protection: P, random: R, hardware: H) -> Self {
+        Self {
+            store: SecretStore::new(directory, protection, random),
+            hardware,
+        }
+    }
+
+    pub fn load_identity(&mut self) -> Result<LoadedIdentity, String> {
+        let marker = self.store.directory.join(HARDWARE_IDENTITY_MARKER);
+        if fs::symlink_metadata(&marker).is_ok() {
+            let session = self.hardware.open().map_err(|error| {
+                format!(
+                    "the saved TPM-backed helper identity could not be opened; refusing to replace it: {error}"
+                )
+            })?;
+            return Ok(LoadedIdentity {
+                session,
+                backend: IdentityBackend::Tpm,
+                persisted: true,
+                fallback_reason: None,
+            });
+        }
+
+        if fs::symlink_metadata(self.store.directory.join("identity")).is_ok() {
+            return self.load_dpapi(None);
+        }
+
+        match self.hardware.create() {
+            Ok(session) => {
+                write_hardware_marker(&marker)?;
+                Ok(LoadedIdentity {
+                    session,
+                    backend: IdentityBackend::Tpm,
+                    persisted: true,
+                    fallback_reason: None,
+                })
+            }
+            Err(HardwareIdentityError::Unavailable(reason)) => self.load_dpapi(Some(reason)),
+            Err(HardwareIdentityError::Failed(reason)) => Err(format!(
+                "the TPM-backed helper identity could not be initialized; refusing a replacement key: {reason}"
+            )),
+        }
+    }
+
+    pub fn load_board_key(&mut self) -> Vec<u8> {
+        self.store.load_board_key()
+    }
+
+    pub fn save_board_key(&mut self, key: &[u8]) -> bool {
+        self.store.save_board_key(key)
+    }
+
+    fn load_dpapi(&mut self, fallback_reason: Option<String>) -> Result<LoadedIdentity, String> {
+        let identity = self.store.load_identity()?;
+        let persisted = identity.persisted;
+        Ok(LoadedIdentity {
+            session: identity.into_session_identity(),
+            backend: IdentityBackend::Dpapi,
+            persisted,
+            fallback_reason,
+        })
+    }
+}
+
+fn write_hardware_marker(path: &Path) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| "the TPM identity marker has no parent directory".to_owned())?;
+    fs::create_dir_all(directory).map_err(|error| {
+        format!(
+            "the TPM-backed helper identity was created but its marker could not be stored: {error}"
+        )
+    })?;
+    let mut temporary = path.as_os_str().to_os_string();
+    temporary.push(".new");
+    let temporary = PathBuf::from(temporary);
+    fs::write(&temporary, b"tpm\n").map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        format!(
+            "the TPM-backed helper identity was created but its marker could not be stored: {error}"
+        )
+    })?;
+    replace_file(&temporary, path).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        format!(
+            "the TPM-backed helper identity was created but its marker could not be stored: {error}"
+        )
+    })
 }
 
 impl<P: Protection, R: RandomSource> SecretStore<P, R> {
@@ -201,5 +330,53 @@ struct SensitiveBytes(Vec<u8>);
 impl Drop for SensitiveBytes {
     fn drop(&mut self) {
         wipe(&mut self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn marker_test_directory(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "deskhopplus-rs-marker-{name}-{}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn a_marker_path_without_a_parent_is_refused() {
+        assert_eq!(
+            write_hardware_marker(Path::new("")),
+            Err("the TPM identity marker has no parent directory".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_marker_write_failure_removes_a_partial_temporary_file() {
+        let directory = marker_test_directory("write-failure");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(directory.join("identity.new")).unwrap();
+
+        let error = write_hardware_marker(&directory.join("identity")).unwrap_err();
+
+        assert!(error.contains("created but its marker could not be stored"));
+        assert!(directory.join("identity.new").is_dir());
+        assert!(!directory.join("identity").exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_marker_replace_failure_removes_the_temporary_file() {
+        let directory = marker_test_directory("replace-failure");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(directory.join("identity")).unwrap();
+
+        let error = write_hardware_marker(&directory.join("identity")).unwrap_err();
+
+        assert!(error.contains("created but its marker could not be stored"));
+        assert!(directory.join("identity").is_dir());
+        assert!(!directory.join("identity.new").exists());
+        fs::remove_dir_all(directory).unwrap();
     }
 }
