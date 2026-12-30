@@ -1733,6 +1733,42 @@ mod tests {
     }
 
     #[test]
+    fn reattaching_after_promotion_registers_the_icon_without_retrying_promotion() {
+        let executable = r"C:\Tools\helper.exe".to_owned();
+        let (mut tray, state) = FakePlatform::make(|state| {
+            state.notify_result = true;
+            state.executable = Some(executable.clone());
+            state.root_result = (0, ROOT_KEY as usize);
+            state.notify_names = vec!["matching".to_owned()];
+            state.entry_results.push_back((0, ENTRY_KEY as usize));
+            state
+                .query_results
+                .push_back((0, REG_SZ, Some(executable.clone()), false));
+            state.mark_result = 0;
+        });
+
+        tray.attach(WINDOW);
+        assert!(tray.promoted);
+        assert_eq!(
+            tray.take_messages(),
+            [
+                "tray icon registered with the Windows shell",
+                "tray icon promoted to the taskbar",
+            ]
+        );
+
+        tray.detach();
+        tray.attach(WINDOW);
+
+        assert_eq!(tray.promote_attempts, 1);
+        assert_eq!(
+            tray.take_messages(),
+            ["tray icon registered with the Windows shell"]
+        );
+        assert_eq!(state.borrow().mark_calls, 1);
+    }
+
+    #[test]
     fn the_tray_lifecycle_updates_icons_tooltips_progress_and_balloons() {
         let (mut tray, state) = FakePlatform::make(|state| {
             state.notify_result = true;
