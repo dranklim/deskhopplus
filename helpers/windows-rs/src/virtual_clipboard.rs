@@ -56,7 +56,7 @@ pub struct VirtualFileStream {
     data: Arc<SharedData>,
     start: usize,
     length: usize,
-    position: usize,
+    position: u64,
 }
 
 struct SharedData {
@@ -163,7 +163,7 @@ impl VirtualFileStream {
     }
 
     pub fn position(&self) -> u64 {
-        self.position as u64
+        self.position
     }
 
     pub fn is_empty(&self) -> bool {
@@ -177,15 +177,15 @@ impl VirtualFileStream {
     ) -> Result<u64, VirtualStreamError> {
         let base = match origin {
             VirtualSeek::Start => 0i128,
-            VirtualSeek::Current => self.position as i128,
-            VirtualSeek::End => self.length as i128,
+            VirtualSeek::Current => i128::from(self.position),
+            VirtualSeek::End => i128::from(self.length as u64),
         };
         let position = base
             .checked_add(i128::from(displacement))
-            .filter(|position| (0..=self.length as i128).contains(position))
+            .and_then(|position| u64::try_from(position).ok())
             .ok_or(VirtualStreamError::InvalidPosition)?;
-        self.position = position as usize;
-        Ok(position as u64)
+        self.position = position;
+        Ok(position)
     }
 
     pub fn clone_stream(&self) -> Option<Self> {
@@ -204,11 +204,14 @@ impl VirtualFileStream {
 
     pub fn read(&mut self, output: &mut [u8]) -> usize {
         let state = self.data.lock();
-        let remaining = self.length.saturating_sub(self.position);
-        let count = remaining.min(output.len());
-        let start = self.start + self.position;
+        let remaining = (self.length as u64).saturating_sub(self.position);
+        let count = remaining.min(output.len() as u64) as usize;
+        if count == 0 {
+            return 0;
+        }
+        let start = self.start + self.position as usize;
         output[..count].copy_from_slice(&state.bytes[start..start + count]);
-        self.position += count;
+        self.position += count as u64;
         count
     }
 }

@@ -112,10 +112,10 @@ impl HardwareIdentityProvider for TpmIdentityProvider {
                 .map_err(HardwareIdentityError::Failed);
         }
 
-        let key = match self.backend.create_key(provider.handle) {
-            Ok(key) => OwnedTpmHandle::new(Rc::clone(&self.backend), key),
+        let (key, created) = match self.backend.create_key(provider.handle) {
+            Ok(key) => (OwnedTpmHandle::new(Rc::clone(&self.backend), key), true),
             Err(status) if status == NTE_EXISTS => match self.backend.open_key(provider.handle) {
-                Ok(key) => OwnedTpmHandle::new(Rc::clone(&self.backend), key),
+                Ok(key) => (OwnedTpmHandle::new(Rc::clone(&self.backend), key), false),
                 Err(status) => {
                     return Err(HardwareIdentityError::Failed(format!(
                         "the raced TPM identity could not be opened ({})",
@@ -131,14 +131,16 @@ impl HardwareIdentityProvider for TpmIdentityProvider {
             }
         };
 
-        self.backend
-            .prepare_created_key(key.handle)
-            .map_err(|status| {
-                HardwareIdentityError::Failed(format!(
-                    "the TPM identity key was created but could not be finalized ({})",
-                    hr(status)
-                ))
-            })?;
+        if created {
+            self.backend
+                .prepare_created_key(key.handle)
+                .map_err(|status| {
+                    HardwareIdentityError::Failed(format!(
+                        "the TPM identity key was created but could not be finalized ({})",
+                        hr(status)
+                    ))
+                })?;
+        }
         self.identity_from_key(provider, key)
             .map_err(HardwareIdentityError::Failed)
     }
@@ -706,17 +708,20 @@ mod tests {
 
         assert_eq!(identity.public_key, HELPER_PUBLIC);
         assert_eq!(state.borrow().policies, [(12, 0)]);
-        let imported = &state.borrow().imported[0];
-        assert_eq!(
-            u32::from_ne_bytes(imported[..4].try_into().unwrap()),
-            BCRYPT_ECDH_PUBLIC_P256_MAGIC
-        );
-        assert_eq!(u32::from_ne_bytes(imported[4..8].try_into().unwrap()), 32);
-        assert_eq!(&imported[8..], &BOARD_PUBLIC);
 
         let mut shared = [0u8; 32];
         assert!(identity.ecdh(&BOARD_PUBLIC, &mut shared));
         assert_eq!(shared, SHARED_SECRET);
+        {
+            let state = state.borrow();
+            let imported = state.imported.first().unwrap();
+            assert_eq!(
+                u32::from_ne_bytes(imported[..4].try_into().unwrap()),
+                BCRYPT_ECDH_PUBLIC_P256_MAGIC
+            );
+            assert_eq!(u32::from_ne_bytes(imported[4..8].try_into().unwrap()), 32);
+            assert_eq!(&imported[8..], &BOARD_PUBLIC);
+        }
         let mut core_shared = [0u8; 32];
         assert!(unsafe {
             core::dh_p256_ecdh(
@@ -951,7 +956,7 @@ mod tests {
         let mut identity = provider.create().unwrap();
         let mut shared = [0u8; 32];
         assert!(!identity.ecdh(&[0; 64], &mut shared));
-        assert!(state.borrow().imported.len() == 1);
+        assert!(state.borrow().imported.is_empty());
     }
 
     #[test]

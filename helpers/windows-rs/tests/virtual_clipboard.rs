@@ -140,10 +140,13 @@ fn streams_seek_and_read_without_copying_the_whole_file_set() {
         stream.seek(-1, VirtualSeek::Start),
         Err(VirtualStreamError::InvalidPosition)
     );
-    assert_eq!(
-        stream.seek(5, VirtualSeek::Start),
-        Err(VirtualStreamError::InvalidPosition)
-    );
+    assert_eq!(stream.seek(5, VirtualSeek::Start), Ok(5));
+    assert_eq!(stream.position(), 5);
+    bytes.fill(0);
+    assert_eq!(stream.read(&mut bytes), 0);
+    assert_eq!(bytes, [0, 0]);
+    assert_eq!(stream.position(), 5);
+    assert_eq!(stream.seek(-2, VirtualSeek::End), Ok(2));
 }
 
 #[test]
