@@ -1502,29 +1502,35 @@ impl NativeClipboard for WinClipboard {
             return ClipboardWriteResult::rejected();
         }
         if !self.open_for_write() {
-            if let Some(block) = png_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dibv5_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dib_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                png_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dibv5_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dib_block.unwrap_or(ptr::null_mut()),
+            );
             self.log("the image arrived but the clipboard would not open; it was not written");
             return ClipboardWriteResult::rejected();
         }
         if expected_sequence.is_some_and(|expected| expected != self.clipboard.sequence_number()) {
             self.clipboard.close();
-            if let Some(block) = png_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dibv5_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dib_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                png_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dibv5_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dib_block.unwrap_or(ptr::null_mut()),
+            );
             self.log("a prefetched image was discarded because a newer Windows copy exists");
             return ClipboardWriteResult::rejected();
         }
@@ -1590,51 +1596,62 @@ impl NativeClipboard for WinClipboard {
         let dib_block =
             global_from_bytes_with(&mut **self.memory.borrow_mut(), &representations.dib);
         if png_block.is_none() || dibv5_block.is_none() || dib_block.is_none() {
-            if let Some(block) = text_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = png_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dibv5_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dib_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                text_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                png_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dibv5_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dib_block.unwrap_or(ptr::null_mut()),
+            );
             self.log(
                 "an arriving bundle's picture could not build PNG, CF_DIBV5, and CF_DIB; its text is written alone",
             );
             return self.write_text(utf8);
         }
         if text_block.is_none() {
-            if let Some(block) = png_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dibv5_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dib_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                png_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dibv5_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dib_block.unwrap_or(ptr::null_mut()),
+            );
             self.log(
                 "an arriving bundle's text would not convert to wide text; its picture is written alone",
             );
             return self.write_image(png, None);
         }
         if !self.open_for_write() {
-            if let Some(block) = text_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = png_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dibv5_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
-            if let Some(block) = dib_block {
-                free_global_with(&mut **self.memory.borrow_mut(), block);
-            }
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                text_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                png_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dibv5_block.unwrap_or(ptr::null_mut()),
+            );
+            free_global_with(
+                &mut **self.memory.borrow_mut(),
+                dib_block.unwrap_or(ptr::null_mut()),
+            );
             self.log("a bundle arrived but the clipboard would not open; it was not written");
             return ClipboardWriteResult::rejected();
         }
@@ -1797,9 +1814,8 @@ fn global_from_wide_with(api: &mut dyn GlobalMemoryApi, wide: &[u16]) -> Option<
 
 fn path_payload_len(wide_len: usize) -> Option<usize> {
     let wide_bytes = wide_len.checked_mul(std::mem::size_of::<u16>())?;
-    std::mem::size_of::<u32>()
-        .checked_mul(5)?
-        .checked_add(wide_bytes)
+    let header_bytes = std::mem::size_of::<u32>() * 5;
+    header_bytes.checked_add(wide_bytes)
 }
 
 fn global_from_paths_with(api: &mut dyn GlobalMemoryApi, paths: &[PathBuf]) -> Option<HGLOBAL> {
@@ -6230,6 +6246,15 @@ mod tests {
             interface_detail_path(&valid).as_deref(),
             Some(r"\?\hid#vid_1209&pid_0001")
         );
+
+        let state = Rc::new(RefCell::new(FakeHidState {
+            interface_details: VecDeque::from([(true, Some(vec![0; minimum]))]),
+            ..FakeHidState::default()
+        }));
+        let api = FakeHidSystemApi { state };
+        let mut storage = vec![0u8; minimum];
+        let interface = SP_DEVICE_INTERFACE_DATA::default();
+        assert!(api.interface_detail(-1, &interface, storage.as_mut_ptr().cast(), minimum as u32,));
     }
 
     #[test]

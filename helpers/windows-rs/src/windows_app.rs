@@ -7,8 +7,9 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::ffi::{OsString, c_void};
 use std::iter;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -16,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::GUID_DEVINTERFACE_HID;
 use windows_sys::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, S_OK, WAIT_OBJECT_0,
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HMODULE, HWND, LPARAM, S_OK, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Com::{
     CLSCTX, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
@@ -61,7 +62,7 @@ use crate::fw_push::Phase;
 use crate::fw_update::read_firmware_file;
 use crate::hid_transport::HidTransport;
 use crate::runtime::{HelperRuntime, RuntimeParts, RuntimePlatform};
-use crate::secret_store::{RandomSource, SecretStore};
+use crate::secret_store::{Identity, Protection, RandomSource, SecretStore};
 use crate::session::{HelperSession, Identity as SessionIdentity};
 use crate::single_instance::{Acquire, SingleInstance};
 use crate::tray_model::{PresenceEvent, TrayCommand, TrayModel, TrayView};
@@ -111,9 +112,73 @@ struct ConfigJob {
 }
 
 struct WindowsPlatform {
-    secrets: SecretStore<DpapiProtection, BcryptRandom>,
+    secrets: Box<dyn HelperSecrets>,
     tray: Rc<RefCell<TrayModel>>,
     log: Arc<Mutex<DebugLog>>,
+}
+
+struct NotificationHandles {
+    device: HDEVNOTIFY,
+    suspend: HPOWERNOTIFY,
+    display: HPOWERNOTIFY,
+}
+
+trait HelperSecrets {
+    fn load_identity(&mut self) -> Result<Identity, String>;
+    fn load_board_key(&mut self) -> Vec<u8>;
+    fn save_board_key(&mut self, key: &[u8]) -> bool;
+}
+
+impl<P, R> HelperSecrets for SecretStore<P, R>
+where
+    P: Protection,
+    R: RandomSource,
+{
+    fn load_identity(&mut self) -> Result<Identity, String> {
+        SecretStore::load_identity(self)
+    }
+
+    fn load_board_key(&mut self) -> Vec<u8> {
+        SecretStore::load_board_key(self)
+    }
+
+    fn save_board_key(&mut self, key: &[u8]) -> bool {
+        SecretStore::save_board_key(self, key)
+    }
+}
+
+trait WindowsStartup {
+    fn instance_lock(&mut self) -> Box<dyn crate::single_instance::InstanceLock>;
+    fn initialize_com(&mut self) -> bool;
+    fn application_directory(&mut self) -> PathBuf;
+    fn create_window(&mut self) -> Result<HWND, String>;
+    fn taskbar_created(&mut self) -> u32;
+    fn start_gdiplus(&mut self) -> Option<GdiplusSession>;
+    fn register_notifications(&mut self, window: HWND) -> NotificationHandles;
+    fn secrets(&mut self, directory: &Path) -> Box<dyn HelperSecrets>;
+    fn aead(&mut self) -> Option<CngAeadProvider>;
+    fn clipboard(&mut self, window: HWND, log: Arc<Mutex<DebugLog>>) -> WinClipboard;
+    fn register_clipboard_listener(&mut self, window: HWND) -> bool;
+    fn file_store(&mut self, log: Arc<Mutex<DebugLog>>) -> FileStore;
+    fn autostart(&mut self, directory: &Path, log: Arc<Mutex<DebugLog>>) -> Box<dyn AppAutostart>;
+    fn tray(&mut self) -> Box<dyn AppTray>;
+    fn windows_api(&mut self) -> Arc<dyn AppWindowsApi>;
+    fn choose_firmware(&mut self) -> Box<dyn FnMut(HWND) -> Option<PathBuf>>;
+    fn now_ms(&mut self) -> u32;
+}
+
+struct SystemWindowsStartup {
+    file_root: PathBuf,
+    firmware_dialog: Rc<dyn FirmwareDialogApi>,
+}
+
+impl Default for SystemWindowsStartup {
+    fn default() -> Self {
+        Self {
+            file_root: FileStore::default_root(),
+            firmware_dialog: Rc::new(SystemFirmwareDialogApi),
+        }
+    }
 }
 
 trait AppRuntime {
@@ -159,6 +224,7 @@ trait AppConfigHttp {
 }
 
 trait AppAutostart {
+    fn start(&mut self);
     fn enabled(&self) -> bool;
     fn enable(&mut self);
     fn disable(&mut self);
@@ -390,6 +456,10 @@ impl AppConfigHttp for ConfigHttp {
 }
 
 impl<P: AutostartPlatform> AppAutostart for Autostart<P> {
+    fn start(&mut self) {
+        Autostart::start(self);
+    }
+
     fn enabled(&self) -> bool {
         self.record().enabled
     }
@@ -512,6 +582,112 @@ impl AppWindowsApi for SystemWindowsAppApi {
     }
 }
 
+impl WindowsStartup for SystemWindowsStartup {
+    fn instance_lock(&mut self) -> Box<dyn crate::single_instance::InstanceLock> {
+        Box::new(NamedMutexLock::default())
+    }
+
+    fn initialize_com(&mut self) -> bool {
+        unsafe {
+            CoInitializeEx(
+                ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as CLSCTX,
+            ) >= 0
+        }
+    }
+
+    fn application_directory(&mut self) -> PathBuf {
+        application_directory()
+    }
+
+    fn create_window(&mut self) -> Result<HWND, String> {
+        create_window()
+    }
+
+    fn taskbar_created(&mut self) -> u32 {
+        unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
+    }
+
+    fn start_gdiplus(&mut self) -> Option<GdiplusSession> {
+        GdiplusSession::start()
+    }
+
+    fn register_notifications(&mut self, window: HWND) -> NotificationHandles {
+        let mut filter = DEV_BROADCAST_DEVICEINTERFACE_W {
+            dbcc_size: std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+            dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
+            dbcc_classguid: GUID_DEVINTERFACE_HID,
+            ..DEV_BROADCAST_DEVICEINTERFACE_W::default()
+        };
+        NotificationHandles {
+            device: unsafe {
+                RegisterDeviceNotificationW(
+                    window,
+                    (&mut filter as *mut DEV_BROADCAST_DEVICEINTERFACE_W).cast(),
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                )
+            },
+            suspend: unsafe {
+                RegisterSuspendResumeNotification(window, DEVICE_NOTIFY_WINDOW_HANDLE)
+            },
+            display: unsafe {
+                RegisterPowerSettingNotification(
+                    window,
+                    &GUID_CONSOLE_DISPLAY_STATE,
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                )
+            },
+        }
+    }
+
+    fn secrets(&mut self, directory: &Path) -> Box<dyn HelperSecrets> {
+        Box::new(SecretStore::new(directory, DpapiProtection, BcryptRandom))
+    }
+
+    fn aead(&mut self) -> Option<CngAeadProvider> {
+        CngAeadProvider::new()
+    }
+
+    fn clipboard(&mut self, window: HWND, log: Arc<Mutex<DebugLog>>) -> WinClipboard {
+        WinClipboard::new_with_log(window, log_callback(log))
+    }
+
+    fn register_clipboard_listener(&mut self, window: HWND) -> bool {
+        unsafe { windows_sys::Win32::System::DataExchange::AddClipboardFormatListener(window) != 0 }
+    }
+
+    fn file_store(&mut self, log: Arc<Mutex<DebugLog>>) -> FileStore {
+        FileStore::with_log(self.file_root.clone(), log_callback(log))
+    }
+
+    fn autostart(&mut self, directory: &Path, log: Arc<Mutex<DebugLog>>) -> Box<dyn AppAutostart> {
+        Box::new(Autostart::new(
+            directory,
+            LoggedAutostartPlatform {
+                inner: WinAutostartPlatform::default(),
+                log,
+            },
+        ))
+    }
+
+    fn tray(&mut self) -> Box<dyn AppTray> {
+        Box::new(WinTray::default())
+    }
+
+    fn windows_api(&mut self) -> Arc<dyn AppWindowsApi> {
+        Arc::new(SystemWindowsAppApi)
+    }
+
+    fn choose_firmware(&mut self) -> Box<dyn FnMut(HWND) -> Option<PathBuf>> {
+        let dialog = Rc::clone(&self.firmware_dialog);
+        Box::new(move |window| choose_firmware_with(window, dialog.as_ref()))
+    }
+
+    fn now_ms(&mut self) -> u32 {
+        now_ms()
+    }
+}
+
 pub struct WindowsApp {
     window: HWND,
     taskbar_created: u32,
@@ -540,9 +716,14 @@ pub struct WindowsApp {
 }
 
 pub fn run() -> i32 {
-    let mut app = match WindowsApp::new() {
-        Ok(app) => app,
-        Err(_) => return 1,
+    run_with_app(WindowsApp::new_with_startup(
+        &mut SystemWindowsStartup::default(),
+    ))
+}
+
+fn run_with_app(app: Result<Box<WindowsApp>, String>) -> i32 {
+    let Ok(mut app) = app else {
+        return 1;
     };
     APP_POINTER.store(&mut *app as *mut WindowsApp, Ordering::Release);
     app.start();
@@ -553,32 +734,26 @@ pub fn run() -> i32 {
 }
 
 impl WindowsApp {
-    fn new() -> Result<Box<Self>, String> {
-        let mut single_instance = SingleInstance::new(Box::new(NamedMutexLock::default()));
+    fn new_with_startup(startup: &mut impl WindowsStartup) -> Result<Box<Self>, String> {
+        let mut single_instance = SingleInstance::new(startup.instance_lock());
         match single_instance.acquire() {
             Acquire::Acquired => {}
             Acquire::AlreadyRunning => return Err("another helper is already running".to_owned()),
             Acquire::Failed(detail) => return Err(detail),
         }
 
-        let com = unsafe {
-            CoInitializeEx(
-                ptr::null(),
-                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as CLSCTX,
-            )
-        };
-        let com_initialized = com >= 0;
+        let com_initialized = startup.initialize_com();
 
-        let directory = application_directory();
+        let directory = startup.application_directory();
         std::fs::create_dir_all(&directory)
             .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
         let enabled = crate::debug_logging::is_on(&directory);
         let debug = DebugLog::start(&directory, enabled);
         let log = Arc::new(Mutex::new(debug));
 
-        let window = create_window()?;
-        let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-        let gdiplus = GdiplusSession::start();
+        let window = startup.create_window()?;
+        let taskbar_created = startup.taskbar_created();
+        let gdiplus = startup.start_gdiplus();
         if gdiplus.is_none() {
             write_log(
                 &log,
@@ -586,19 +761,11 @@ impl WindowsApp {
             );
         }
 
-        let mut filter = DEV_BROADCAST_DEVICEINTERFACE_W {
-            dbcc_size: std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
-            dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
-            dbcc_classguid: GUID_DEVINTERFACE_HID,
-            ..DEV_BROADCAST_DEVICEINTERFACE_W::default()
-        };
-        let device_notification = unsafe {
-            RegisterDeviceNotificationW(
-                window,
-                (&mut filter as *mut DEV_BROADCAST_DEVICEINTERFACE_W).cast(),
-                DEVICE_NOTIFY_WINDOW_HANDLE,
-            )
-        };
+        let NotificationHandles {
+            device: device_notification,
+            suspend: suspend_notification,
+            display: display_notification,
+        } = startup.register_notifications(window);
         if device_notification.is_null() {
             write_log(
                 &log,
@@ -608,8 +775,6 @@ impl WindowsApp {
                 ),
             );
         }
-        let suspend_notification =
-            unsafe { RegisterSuspendResumeNotification(window, DEVICE_NOTIFY_WINDOW_HANDLE) };
         if suspend_notification == 0 {
             write_log(
                 &log,
@@ -619,13 +784,6 @@ impl WindowsApp {
                 ),
             );
         }
-        let display_notification = unsafe {
-            RegisterPowerSettingNotification(
-                window,
-                &GUID_CONSOLE_DISPLAY_STATE,
-                DEVICE_NOTIFY_WINDOW_HANDLE,
-            )
-        };
         if display_notification == 0 {
             write_log(
                 &log,
@@ -636,7 +794,7 @@ impl WindowsApp {
             );
         }
 
-        let mut secrets = SecretStore::new(&directory, DpapiProtection, BcryptRandom);
+        let mut secrets = startup.secrets(&directory);
         let identity = match secrets.load_identity() {
             Ok(identity) => identity,
             Err(_) => {
@@ -679,7 +837,7 @@ impl WindowsApp {
         };
         let session = HelperSession::new(session_identity, board_key, entropy());
 
-        let clipboard_service = match CngAeadProvider::new() {
+        let clipboard_service = match startup.aead() {
             Some(aead) => {
                 ClipService::new(Box::new(aead), entropy(), ClipService::DEFAULT_CAPACITY)
             }
@@ -693,14 +851,9 @@ impl WindowsApp {
         };
         let cursor = CursorPlacement::new(Box::new(WindowsCursorPlatform::default()));
 
-        let clipboard_log = Arc::clone(&log);
-        let clipboard = WinClipboard::new_with_log(window, move |message| {
-            write_log(&clipboard_log, message);
-        });
+        let clipboard = startup.clipboard(window, Arc::clone(&log));
         let clipboard_host = ClipboardHost::new(clipboard);
-        let clipboard_listener =
-            unsafe { windows_sys::Win32::System::DataExchange::AddClipboardFormatListener(window) }
-                != 0;
+        let clipboard_listener = startup.register_clipboard_listener(window);
         if !clipboard_listener {
             write_log(
                 &log,
@@ -716,13 +869,10 @@ impl WindowsApp {
         };
         let transport = HidTransport::new(Box::new(WinHidBackend::default()));
 
-        let file_log = Arc::clone(&log);
-        let mut files = FileStore::with_log(FileStore::default_root(), move |message| {
-            write_log(&file_log, message);
-        });
+        let mut files = startup.file_store(Arc::clone(&log));
         files.collect_garbage();
 
-        let now = now_ms();
+        let now = startup.now_ms();
         let runtime = HelperRuntime::new_with_file_store(
             RuntimeParts {
                 session,
@@ -736,20 +886,13 @@ impl WindowsApp {
             files,
         );
 
-        let autostart_log = Arc::clone(&log);
-        let mut autostart = Autostart::new(
-            &directory,
-            LoggedAutostartPlatform {
-                inner: WinAutostartPlatform::default(),
-                log: autostart_log,
-            },
-        );
+        let mut autostart = startup.autostart(&directory, Arc::clone(&log));
         autostart.start();
 
         Ok(Box::new(Self {
             window,
             taskbar_created,
-            tray: Box::new(WinTray::default()),
+            tray: startup.tray(),
             _gdiplus: gdiplus,
             tray_model,
             runtime: Box::new(runtime),
@@ -757,11 +900,11 @@ impl WindowsApp {
             config_jobs: Arc::new(Mutex::new(VecDeque::new())),
             config_replies: HashMap::new(),
             config_connected: Arc::new(AtomicBool::new(false)),
-            autostart: Box::new(autostart),
+            autostart,
             _single_instance: single_instance,
             log,
-            os: Arc::new(SystemWindowsAppApi),
-            choose_firmware: Box::new(choose_firmware),
+            os: startup.windows_api(),
+            choose_firmware: startup.choose_firmware(),
             device_notification,
             suspend_notification,
             display_notification,
@@ -1247,49 +1390,112 @@ fn dispatch_window_message(
     app.handle_message(window, message, parameter, detail)
 }
 
+trait WindowSystemApi {
+    fn module_handle(&self) -> HMODULE;
+    fn register_class(&self, class: &WNDCLASSW) -> u32;
+    fn last_error(&self) -> u32;
+    fn create_window(&self, module: HMODULE) -> HWND;
+}
+
+struct SystemWindowApi;
+
+impl WindowSystemApi for SystemWindowApi {
+    fn module_handle(&self) -> HMODULE {
+        unsafe { GetModuleHandleW(ptr::null()) }
+    }
+
+    fn register_class(&self, class: &WNDCLASSW) -> u32 {
+        u32::from(unsafe { RegisterClassW(class) })
+    }
+
+    fn last_error(&self) -> u32 {
+        unsafe { GetLastError() }
+    }
+
+    fn create_window(&self, module: HMODULE) -> HWND {
+        unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                WINDOW_CLASS,
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                module,
+                ptr::null(),
+            )
+        }
+    }
+}
+
 fn create_window() -> Result<HWND, String> {
-    let module = unsafe { GetModuleHandleW(ptr::null()) };
+    create_window_with(&SystemWindowApi)
+}
+
+fn create_window_with(api: &impl WindowSystemApi) -> Result<HWND, String> {
+    let module = api.module_handle();
     let class = WNDCLASSW {
         lpfnWndProc: Some(window_proc),
         hInstance: module,
         lpszClassName: WINDOW_CLASS,
         ..WNDCLASSW::default()
     };
-    if unsafe { RegisterClassW(&class) } == 0 {
-        let error = unsafe { GetLastError() };
+    if api.register_class(&class) == 0 {
+        let error = api.last_error();
         if error != ERROR_CLASS_ALREADY_EXISTS {
             return Err(format!("RegisterClassW failed with Win32 error {error}"));
         }
     }
-    let window = unsafe {
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            WINDOW_CLASS,
-            w!(""),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            module,
-            ptr::null(),
-        )
-    };
+    let window = api.create_window(module);
     if window.is_null() {
         return Err(format!(
             "CreateWindowExW failed with Win32 error {}",
-            unsafe { GetLastError() }
+            api.last_error()
         ));
     }
     Ok(window)
 }
 
+trait KnownFolderApi {
+    fn local_app_data(&self, folder: &mut PWSTR) -> i32;
+    fn free(&self, pointer: *mut c_void);
+    fn environment_value(&self) -> Option<OsString>;
+    fn temp_directory(&self) -> PathBuf;
+}
+
+struct SystemKnownFolderApi;
+
+impl KnownFolderApi for SystemKnownFolderApi {
+    fn local_app_data(&self, folder: &mut PWSTR) -> i32 {
+        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, ptr::null_mut(), folder) }
+    }
+
+    fn free(&self, pointer: *mut c_void) {
+        unsafe {
+            CoTaskMemFree(pointer);
+        }
+    }
+
+    fn environment_value(&self) -> Option<OsString> {
+        std::env::var_os("LOCALAPPDATA")
+    }
+
+    fn temp_directory(&self) -> PathBuf {
+        std::env::temp_dir()
+    }
+}
+
 fn application_directory() -> PathBuf {
+    application_directory_with(&SystemKnownFolderApi)
+}
+
+fn application_directory_with(api: &impl KnownFolderApi) -> PathBuf {
     let mut folder: PWSTR = ptr::null_mut();
-    let status =
-        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, ptr::null_mut(), &mut folder) };
+    let status = api.local_app_data(&mut folder);
     if status == S_OK && !folder.is_null() {
         let mut length = 0usize;
         while unsafe { *folder.add(length) } != 0 {
@@ -1299,18 +1505,28 @@ fn application_directory() -> PathBuf {
             std::slice::from_raw_parts(folder, length)
         }))
         .join("deskhopplus");
-        unsafe {
-            CoTaskMemFree(folder.cast());
-        }
+        api.free(folder.cast());
         return path;
     }
-    std::env::var_os("LOCALAPPDATA")
+    api.environment_value()
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(|| api.temp_directory())
         .join("deskhopplus")
 }
 
-fn choose_firmware(window: HWND) -> Option<PathBuf> {
+trait FirmwareDialogApi {
+    fn choose(&self, dialog: &mut OPENFILENAMEW) -> bool;
+}
+
+struct SystemFirmwareDialogApi;
+
+impl FirmwareDialogApi for SystemFirmwareDialogApi {
+    fn choose(&self, dialog: &mut OPENFILENAMEW) -> bool {
+        unsafe { GetOpenFileNameW(dialog) != 0 }
+    }
+}
+
+fn choose_firmware_with(window: HWND, api: &dyn FirmwareDialogApi) -> Option<PathBuf> {
     let mut path = [0u16; 260];
     let filter: Vec<u16> = "Firmware image (*.uf2)\0*.uf2\0All files (*.*)\0*.*\0\0"
         .encode_utf16()
@@ -1325,7 +1541,7 @@ fn choose_firmware(window: HWND) -> Option<PathBuf> {
         Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
         ..OPENFILENAMEW::default()
     };
-    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
+    if !api.choose(&mut dialog) {
         return None;
     }
     let length = path.iter().position(|character| *character == 0)?;
@@ -1340,6 +1556,10 @@ fn write_log(log: &Arc<Mutex<DebugLog>>, message: &str) {
     if let Ok(mut log) = log.lock() {
         log.write(now_ms(), message);
     }
+}
+
+fn log_callback(log: Arc<Mutex<DebugLog>>) -> impl FnMut(&str) {
+    move |message| write_log(&log, message)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1573,6 +1793,10 @@ mod tests {
     }
 
     impl AppAutostart for FakeAutostart {
+        fn start(&mut self) {
+            self.state.borrow_mut().calls.push("start");
+        }
+
         fn enabled(&self) -> bool {
             self.state.borrow().enabled
         }
@@ -1774,6 +1998,300 @@ mod tests {
         fn release(&mut self) {}
     }
 
+    struct ScriptedInstanceLock {
+        result: Result<bool, String>,
+    }
+
+    impl InstanceLock for ScriptedInstanceLock {
+        fn try_acquire(&mut self, _name: &str) -> Result<bool, String> {
+            self.result.clone()
+        }
+
+        fn release(&mut self) {}
+    }
+
+    #[derive(Default)]
+    struct FakeSecretsState {
+        identity: Option<Result<Identity, String>>,
+        board_key: Option<Vec<u8>>,
+        save_result: bool,
+        saved: Vec<Vec<u8>>,
+    }
+
+    struct FakeSecrets {
+        state: Rc<RefCell<FakeSecretsState>>,
+    }
+
+    impl HelperSecrets for FakeSecrets {
+        fn load_identity(&mut self) -> Result<Identity, String> {
+            self.state
+                .borrow_mut()
+                .identity
+                .take()
+                .expect("the scripted identity is available once")
+        }
+
+        fn load_board_key(&mut self) -> Vec<u8> {
+            self.state.borrow_mut().board_key.take().unwrap_or_default()
+        }
+
+        fn save_board_key(&mut self, key: &[u8]) -> bool {
+            self.state.borrow_mut().saved.push(key.to_vec());
+            self.state.borrow().save_result
+        }
+    }
+
+    fn scripted_identity(persisted: bool) -> Identity {
+        let mut private_key = [0u8; 32];
+        private_key[31] = 1;
+        Identity {
+            private_key,
+            public_key: [2; 64],
+            key_id: [3; 8],
+            persisted,
+        }
+    }
+
+    struct ScriptedStartup {
+        calls: Rc<RefCell<Vec<&'static str>>>,
+        instance_result: Result<bool, String>,
+        com_initialized: bool,
+        directory: PathBuf,
+        file_root: PathBuf,
+        window_result: Result<HWND, String>,
+        taskbar: u32,
+        gdiplus: bool,
+        device_notification: HDEVNOTIFY,
+        suspend_notification: HPOWERNOTIFY,
+        display_notification: HPOWERNOTIFY,
+        secrets: Rc<RefCell<FakeSecretsState>>,
+        aead: bool,
+        clipboard_listener: bool,
+        autostart: Rc<RefCell<FakeAutostartState>>,
+        tray: Rc<RefCell<FakeTrayState>>,
+        os: Arc<Mutex<FakeWindowsState>>,
+        now: u32,
+    }
+
+    impl ScriptedStartup {
+        fn new(directory: PathBuf) -> Self {
+            Self {
+                calls: Rc::new(RefCell::new(Vec::new())),
+                instance_result: Ok(true),
+                com_initialized: true,
+                file_root: directory.join("files"),
+                directory,
+                window_result: Ok(0x1000usize as HWND),
+                taskbar: 0x2000,
+                gdiplus: true,
+                device_notification: 0x3000usize as HDEVNOTIFY,
+                suspend_notification: 0x4000,
+                display_notification: 0x5000,
+                secrets: Rc::new(RefCell::new(FakeSecretsState {
+                    identity: Some(Ok(scripted_identity(false))),
+                    board_key: Some(vec![7; 64]),
+                    save_result: true,
+                    ..FakeSecretsState::default()
+                })),
+                aead: true,
+                clipboard_listener: true,
+                autostart: Rc::new(RefCell::new(FakeAutostartState::default())),
+                tray: Rc::new(RefCell::new(FakeTrayState::default())),
+                os: Arc::new(Mutex::new(FakeWindowsState::default())),
+                now: 0x1234,
+            }
+        }
+
+        fn record(&self, call: &'static str) {
+            self.calls.borrow_mut().push(call);
+        }
+    }
+
+    impl WindowsStartup for ScriptedStartup {
+        fn instance_lock(&mut self) -> Box<dyn InstanceLock> {
+            self.record("instance");
+            Box::new(ScriptedInstanceLock {
+                result: self.instance_result.clone(),
+            })
+        }
+
+        fn initialize_com(&mut self) -> bool {
+            self.record("com");
+            self.com_initialized
+        }
+
+        fn application_directory(&mut self) -> PathBuf {
+            self.record("directory");
+            self.directory.clone()
+        }
+
+        fn create_window(&mut self) -> Result<HWND, String> {
+            self.record("window");
+            self.window_result.clone()
+        }
+
+        fn taskbar_created(&mut self) -> u32 {
+            self.record("taskbar");
+            self.taskbar
+        }
+
+        fn start_gdiplus(&mut self) -> Option<GdiplusSession> {
+            self.record("gdiplus");
+            self.gdiplus.then(GdiplusSession::for_test)
+        }
+
+        fn register_notifications(&mut self, _window: HWND) -> NotificationHandles {
+            self.record("notifications");
+            NotificationHandles {
+                device: self.device_notification,
+                suspend: self.suspend_notification,
+                display: self.display_notification,
+            }
+        }
+
+        fn secrets(&mut self, _directory: &Path) -> Box<dyn HelperSecrets> {
+            self.record("secrets");
+            Box::new(FakeSecrets {
+                state: Rc::clone(&self.secrets),
+            })
+        }
+
+        fn aead(&mut self) -> Option<CngAeadProvider> {
+            self.record("aead");
+            self.aead
+                .then(|| CngAeadProvider::new().expect("Windows CI provides the AES-GCM provider"))
+        }
+
+        fn clipboard(&mut self, window: HWND, log: Arc<Mutex<DebugLog>>) -> WinClipboard {
+            self.record("clipboard");
+            WinClipboard::new_with_log(window, move |message| write_log(&log, message))
+        }
+
+        fn register_clipboard_listener(&mut self, _window: HWND) -> bool {
+            self.record("listener");
+            self.clipboard_listener
+        }
+
+        fn file_store(&mut self, log: Arc<Mutex<DebugLog>>) -> FileStore {
+            self.record("files");
+            FileStore::with_log(self.file_root.clone(), move |message| {
+                write_log(&log, message);
+            })
+        }
+
+        fn autostart(
+            &mut self,
+            _directory: &Path,
+            _log: Arc<Mutex<DebugLog>>,
+        ) -> Box<dyn AppAutostart> {
+            self.record("autostart");
+            Box::new(FakeAutostart {
+                state: Rc::clone(&self.autostart),
+            })
+        }
+
+        fn tray(&mut self) -> Box<dyn AppTray> {
+            self.record("tray");
+            Box::new(FakeTray {
+                state: Rc::clone(&self.tray),
+            })
+        }
+
+        fn windows_api(&mut self) -> Arc<dyn AppWindowsApi> {
+            self.record("os");
+            Arc::new(FakeWindowsApi {
+                state: Arc::clone(&self.os),
+            })
+        }
+
+        fn choose_firmware(&mut self) -> Box<dyn FnMut(HWND) -> Option<PathBuf>> {
+            self.record("firmware-picker");
+            Box::new(|_| None)
+        }
+
+        fn now_ms(&mut self) -> u32 {
+            self.record("now");
+            self.now
+        }
+    }
+
+    struct FakeWindowApi {
+        module: HMODULE,
+        registration: u32,
+        error: u32,
+        window: HWND,
+    }
+
+    impl WindowSystemApi for FakeWindowApi {
+        fn module_handle(&self) -> HMODULE {
+            self.module
+        }
+
+        fn register_class(&self, _class: &WNDCLASSW) -> u32 {
+            self.registration
+        }
+
+        fn last_error(&self) -> u32 {
+            self.error
+        }
+
+        fn create_window(&self, _module: HMODULE) -> HWND {
+            self.window
+        }
+    }
+
+    struct FakeKnownFolderApi<'a> {
+        status: i32,
+        folder: *mut u16,
+        environment: Option<OsString>,
+        temp: &'a Path,
+        freed: std::cell::Cell<bool>,
+    }
+
+    impl KnownFolderApi for FakeKnownFolderApi<'_> {
+        fn local_app_data(&self, folder: &mut PWSTR) -> i32 {
+            *folder = self.folder;
+            self.status
+        }
+
+        fn free(&self, _pointer: *mut c_void) {
+            self.freed.set(true);
+        }
+
+        fn environment_value(&self) -> Option<OsString> {
+            self.environment.clone()
+        }
+
+        fn temp_directory(&self) -> PathBuf {
+            self.temp.to_path_buf()
+        }
+    }
+
+    enum FakeFirmwareDialogApi {
+        Cancel,
+        Select(Vec<u16>),
+        Fill,
+    }
+
+    impl FirmwareDialogApi for FakeFirmwareDialogApi {
+        fn choose(&self, dialog: &mut OPENFILENAMEW) -> bool {
+            unsafe {
+                match self {
+                    Self::Cancel => return false,
+                    Self::Select(path) => {
+                        std::ptr::copy_nonoverlapping(path.as_ptr(), dialog.lpstrFile, path.len());
+                    }
+                    Self::Fill => {
+                        for index in 0..dialog.nMaxFile as usize {
+                            *dialog.lpstrFile.add(index) = u16::from(b'X');
+                        }
+                    }
+                }
+            }
+            true
+        }
+    }
+
     struct Fixture {
         app: Option<WindowsApp>,
         runtime: Rc<RefCell<FakeRuntimeState>>,
@@ -1867,6 +2385,29 @@ mod tests {
         )
     }
 
+    fn scripted_directory(label: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        std::env::temp_dir().join(format!(
+            "deskhopplus-windows-startup-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn directory_log_text(directory: &Path) -> String {
+        std::fs::read_to_string(directory.join("helper.log")).unwrap_or_default()
+    }
+
+    fn startup_error(result: Result<Box<WindowsApp>, String>) -> String {
+        match result {
+            Ok(mut app) => {
+                app.shutdown();
+                panic!("startup unexpectedly succeeded");
+            }
+            Err(detail) => detail,
+        }
+    }
+
     fn answer(status: u8, value: &[u8]) -> Answer {
         let mut answer = Answer {
             ok: status == 0,
@@ -1913,6 +2454,114 @@ mod tests {
         assert_eq!(
             SHUTDOWN_ACTIONS.last(),
             Some(&ShutdownAction::UninitializeCom)
+        );
+    }
+
+    #[test]
+    fn window_and_known_folder_helpers_cover_success_and_windows_failures() {
+        let window = create_window_with(&FakeWindowApi {
+            module: 7usize as HMODULE,
+            registration: 1,
+            error: 0,
+            window: 0x1000usize as HWND,
+        })
+        .unwrap();
+        assert_eq!(window as usize, 0x1000);
+
+        let already_registered = create_window_with(&FakeWindowApi {
+            module: 7usize as HMODULE,
+            registration: 0,
+            error: ERROR_CLASS_ALREADY_EXISTS,
+            window: 0x1000usize as HWND,
+        })
+        .unwrap();
+        assert_eq!(already_registered as usize, 0x1000);
+
+        assert_eq!(
+            create_window_with(&FakeWindowApi {
+                module: 7usize as HMODULE,
+                registration: 0,
+                error: 5,
+                window: 0x1000usize as HWND,
+            })
+            .unwrap_err(),
+            "RegisterClassW failed with Win32 error 5"
+        );
+        assert_eq!(
+            create_window_with(&FakeWindowApi {
+                module: 7usize as HMODULE,
+                registration: 1,
+                error: 6,
+                window: ptr::null_mut(),
+            })
+            .unwrap_err(),
+            "CreateWindowExW failed with Win32 error 6"
+        );
+
+        let native = [
+            u16::from(b'C'),
+            u16::from(b':'),
+            u16::from(b'\\'),
+            u16::from(b'd'),
+            u16::from(b'a'),
+            u16::from(b't'),
+            u16::from(b'a'),
+            0,
+        ];
+        let succeeded = FakeKnownFolderApi {
+            status: S_OK,
+            folder: native.as_ptr().cast_mut(),
+            environment: None,
+            temp: Path::new("fallback"),
+            freed: std::cell::Cell::new(false),
+        };
+        assert_eq!(
+            application_directory_with(&succeeded),
+            PathBuf::from("C:\\data").join("deskhopplus")
+        );
+        assert!(succeeded.freed.get());
+
+        let environment = FakeKnownFolderApi {
+            status: -1,
+            folder: ptr::null_mut(),
+            environment: Some(OsString::from("D:\\profile")),
+            temp: Path::new("fallback"),
+            freed: std::cell::Cell::new(false),
+        };
+        assert_eq!(
+            application_directory_with(&environment),
+            PathBuf::from("D:\\profile").join("deskhopplus")
+        );
+        assert!(!environment.freed.get());
+
+        let temporary = FakeKnownFolderApi {
+            status: S_OK,
+            folder: ptr::null_mut(),
+            environment: None,
+            temp: Path::new("C:\\temp"),
+            freed: std::cell::Cell::new(false),
+        };
+        assert_eq!(
+            application_directory_with(&temporary),
+            PathBuf::from("C:\\temp").join("deskhopplus")
+        );
+        assert!(!temporary.freed.get());
+    }
+
+    #[test]
+    fn firmware_dialog_handles_cancel_selection_and_missing_termination() {
+        assert_eq!(
+            choose_firmware_with(ptr::null_mut(), &FakeFirmwareDialogApi::Cancel),
+            None
+        );
+        let selected: Vec<u16> = "C:\\firmware.uf2\0".encode_utf16().collect();
+        assert_eq!(
+            choose_firmware_with(ptr::null_mut(), &FakeFirmwareDialogApi::Select(selected)),
+            Some(PathBuf::from("C:\\firmware.uf2"))
+        );
+        assert_eq!(
+            choose_firmware_with(ptr::null_mut(), &FakeFirmwareDialogApi::Fill),
+            None
         );
     }
 
@@ -1996,6 +2645,38 @@ mod tests {
         let calls = fixture.os.lock().unwrap().calls.clone();
         assert!(calls.contains(&format!("translate:{}", WM_APP + 9)));
         assert!(calls.contains(&format!("dispatch:{}", WM_APP + 9)));
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn run_with_app_maps_startup_failure_and_owns_a_successful_lifecycle() {
+        assert_eq!(run_with_app(Err("startup failed".to_owned())), 1);
+        assert!(APP_POINTER.load(Ordering::Acquire).is_null());
+
+        let mut fixture = fixture();
+        let app = fixture.take_app();
+        fixture
+            .os
+            .lock()
+            .unwrap()
+            .wait_results
+            .push_back(WAIT_OBJECT_0 + 2);
+        fixture.os.lock().unwrap().messages.push_back(FakeMessage {
+            message: WM_QUIT,
+            w_param: 11,
+        });
+
+        assert_eq!(run_with_app(Ok(Box::new(app))), 11);
+        assert!(fixture.runtime.borrow().calls.contains(&"start".to_owned()));
+        assert!(
+            fixture
+                .os
+                .lock()
+                .unwrap()
+                .calls
+                .contains(&"uninitialize-com".to_owned())
+        );
+        assert!(APP_POINTER.load(Ordering::Acquire).is_null());
         fixture.cleanup();
     }
 
@@ -2579,7 +3260,7 @@ mod tests {
         let tray = Rc::new(RefCell::new(TrayModel::default()));
         let log = Arc::clone(&fixture.app.as_ref().unwrap().log);
         let mut platform = WindowsPlatform {
-            secrets: SecretStore::new(&directory, DpapiProtection, BcryptRandom),
+            secrets: Box::new(SecretStore::new(&directory, DpapiProtection, BcryptRandom)),
             tray: Rc::clone(&tray),
             log: Arc::clone(&log),
         };
@@ -2678,7 +3359,7 @@ mod tests {
         let tray = Rc::new(RefCell::new(TrayModel::default()));
         let log = Arc::clone(&fixture.app.as_ref().unwrap().log);
         let platform = WindowsPlatform {
-            secrets: SecretStore::new(&directory, DpapiProtection, BcryptRandom),
+            secrets: Box::new(SecretStore::new(&directory, DpapiProtection, BcryptRandom)),
             tray,
             log,
         };
@@ -2768,5 +3449,230 @@ mod tests {
         assert!(!AppConfigHttp::idle_for(&http, 1));
         assert!(!AppConfigHttp::close_asked(&http));
         AppConfigHttp::stop(&mut http);
+    }
+
+    #[test]
+    fn scripted_startup_wires_every_component_and_shuts_down_cleanly() {
+        let directory = scripted_directory("success");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(crate::debug_logging::marker(&directory), []).unwrap();
+        let mut startup = ScriptedStartup::new(directory.clone());
+
+        let mut app = WindowsApp::new_with_startup(&mut startup).unwrap();
+
+        assert_eq!(app.window as usize, 0x1000);
+        assert_eq!(app.taskbar_created, 0x2000);
+        assert_eq!(app.device_notification as usize, 0x3000);
+        assert_eq!(app.suspend_notification, 0x4000);
+        assert_eq!(app.display_notification, 0x5000);
+        assert!(app.clipboard_listener);
+        assert!(app.com_initialized);
+        assert_eq!(app.last_tick, 0x1234);
+        assert_eq!(
+            startup.calls.borrow().as_slice(),
+            [
+                "instance",
+                "com",
+                "directory",
+                "window",
+                "taskbar",
+                "gdiplus",
+                "notifications",
+                "secrets",
+                "aead",
+                "clipboard",
+                "listener",
+                "files",
+                "now",
+                "autostart",
+                "tray",
+                "os",
+                "firmware-picker",
+            ]
+        );
+        assert_eq!(startup.autostart.borrow().calls, ["start"]);
+        let log = directory_log_text(&directory);
+        assert!(log.contains("helper key id: 0303030303030303"));
+        assert!(log.contains("this key could not be written"));
+        assert!(log.contains("stored board key found"));
+
+        app.shutdown();
+        let calls = startup.os.lock().unwrap().calls.clone();
+        assert!(calls.contains(&"clipboard-listener:4096".to_owned()));
+        assert!(calls.contains(&"device-notification:12288".to_owned()));
+        assert!(calls.contains(&"suspend-notification:16384".to_owned()));
+        assert!(calls.contains(&"power-notification:20480".to_owned()));
+        assert!(calls.contains(&"destroy:4096".to_owned()));
+        assert!(calls.contains(&"uninitialize-com".to_owned()));
+        assert!(startup.tray.borrow().calls.contains(&"detach".to_owned()));
+        drop(app);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn scripted_startup_logs_a_degraded_but_usable_environment() {
+        let directory = scripted_directory("degraded");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(crate::debug_logging::marker(&directory), []).unwrap();
+        let mut startup = ScriptedStartup::new(directory.clone());
+        startup.com_initialized = false;
+        startup.gdiplus = false;
+        startup.device_notification = ptr::null_mut();
+        startup.suspend_notification = 0;
+        startup.display_notification = 0;
+        startup.secrets.borrow_mut().identity = Some(Ok(scripted_identity(true)));
+        startup.secrets.borrow_mut().board_key = None;
+        startup.aead = false;
+        startup.clipboard_listener = false;
+
+        let mut app = WindowsApp::new_with_startup(&mut startup).unwrap();
+
+        assert!(app.device_notification.is_null());
+        assert_eq!(app.suspend_notification, 0);
+        assert_eq!(app.display_notification, 0);
+        assert!(!app.clipboard_listener);
+        assert!(!app.com_initialized);
+        let log = directory_log_text(&directory);
+        assert!(log.contains("the image codec could not start"));
+        assert!(log.contains("could not register for device notifications"));
+        assert!(log.contains("could not register for sleep notifications"));
+        assert!(log.contains("could not register for screen on/off notifications"));
+        assert!(log.contains("no stored board key"));
+        assert!(log.contains("this machine has no AES-GCM provider"));
+        assert!(log.contains("the clipboard listener could not be registered"));
+        assert!(!log.contains("this key could not be written"));
+
+        app.shutdown();
+        drop(app);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn scripted_startup_reports_instance_directory_window_and_identity_failures() {
+        let directory = scripted_directory("failures");
+        let mut already = ScriptedStartup::new(directory.clone());
+        already.instance_result = Ok(false);
+        assert_eq!(
+            startup_error(WindowsApp::new_with_startup(&mut already)),
+            "another helper is already running"
+        );
+        assert_eq!(already.calls.borrow().as_slice(), ["instance"]);
+
+        let mut failed = ScriptedStartup::new(directory.clone());
+        failed.instance_result = Err("named mutex unavailable".to_owned());
+        assert_eq!(
+            startup_error(WindowsApp::new_with_startup(&mut failed)),
+            "named mutex unavailable"
+        );
+        assert_eq!(failed.calls.borrow().as_slice(), ["instance"]);
+
+        let blocker = scripted_directory("directory-blocker");
+        std::fs::write(&blocker, []).unwrap();
+        let mut bad_directory = ScriptedStartup::new(blocker.clone());
+        assert!(
+            startup_error(WindowsApp::new_with_startup(&mut bad_directory))
+                .starts_with("could not create")
+        );
+        assert_eq!(
+            bad_directory.calls.borrow().as_slice(),
+            ["instance", "com", "directory"]
+        );
+        std::fs::remove_file(blocker).unwrap();
+
+        let mut bad_window = ScriptedStartup::new(directory.clone());
+        bad_window.window_result = Err("window unavailable".to_owned());
+        assert_eq!(
+            startup_error(WindowsApp::new_with_startup(&mut bad_window)),
+            "window unavailable"
+        );
+        assert_eq!(
+            bad_window.calls.borrow().as_slice(),
+            ["instance", "com", "directory", "window"]
+        );
+
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(crate::debug_logging::marker(&directory), []).unwrap();
+        let mut bad_identity = ScriptedStartup::new(directory.clone());
+        bad_identity.secrets.borrow_mut().identity = Some(Err("random source refused".to_owned()));
+        assert_eq!(
+            startup_error(WindowsApp::new_with_startup(&mut bad_identity)),
+            "could not load or create this helper's key"
+        );
+        assert!(
+            directory_log_text(&directory)
+                .contains("could not load or create this helper's key; the system RNG refused")
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn system_startup_adapters_execute_each_native_boundary() {
+        let directory = scripted_directory("native-startup");
+        let files = directory.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::create_dir_all(files.join("1-1")).unwrap();
+        std::fs::create_dir_all(files.join("2-1")).unwrap();
+        std::fs::write(crate::debug_logging::marker(&directory), []).unwrap();
+        let log = Arc::new(Mutex::new(DebugLog::start(&directory, true)));
+        let mut startup = SystemWindowsStartup {
+            file_root: files.clone(),
+            firmware_dialog: Rc::new(FakeFirmwareDialogApi::Select(
+                "C:\\firmware.uf2\0".encode_utf16().collect(),
+            )),
+        };
+
+        drop(startup.instance_lock());
+
+        let _ = startup.initialize_com();
+        let application = startup.application_directory();
+        assert!(application.ends_with("deskhopplus"));
+        let _ = SystemWindowApi.last_error();
+        let known_folders = SystemKnownFolderApi;
+        let _ = known_folders.environment_value();
+        let _ = known_folders.temp_directory();
+        let window = startup.create_window().unwrap_or(ptr::null_mut());
+        SystemWindowsAppApi.destroy_window(window);
+        let _ = startup.taskbar_created();
+        drop(startup.start_gdiplus());
+        let notifications = startup.register_notifications(ptr::null_mut());
+        SystemWindowsAppApi.unregister_device_notification(notifications.device);
+        SystemWindowsAppApi.unregister_suspend_notification(notifications.suspend);
+        SystemWindowsAppApi.unregister_power_notification(notifications.display);
+
+        let mut secrets = startup.secrets(&directory);
+        let identity = secrets.load_identity().unwrap();
+        assert_eq!(identity.public_key.len(), 64);
+        assert!(secrets.load_board_key().is_empty());
+        assert!(secrets.save_board_key(&[9; 64]));
+        assert_eq!(secrets.load_board_key(), [9; 64]);
+        drop(startup.aead());
+        let _clipboard = startup.clipboard(ptr::null_mut(), Arc::clone(&log));
+        assert!(!startup.register_clipboard_listener(ptr::null_mut()));
+        let mut store = startup.file_store(Arc::clone(&log));
+        store.collect_garbage();
+        assert!(!files.join("1-1").exists());
+
+        let mut autostart = startup.autostart(&directory, Arc::clone(&log));
+        autostart.start();
+        let mut tray = startup.tray();
+        tray.detach();
+        let api = startup.windows_api();
+        assert_eq!(api.def_window_proc(ptr::null_mut(), WM_APP + 12, 0, 0), 0);
+        let mut firmware_picker = startup.choose_firmware();
+        assert_eq!(
+            firmware_picker(ptr::null_mut()),
+            Some(PathBuf::from("C:\\firmware.uf2"))
+        );
+        let mut invalid_dialog = OPENFILENAMEW::default();
+        assert!(!SystemFirmwareDialogApi.choose(&mut invalid_dialog));
+        let _ = startup.now_ms();
+        let mut callback = log_callback(Arc::clone(&log));
+        callback("callback log");
+
+        SystemWindowsAppApi.uninitialize_com();
+        let text = directory_log_text(&directory);
+        assert!(text.contains("set(s) of files left by a previous run were removed"));
+        assert!(text.contains("callback log"));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

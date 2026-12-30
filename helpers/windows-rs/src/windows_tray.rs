@@ -364,6 +364,7 @@ impl TrayPlatform for SystemTrayPlatform {
 
 pub struct GdiplusSession {
     token: usize,
+    shutdown: bool,
 }
 
 impl GdiplusSession {
@@ -387,14 +388,27 @@ impl GdiplusSession {
             ..GdiplusStartupInput::default()
         };
         let status = startup(&mut token, &input);
-        (status == GdiplusOk && token != 0).then_some(Self { token })
+        (status == GdiplusOk && token != 0).then_some(Self {
+            token,
+            shutdown: true,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            token: 0,
+            shutdown: false,
+        }
     }
 }
 
 impl Drop for GdiplusSession {
     fn drop(&mut self) {
-        unsafe {
-            GdiplusShutdown(self.token);
+        if self.shutdown {
+            unsafe {
+                GdiplusShutdown(self.token);
+            }
         }
     }
 }

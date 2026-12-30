@@ -4,7 +4,7 @@
 //! Atomic-on-failure storage for files that arrive as one delivery.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -65,22 +65,11 @@ impl FileStore {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return;
         };
-        let mut sets = Vec::new();
-        let mut newest = None;
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let order = numeric_set_order(&name);
-            let replaces_newest = match newest.as_ref() {
-                Some((_, newest_order)) => order > *newest_order,
-                None => true,
-            };
-            if replaces_newest {
-                newest = Some((name.clone(), order));
-            }
-            sets.push((name, entry.path()));
-        }
-
-        let Some((newest_name, _)) = newest else {
+        let sets: Vec<(OsString, PathBuf)> = entries
+            .flatten()
+            .map(|entry| (entry.file_name(), entry.path()))
+            .collect();
+        let Some(newest_name) = newest_set(&sets).map(|(name, _)| name.clone()) else {
             return;
         };
         let mut removed = 0usize;
@@ -189,6 +178,11 @@ fn numeric_set_order(name: &OsStr) -> (u64, u64) {
     (primary.parse().unwrap_or(0), secondary.parse().unwrap_or(0))
 }
 
+fn newest_set(sets: &[(OsString, PathBuf)]) -> Option<&(OsString, PathBuf)> {
+    sets.iter()
+        .max_by_key(|(name, _)| (numeric_set_order(name), name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +230,39 @@ mod tests {
             logs.borrow().as_slice(),
             ["a directory for the arriving files could not be made"]
         );
+    }
+
+    #[test]
+    fn newest_set_does_not_depend_on_filesystem_entry_order() {
+        let ascending = [
+            (OsString::from("9-1"), PathBuf::new()),
+            (OsString::from("10-1"), PathBuf::new()),
+            (OsString::from("10-2"), PathBuf::new()),
+            (OsString::from("loose-file"), PathBuf::new()),
+        ];
+        let descending = [
+            (OsString::from("loose-file"), PathBuf::new()),
+            (OsString::from("10-2"), PathBuf::new()),
+            (OsString::from("10-1"), PathBuf::new()),
+            (OsString::from("9-1"), PathBuf::new()),
+        ];
+
+        assert_eq!(
+            newest_set(&ascending).map(|(name, _)| name),
+            Some(&OsString::from("10-2"))
+        );
+        assert_eq!(
+            newest_set(&descending).map(|(name, _)| name),
+            Some(&OsString::from("10-2"))
+        );
+        assert_eq!(
+            newest_set(&[
+                (OsString::from("same"), PathBuf::new()),
+                (OsString::from("same"), PathBuf::new()),
+            ])
+            .map(|(name, _)| name),
+            Some(&OsString::from("same"))
+        );
+        assert_eq!(newest_set(&[]), None);
     }
 }

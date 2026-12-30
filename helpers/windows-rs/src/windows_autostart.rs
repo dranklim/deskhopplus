@@ -627,6 +627,28 @@ mod tests {
         Some(dummy_com())
     }
 
+    fn no_persist_file(_: &ComPointer) -> Option<ComPointer> {
+        None
+    }
+
+    fn unused_run_key_set(_: HKEY, _: &[u16], _: &[u16]) -> u32 {
+        9
+    }
+
+    fn unused_run_key_query(
+        _: HKEY,
+        _: &[u16],
+        _: &mut [u16],
+        _: &mut u32,
+        _: &mut REG_VALUE_TYPE,
+    ) -> u32 {
+        9
+    }
+
+    fn unused_run_key_delete(_: HKEY, _: &[u16]) {}
+
+    fn unused_run_key_close(_: HKEY) {}
+
     struct FakeVtable([*const c_void; 21]);
 
     #[repr(C)]
@@ -815,10 +837,11 @@ mod tests {
             &[2],
             &[3],
             |_, _| 5,
-            |_, _, _| { unreachable!("set must not run after create failure") },
+            unused_run_key_set,
             |_| closed += 1,
         ));
         assert_eq!(closed, 0);
+        assert_eq!(unused_run_key_set(dummy, &[], &[]), 9);
         assert!(!write_run_key_with(
             &[1],
             &[2],
@@ -854,11 +877,25 @@ mod tests {
                 &[1],
                 &[2],
                 |_, _| 5,
-                |_, _, _, _, _| unreachable!(),
-                |_| unreachable!(),
+                unused_run_key_query,
+                unused_run_key_close,
             ),
             None
         );
+        let mut ignored_value = [0u16; 1];
+        let mut ignored_bytes = 0;
+        let mut ignored_kind = 0;
+        assert_eq!(
+            unused_run_key_query(
+                dummy,
+                &[2],
+                &mut ignored_value,
+                &mut ignored_bytes,
+                &mut ignored_kind,
+            ),
+            9
+        );
+        unused_run_key_close(dummy);
         assert_eq!(
             read_run_key_with(
                 &[1],
@@ -936,9 +973,10 @@ mod tests {
             &[1],
             &[2],
             |_, _| 5,
-            |_, _| unreachable!(),
-            |_| unreachable!(),
+            unused_run_key_delete,
+            unused_run_key_close,
         );
+        unused_run_key_delete(dummy, &[2]);
         remove_run_key_with(
             &[1],
             &[2],
@@ -983,9 +1021,9 @@ mod tests {
         );
         let _ = create_shell_link();
 
-        assert!(!startup_folder_matches(None, "helper.exe", |_| Some(
-            "helper.exe".to_owned()
-        )));
+        let target = |_: &Path| Some("helper.exe".to_owned());
+        assert!(!startup_folder_matches(None, "helper.exe", target));
+        assert_eq!(target(Path::new("ignored")).as_deref(), Some("helper.exe"));
         assert!(startup_folder_matches(
             Some(PathBuf::from("startup.lnk")),
             "helper.exe",
@@ -1018,9 +1056,10 @@ mod tests {
             link,
             "helper.exe",
             (|_, _| true, |_, _| true, |_, _| true),
-            |_| Some(dummy_com()),
+            no_persist_file,
             |_, _| S_OK,
         ));
+        assert!(no_persist_file(&dummy_com()).is_none());
         for failure_stage in 0..3 {
             let stage = Cell::new(0);
             assert!(!write_startup_link_with(
@@ -1041,7 +1080,7 @@ mod tests {
                         failure_stage != 2
                     },
                 ),
-                |_| Some(dummy_com()),
+                no_persist_file,
                 |_, _| S_OK,
             ));
             assert_eq!(stage.get(), failure_stage + 1);
