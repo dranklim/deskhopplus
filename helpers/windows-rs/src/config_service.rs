@@ -218,6 +218,13 @@ impl<'a> ConfigService<'a> {
         self.in_flight
     }
 
+    pub fn send_refused(&mut self) -> u32 {
+        let cookie = self.cookie;
+        self.in_flight = false;
+        self.cookie = 0;
+        cookie
+    }
+
     pub fn received(&mut self, kind: u8, body: &[u8], _now_ms: u32) -> bool {
         match kind {
             core::DH_MSG_CFG_VALUE => {
@@ -437,5 +444,18 @@ mod tests {
 
         let mut refused = ConfigService::new(reject_send, ignore_log, ignore_done);
         assert_eq!(refused.read(9, 300), 0);
+    }
+
+    #[test]
+    fn a_refused_transport_send_clears_the_pending_request_without_completing_it() {
+        let mut service = ConfigService::new(accept_send, ignore_log, ignore_done);
+
+        assert_eq!(service.send_refused(), 0);
+        let cookie = service.read(9, 300);
+        assert_ne!(cookie, 0);
+        assert!(service.busy());
+
+        assert_eq!(service.send_refused(), cookie);
+        assert!(!service.busy());
     }
 }

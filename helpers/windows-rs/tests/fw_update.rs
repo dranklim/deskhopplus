@@ -11,7 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use deskhop_helper::config_service::{Answer, ConfigService};
 use deskhop_helper::core::{
     self, DH_CFG_IMAGE_DATA_HEAD_SIZE, DH_CFG_IMAGE_KIND_BEGIN, DH_CFG_IMAGE_KIND_DATA,
-    DH_CFG_IMAGE_KIND_FINISH, DH_MSG_CFG_IMAGE, DH_MSG_CFG_IMAGE_ACK, DH_MSG_CFG_VALUE,
+    DH_CFG_IMAGE_KIND_FINISH, DH_MSG_CFG_GET, DH_MSG_CFG_IMAGE, DH_MSG_CFG_IMAGE_ACK,
+    DH_MSG_CFG_VALUE,
 };
 use deskhop_helper::fw_image::{
     FW_IMAGE_BASE, FW_IMAGE_PAGE, FW_IMAGE_PAGES, FW_IMAGE_SIZE, FW_UF2_FAMILY_RP2040,
@@ -625,4 +626,72 @@ fn a_refused_post_reboot_version_request_stays_pending() {
         vec![FirmwareUpdateEvent::BoardReturned]
     );
     assert_eq!(update.version_cookie(), 0);
+}
+
+#[test]
+fn a_refused_post_reboot_version_request_is_retried_and_finishes() {
+    let enabled = Rc::new(Cell::new(true));
+    let (mut config, outgoing, answers) = gated_config(Rc::clone(&enabled));
+    let mut update = FirmwareUpdate::default();
+    update
+        .start(&whole_uf2(1107), 0, &mut config, true)
+        .unwrap();
+
+    loop {
+        let (_, body) = outgoing.borrow_mut().pop_front().unwrap();
+        let ack = board_ack(&body, FW_IMAGE_SIZE);
+        assert!(config.received(DH_MSG_CFG_IMAGE_ACK, &ack, 1));
+        let (cookie, answer) = answers.borrow_mut().pop_front().unwrap();
+        if update
+            .answer(cookie, answer, 1, &mut config)
+            .iter()
+            .any(|event| matches!(event, FirmwareUpdateEvent::Written { .. }))
+        {
+            break;
+        }
+    }
+
+    assert_eq!(
+        update.session_changed(false, 10, &mut config),
+        vec![FirmwareUpdateEvent::BoardWentDown]
+    );
+    let events = update.session_changed(true, 20, &mut config);
+    assert_eq!(
+        events,
+        vec![
+            FirmwareUpdateEvent::BoardReturned,
+            FirmwareUpdateEvent::VersionRequested
+        ]
+    );
+    let refused_cookie = update.version_cookie();
+    assert_ne!(refused_cookie, 0);
+    assert_eq!(
+        outgoing.borrow_mut().pop_front().map(|(kind, _)| kind),
+        Some(DH_MSG_CFG_GET)
+    );
+    assert_eq!(config.send_refused(), refused_cookie);
+    assert!(update.request_refused(refused_cookie).is_empty());
+    assert_eq!(update.version_cookie(), 0);
+
+    assert_eq!(
+        update.tick(8001, true, &mut config),
+        vec![FirmwareUpdateEvent::VersionRequested]
+    );
+    let retried_cookie = update.version_cookie();
+    assert_ne!(retried_cookie, 0);
+    let mut answer = vec![0; 10];
+    answer[0] = FIRMWARE_VERSION_FIELD;
+    answer[2..4].copy_from_slice(&1107u16.to_le_bytes());
+    assert!(config.received(DH_MSG_CFG_VALUE, &answer, 8002));
+    let (cookie, answer) = answers.borrow_mut().pop_front().unwrap();
+    assert_eq!(cookie, retried_cookie);
+    assert!(matches!(
+        update.answer(cookie, answer, 8002, &mut config).as_slice(),
+        [FirmwareUpdateEvent::Finished {
+            verdict: deskhop_helper::fw_push::FwVerdict::Updated,
+            reported: 1107,
+            expected_version: Some(1107),
+        }]
+    ));
+    assert_eq!(update.phase(), deskhop_helper::fw_push::Phase::Idle);
 }

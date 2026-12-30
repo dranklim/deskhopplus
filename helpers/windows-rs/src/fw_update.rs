@@ -106,6 +106,7 @@ pub enum FirmwareUpdateEvent {
 pub struct FirmwareUpdate {
     push: FwPush,
     frame_length: u32,
+    request_offset: u32,
     request_cookie: u32,
     version_cookie: u32,
     awaiting_board: bool,
@@ -131,6 +132,7 @@ impl FirmwareUpdate {
         }
 
         self.push.load(uf2)?;
+        self.request_offset = 0;
         self.request_cookie = 0;
         self.version_cookie = 0;
         self.awaiting_board = false;
@@ -221,6 +223,27 @@ impl FirmwareUpdate {
         events
     }
 
+    pub fn request_refused(&mut self, cookie: u32) -> Vec<FirmwareUpdateEvent> {
+        let mut events = Vec::new();
+        if cookie == 0 {
+            return events;
+        }
+        if cookie == self.version_cookie {
+            self.version_cookie = 0;
+            return events;
+        }
+        if cookie == self.request_cookie {
+            self.fail(
+                &format!(
+                    "the frame for offset {} could not be sent",
+                    self.request_offset
+                ),
+                &mut events,
+            );
+        }
+        events
+    }
+
     pub fn session_changed(
         &mut self,
         live: bool,
@@ -293,6 +316,7 @@ impl FirmwareUpdate {
     ) {
         let frame = self.push.next_frame();
         self.frame_length = frame.length;
+        self.request_offset = frame.offset;
         let cookie = match frame.kind {
             FrameKind::None => return,
             FrameKind::Begin => config.image_begin(frame.length, now_ms),
@@ -398,5 +422,30 @@ mod tests {
         assert!(events.is_empty());
         assert_ne!(config.read(1, 11), 0);
         config.session_ended();
+    }
+
+    #[test]
+    fn request_refusal_handles_current_version_unknown_and_image_requests() {
+        let mut update = FirmwareUpdate::default();
+
+        assert!(update.request_refused(0).is_empty());
+
+        update.version_cookie = 7;
+        assert!(update.request_refused(7).is_empty());
+        assert_eq!(update.version_cookie, 0);
+
+        assert!(update.request_refused(8).is_empty());
+
+        update.request_cookie = 9;
+        update.request_offset = 4096;
+        let events = update.request_refused(9);
+        assert_eq!(
+            events,
+            [FirmwareUpdateEvent::Failed(
+                "the frame for offset 4096 could not be sent".to_owned()
+            )]
+        );
+        assert_eq!(update.phase(), Phase::Failed);
+        assert_eq!(update.request_cookie, 0);
     }
 }

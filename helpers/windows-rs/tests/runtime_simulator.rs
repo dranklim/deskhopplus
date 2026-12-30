@@ -2637,6 +2637,107 @@ fn runtime_config_requests_cover_every_verbl_busy_no_session_and_timeout_logging
 }
 
 #[test]
+fn runtime_refuses_config_and_firmware_work_when_the_transport_rejects_the_frame() {
+    let (mut config, config_state) = connected_runtime(FakeClipboard {
+        sequence: 1,
+        owner: 0,
+        writes: Vec::new(),
+        snapshot: None,
+    });
+    config_state.lock().unwrap().fail_write = Some("config transport refused".to_owned());
+    assert_eq!(
+        config.begin_config_request(&ApiRequest {
+            method: "POST".to_owned(),
+            target: "/api/field?id=1".to_owned(),
+            body: String::new(),
+        }),
+        Err("the config request could not be sent".to_owned())
+    );
+    assert!(config.take_config_answers().is_empty());
+
+    let (mut firmware, firmware_state) = connected_runtime(FakeClipboard {
+        sequence: 1,
+        owner: 0,
+        writes: Vec::new(),
+        snapshot: None,
+    });
+    firmware_state.lock().unwrap().fail_write = Some("firmware transport refused".to_owned());
+    assert_eq!(firmware.start_firmware_update(&whole_uf2(1)), Ok(()));
+    assert_eq!(
+        firmware.firmware_update().phase(),
+        deskhop_helper::fw_push::Phase::Failed
+    );
+    assert!(
+        firmware
+            .platform()
+            .firmware_notes
+            .iter()
+            .any(|(line, warning)| {
+                line == "Firmware update failed: the frame for offset 0 could not be sent"
+                    && *warning
+            })
+    );
+}
+
+#[test]
+fn runtime_reports_the_exact_later_firmware_page_the_transport_rejects() {
+    let (mut runtime, state) = connected_runtime(FakeClipboard {
+        sequence: 1,
+        owner: 0,
+        writes: Vec::new(),
+        snapshot: None,
+    });
+    let before = state.lock().unwrap().sent_frames.len();
+    runtime
+        .start_firmware_update(&whole_uf2(1))
+        .expect("a valid firmware image must start");
+
+    let begin = state.lock().unwrap().sent_frames[before].clone();
+    let begin_ack = runtime_board_ack(&begin, FW_IMAGE_SIZE);
+    state
+        .lock()
+        .unwrap()
+        .enqueue_board_frame(DH_MSG_CFG_IMAGE_ACK, &begin_ack, 1);
+    runtime.pump_hid();
+    let first_page = state.lock().unwrap().sent_frames[before + 1].clone();
+    let first_body = authenticated_body(&first_page);
+    assert_eq!(first_body[0], DH_CFG_IMAGE_KIND_DATA);
+    assert_eq!(u32::from_le_bytes(first_body[1..5].try_into().unwrap()), 0);
+
+    let first_ack = runtime_board_ack(&first_page, FW_IMAGE_SIZE);
+    state
+        .lock()
+        .unwrap()
+        .enqueue_board_frame(DH_MSG_CFG_IMAGE_ACK, &first_ack, 2);
+    state.lock().unwrap().fail_write = Some("later firmware page refused".to_owned());
+    runtime.pump_hid();
+
+    assert_eq!(
+        runtime.firmware_update().phase(),
+        deskhop_helper::fw_push::Phase::Failed
+    );
+    assert!(
+        runtime
+            .platform()
+            .firmware_notes
+            .iter()
+            .any(|(line, warning)| {
+                line == "Firmware update failed: the frame for offset 3840 could not be sent"
+                    && *warning
+            })
+    );
+    assert_eq!(
+        runtime
+            .platform()
+            .firmware_notes
+            .iter()
+            .filter(|(line, _)| line.starts_with("Firmware update failed:"))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn runtime_firmware_entry_points_refuse_invalid_images_and_busy_requests() {
     let (mut idle, _) = runtime_without_starting(
         FakeClipboard {

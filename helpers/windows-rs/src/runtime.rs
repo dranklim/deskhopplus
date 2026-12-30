@@ -272,8 +272,11 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
         }
 
         let cookie = start_config_request(&mut self.config_service, request, self.now_ms)?;
-        self.drain_work();
-        Ok(cookie)
+        if self.drain_work() {
+            Err("the config request could not be sent".to_owned())
+        } else {
+            Ok(cookie)
+        }
     }
 
     pub fn take_config_answers(&mut self) -> Vec<(u32, Answer)> {
@@ -512,7 +515,8 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
         self.bulk_was_allowed = live;
     }
 
-    fn drain_work(&mut self) {
+    fn drain_work(&mut self) -> bool {
+        let mut refused = false;
         loop {
             let mut changed = false;
             while let Some(message) = self.config_callbacks.borrow_mut().logs.pop_front() {
@@ -520,9 +524,11 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
                 changed = true;
             }
             self.process_config_answers();
-            if self.flush_config_outbound() {
+            let (flushed, frame_refused) = self.flush_config_outbound();
+            if flushed {
                 changed = true;
             }
+            refused |= frame_refused;
             while let Some(output) = self.pending_clip.pop_front() {
                 let mut dispatch = OutputDispatch::new(self);
                 dispatch.emit(&output);
@@ -545,6 +551,7 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
                 break;
             }
         }
+        refused
     }
 
     fn handle_hid_event(&mut self, event: HidEvent) -> Vec<SessionOutput> {
@@ -617,18 +624,25 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
         }
     }
 
-    fn flush_config_outbound(&mut self) -> bool {
-        let mut sent = false;
+    fn flush_config_outbound(&mut self) -> (bool, bool) {
+        let mut flushed = false;
+        let mut refused = false;
         loop {
             let item = self.config_callbacks.borrow_mut().outbound.pop_front();
             let Some((kind, body)) = item else {
-                return sent;
+                return (flushed, refused);
             };
-            {
+            let accepted = {
                 let mut dispatch = OutputDispatch::new(self);
-                dispatch.send_payload(kind, &body, "a config or firmware frame", "");
+                dispatch.send_payload(kind, &body, "a config or firmware frame", "")
+            };
+            if !accepted {
+                let cookie = self.config_service.send_refused();
+                let events = self.firmware.request_refused(cookie);
+                self.apply_firmware_events(events);
+                refused = true;
             }
-            sent = true;
+            flushed = true;
         }
     }
 
