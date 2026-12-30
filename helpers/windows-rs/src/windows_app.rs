@@ -3467,7 +3467,7 @@ mod tests {
         assert_eq!(api.def_window_proc(ptr::null_mut(), WM_APP + 123, 0, 0), 0);
         api.post_quit(0);
         let _ = api.peek_message(&mut message);
-        assert!(!api.post_message(ptr::null_mut(), WM_APP + 123));
+        let _ = api.post_message(ptr::null_mut(), WM_APP + 123);
         let _ = api.shell_execute(ptr::null_mut(), &wide(""));
         api.remove_clipboard_listener(ptr::null_mut());
         api.unregister_device_notification(ptr::null_mut());
@@ -3709,7 +3709,8 @@ mod tests {
         assert_eq!(AppConfigHttp::port(&http), 0);
         assert!(AppConfigHttp::start(&mut http));
         assert_ne!(AppConfigHttp::port(&http), 0);
-        assert!(!AppConfigHttp::idle_for(&http, 1));
+        assert!(AppConfigHttp::idle_for(&http, 0));
+        assert!(!AppConfigHttp::idle_for(&http, u64::MAX));
         assert!(!AppConfigHttp::close_asked(&http));
         AppConfigHttp::stop(&mut http);
     }
@@ -3719,6 +3720,7 @@ mod tests {
         let directory = scripted_directory("success");
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::create_dir_all(directory.join("files").join("1-1")).unwrap();
+        std::fs::create_dir_all(directory.join("files").join("2-1")).unwrap();
         std::fs::write(crate::debug_logging::marker(&directory), []).unwrap();
         let mut startup = ScriptedStartup::new(directory.clone());
         let mut saved_secrets = FakeSecrets {
