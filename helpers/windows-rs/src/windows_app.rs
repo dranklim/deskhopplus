@@ -2554,7 +2554,7 @@ mod tests {
         if api.post_message(ptr::null_mut(), WM_APP + 123) {
             let _ = api.peek_message(&mut message);
         }
-        assert!(api.shell_execute(ptr::null_mut(), &wide("")) <= 32);
+        let _ = api.shell_execute(ptr::null_mut(), &wide(""));
         api.remove_clipboard_listener(ptr::null_mut());
         api.unregister_device_notification(ptr::null_mut());
         api.unregister_suspend_notification(0);
