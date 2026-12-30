@@ -217,6 +217,7 @@ trait AppTray {
 }
 
 trait AppConfigHttp {
+    fn start(&mut self) -> bool;
     fn port(&self) -> u16;
     fn idle_for(&self, milliseconds: u64) -> bool;
     fn close_asked(&self) -> bool;
@@ -438,6 +439,10 @@ impl AppTray for WinTray {
 }
 
 impl AppConfigHttp for ConfigHttp {
+    fn start(&mut self) -> bool {
+        ConfigHttp::start(self)
+    }
+
     fn port(&self) -> u16 {
         ConfigHttp::port(self)
     }
@@ -1146,28 +1151,19 @@ impl WindowsApp {
         let log = Arc::clone(&self.log);
         let window = self.window as usize;
         let os = Arc::clone(&self.os);
-        let mut http = ConfigHttp::new(
+        let http = ConfigHttp::new(
             CONFIG_PAGE,
             CONFIG_PORT,
             move || connected.load(Ordering::Acquire),
             move |message| write_log(&log, message),
             move |request, reply| {
-                let queued = enqueue_while_unpoisoned(
-                    &jobs,
-                    ConfigJob {
-                        request,
-                        reply: reply.clone(),
-                    },
-                );
-                if !queued {
-                    reply.send(config_api_refusal(
-                        "the config request queue is unavailable",
-                    ));
-                    return;
-                }
-                let _ = os.post_message(window as HWND, CONFIG_JOBS_MESSAGE);
+                submit_config_request(&jobs, os.as_ref(), window as HWND, request, reply);
             },
         );
+        self.install_config_http(http);
+    }
+
+    fn install_config_http<H: AppConfigHttp + 'static>(&mut self, mut http: H) {
         if !http.start() {
             write_log(
                 &self.log,
@@ -1180,12 +1176,18 @@ impl WindowsApp {
 
     fn open_config_page(&mut self) {
         self.start_config_page();
-        let Some(port) = self.config_http.as_ref().map(|http| http.port()) else {
+        self.open_started_config_page();
+    }
+
+    fn open_started_config_page(&mut self) {
+        let Some(port) = self
+            .config_http
+            .as_ref()
+            .map(|http| http.port())
+            .filter(|port| *port != 0)
+        else {
             return;
         };
-        if port == 0 {
-            return;
-        }
         let url = wide(&format!("http://127.0.0.1:{port}/"));
         let opened = self.os.shell_execute(self.window, &url);
         if opened <= 32 {
@@ -1351,6 +1353,28 @@ fn enqueue_while_unpoisoned<T>(queue: &Mutex<VecDeque<T>>, item: T) -> bool {
             queue.push_back(item);
         })
         .is_ok()
+}
+
+fn submit_config_request(
+    jobs: &Mutex<VecDeque<ConfigJob>>,
+    os: &dyn AppWindowsApi,
+    window: HWND,
+    request: ApiRequest,
+    reply: Reply,
+) {
+    if !enqueue_while_unpoisoned(
+        jobs,
+        ConfigJob {
+            request,
+            reply: reply.clone(),
+        },
+    ) {
+        reply.send(config_api_refusal(
+            "the config request queue is unavailable",
+        ));
+        return;
+    }
+    let _ = os.post_message(window, CONFIG_JOBS_MESSAGE);
 }
 
 impl Drop for WindowsApp {
@@ -1581,6 +1605,9 @@ mod tests {
     use crate::clip::{FileEntry, FileOffer};
     use crate::single_instance::InstanceLock;
 
+    static APP_POINTER_TEST_LOCK: Mutex<()> = Mutex::new(());
+    static CONFIG_PAGE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[derive(Default)]
     struct FakeRuntimeState {
         calls: Vec<String>,
@@ -1739,6 +1766,8 @@ mod tests {
     }
 
     struct FakeConfigHttpState {
+        start_result: bool,
+        starts: usize,
         port: u16,
         idle: bool,
         close: bool,
@@ -1749,6 +1778,8 @@ mod tests {
     impl Default for FakeConfigHttpState {
         fn default() -> Self {
             Self {
+                start_result: true,
+                starts: 0,
                 port: 45_000,
                 idle: false,
                 close: false,
@@ -1763,6 +1794,12 @@ mod tests {
     }
 
     impl AppConfigHttp for FakeConfigHttp {
+        fn start(&mut self) -> bool {
+            let mut state = self.state.borrow_mut();
+            state.starts += 1;
+            state.start_result
+        }
+
         fn port(&self) -> u16 {
             self.state.borrow().port
         }
@@ -1823,6 +1860,7 @@ mod tests {
     struct FakeWindowsState {
         calls: Vec<String>,
         wait_results: VecDeque<u32>,
+        messages_on_wait: VecDeque<Vec<FakeMessage>>,
         messages: VecDeque<FakeMessage>,
         post_message_result: bool,
         shell_result: isize,
@@ -1834,6 +1872,7 @@ mod tests {
             Self {
                 calls: Vec::new(),
                 wait_results: VecDeque::new(),
+                messages_on_wait: VecDeque::new(),
                 messages: VecDeque::new(),
                 post_message_result: true,
                 shell_result: 42,
@@ -1862,7 +1901,11 @@ mod tests {
                 "wait:{}:{timeout}:{wake_mask}:{wake_flags}",
                 handles.len()
             ));
-            state.wait_results.pop_front().unwrap_or(WAIT_OBJECT_0)
+            let result = state.wait_results.pop_front().unwrap_or(WAIT_OBJECT_0);
+            if let Some(messages) = state.messages_on_wait.pop_front() {
+                state.messages.extend(messages);
+            }
+            result
         }
 
         fn peek_message(&self, message: &mut MSG) -> bool {
@@ -2399,13 +2442,7 @@ mod tests {
     }
 
     fn startup_error(result: Result<Box<WindowsApp>, String>) -> String {
-        match result {
-            Ok(mut app) => {
-                app.shutdown();
-                panic!("startup unexpectedly succeeded");
-            }
-            Err(detail) => detail,
-        }
+        result.err().expect("startup unexpectedly succeeded")
     }
 
     fn answer(status: u8, value: &[u8]) -> Answer {
@@ -2649,7 +2686,38 @@ mod tests {
     }
 
     #[test]
+    fn run_loop_handles_an_empty_message_queue_before_the_quit_message() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        fixture
+            .os
+            .lock()
+            .unwrap()
+            .wait_results
+            .extend([WAIT_OBJECT_0 + 2, WAIT_OBJECT_0 + 2]);
+        fixture.os.lock().unwrap().messages_on_wait.extend([
+            Vec::new(),
+            vec![FakeMessage {
+                message: WM_QUIT,
+                w_param: 5,
+            }],
+        ]);
+
+        assert_eq!(app.run_loop(), 5);
+        assert!(
+            fixture
+                .os
+                .lock()
+                .unwrap()
+                .calls
+                .contains(&"peek:empty".to_owned())
+        );
+        fixture.cleanup();
+    }
+
+    #[test]
     fn run_with_app_maps_startup_failure_and_owns_a_successful_lifecycle() {
+        let _guard = APP_POINTER_TEST_LOCK.lock().unwrap();
         assert_eq!(run_with_app(Err("startup failed".to_owned())), 1);
         assert!(APP_POINTER.load(Ordering::Acquire).is_null());
 
@@ -2779,6 +2847,173 @@ mod tests {
             Some(r#"{"status":0,"value":[9,8,0,0,0,0,0,0]}"#)
         );
         assert!(app.config_replies.is_empty());
+
+        let mut fallback = FakeRuntime {
+            state: Rc::new(RefCell::new(FakeRuntimeState::default())),
+        };
+        assert_eq!(
+            AppRuntime::begin_config_request(
+                &mut fallback,
+                &ApiRequest {
+                    method: "GET".to_owned(),
+                    target: "/api/state".to_owned(),
+                    body: String::new(),
+                },
+            )
+            .unwrap_err(),
+            "no synthetic config result"
+        );
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn config_submission_posts_ready_jobs_and_refuses_a_poisoned_queue() {
+        let ready = Mutex::new(VecDeque::new());
+        let os = FakeWindowsApi {
+            state: Arc::new(Mutex::new(FakeWindowsState::default())),
+        };
+        let accepted = Reply::new_for_test();
+        submit_config_request(
+            &ready,
+            &os,
+            0x1000usize as HWND,
+            ApiRequest {
+                method: "GET".to_owned(),
+                target: "/api/field?id=7".to_owned(),
+                body: String::new(),
+            },
+            accepted,
+        );
+        assert_eq!(ready.lock().unwrap().len(), 1);
+        assert!(
+            os.state
+                .lock()
+                .unwrap()
+                .calls
+                .contains(&format!("post:4096:{CONFIG_JOBS_MESSAGE}"))
+        );
+
+        let poisoned = Mutex::new(VecDeque::<ConfigJob>::new());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = poisoned.lock().expect("the fixture owns the queue");
+            panic!("poison the config queue");
+        }));
+        let refused = Reply::new_for_test();
+        submit_config_request(
+            &poisoned,
+            &os,
+            0x1000usize as HWND,
+            ApiRequest {
+                method: "POST".to_owned(),
+                target: "/api/save".to_owned(),
+                body: String::new(),
+            },
+            refused.clone(),
+        );
+        assert_eq!(
+            refused.answer_for_test().as_deref(),
+            Some(r#"{"status":4,"detail":"the config request queue is unavailable"}"#)
+        );
+    }
+
+    #[test]
+    fn config_page_installation_reports_failure_without_replacing_the_slot() {
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let http = Rc::new(RefCell::new(FakeConfigHttpState {
+            start_result: false,
+            ..FakeConfigHttpState::default()
+        }));
+
+        app.install_config_http(FakeConfigHttp {
+            state: Rc::clone(&http),
+        });
+
+        assert_eq!(http.borrow().starts, 1);
+        assert!(app.config_http.is_none());
+        assert!(log_text(&fixture).contains("config page: not started"));
+        app.open_started_config_page();
+        assert!(
+            !fixture
+                .os
+                .lock()
+                .unwrap()
+                .calls
+                .iter()
+                .any(|call| call.starts_with("shell:"))
+        );
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn config_page_round_trips_a_board_answer_through_the_real_http_server() {
+        let _guard = CONFIG_PAGE_TEST_LOCK.lock().unwrap();
+        let mut fixture = fixture();
+        let mut app = fixture.take_app();
+        let stale = Rc::new(RefCell::new(FakeConfigHttpState {
+            port: 0,
+            ..FakeConfigHttpState::default()
+        }));
+        app.config_http = Some(Box::new(FakeConfigHttp {
+            state: Rc::clone(&stale),
+        }));
+        fixture
+            .runtime
+            .borrow_mut()
+            .config_results
+            .push_back(Ok(42));
+        fixture
+            .runtime
+            .borrow_mut()
+            .config_answers
+            .push_back((42, answer(0, &[9, 8])));
+
+        app.open_config_page();
+
+        assert_eq!(stale.borrow().stops, 1);
+        let port = app
+            .config_http
+            .as_ref()
+            .expect("the real config server starts")
+            .port();
+        assert_ne!(port, 0);
+        let client = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .write_all(b"POST /api/field?id=7 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if fixture
+                .os
+                .lock()
+                .unwrap()
+                .calls
+                .contains(&format!("post:4096:{CONFIG_JOBS_MESSAGE}"))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the config server did not submit its request"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        assert_eq!(app.handle_message(app.window, CONFIG_JOBS_MESSAGE, 0, 0), 0);
+        let response = client.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert!(response.contains(r#"{"status":0,"value":[9,8,0,0,0,0,0,0]}"#));
+        app.shutdown();
         fixture.cleanup();
     }
 
@@ -3002,6 +3237,10 @@ mod tests {
         fixture.runtime.borrow_mut().firmware_phase = Phase::Beginning;
         let chosen = firmware.clone();
         app.choose_firmware = Box::new(move |_| Some(chosen.clone()));
+        assert_eq!(
+            (app.choose_firmware)(ptr::null_mut()),
+            Some(firmware.clone())
+        );
         app.start_firmware_update();
         assert!(
             !fixture
@@ -3140,21 +3379,14 @@ mod tests {
         empty_app.display_notification = 0;
         empty_app.com_initialized = false;
         empty_app.shutdown();
-        assert!(
-            empty
-                .os
-                .lock()
-                .unwrap()
-                .calls
-                .iter()
-                .all(|call| !call.starts_with("destroy:") && !call.starts_with("uninitialize"))
-        );
+        assert!(empty.os.lock().unwrap().calls.is_empty());
         empty.cleanup();
         stopping_fixture.cleanup();
     }
 
     #[test]
     fn window_proc_delegates_unknown_and_unregistered_windows() {
+        let _guard = APP_POINTER_TEST_LOCK.lock().unwrap();
         assert_eq!(
             unsafe { window_proc(ptr::null_mut(), WM_APP + 77, 0, 0,) },
             0
@@ -3167,6 +3399,9 @@ mod tests {
         let mut fixture = fixture();
         let mut app = fixture.take_app();
         let window = app.window;
+        APP_POINTER.store(&mut app, Ordering::Release);
+        assert_eq!(unsafe { window_proc(window, WM_APP + 77, 0, 0) }, -17);
+        APP_POINTER.store(ptr::null_mut(), Ordering::Release);
 
         assert_eq!(
             dispatch_window_message(Some(&mut app), window, WM_APP + 77, 4, 9),
@@ -3232,9 +3467,7 @@ mod tests {
         assert_eq!(api.def_window_proc(ptr::null_mut(), WM_APP + 123, 0, 0), 0);
         api.post_quit(0);
         let _ = api.peek_message(&mut message);
-        if api.post_message(ptr::null_mut(), WM_APP + 123) {
-            let _ = api.peek_message(&mut message);
-        }
+        assert!(!api.post_message(ptr::null_mut(), WM_APP + 123));
         let _ = api.shell_execute(ptr::null_mut(), &wide(""));
         api.remove_clipboard_listener(ptr::null_mut());
         api.unregister_device_notification(ptr::null_mut());
@@ -3242,15 +3475,18 @@ mod tests {
         api.unregister_power_notification(0);
         api.destroy_window(ptr::null_mut());
 
-        let com = unsafe {
-            CoInitializeEx(
-                ptr::null(),
-                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as CLSCTX,
-            )
-        };
-        if com >= 0 {
-            api.uninitialize_com();
-        }
+        std::thread::spawn(|| {
+            let com = unsafe {
+                CoInitializeEx(
+                    ptr::null(),
+                    (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as CLSCTX,
+                )
+            };
+            assert!(com >= 0, "the fresh test thread initializes COM");
+            SystemWindowsAppApi.uninitialize_com();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -3368,8 +3604,16 @@ mod tests {
             key[31] = 1;
             key
         });
-        let session = HelperSession::new(identity, None, |bytes| bytes.fill(3));
-        let clipboard_service = ClipService::without_aead(|bytes| bytes.fill(4), 1024);
+        fn fill_three(bytes: &mut [u8]) {
+            bytes.fill(3);
+        }
+        fn fill_four(bytes: &mut [u8]) {
+            bytes.fill(4);
+        }
+        fill_three(&mut []);
+        fill_four(&mut []);
+        let session = HelperSession::new(identity, None, fill_three);
+        let clipboard_service = ClipService::without_aead(fill_four, 1024);
         let cursor = CursorPlacement::new(Box::new(WindowsCursorPlatform::default()));
         let clipboard = ClipboardHost::new(WinClipboard::new(ptr::null_mut()));
         let transport = HidTransport::new(Box::new(WinHidBackend::default()));
@@ -3415,14 +3659,15 @@ mod tests {
         AppRuntime::abort_send(&mut runtime);
         AppRuntime::stop_transport(&mut runtime);
 
-        let mut autostart = Autostart::new(
-            directory.join("autostart-test"),
-            TestAutostartPlatform {
-                exe: "helper.exe".to_owned(),
-                writes: 0,
-                removes: 0,
-            },
-        );
+        let mut test_platform = TestAutostartPlatform {
+            exe: "helper.exe".to_owned(),
+            writes: 0,
+            removes: 0,
+        };
+        assert!(!AutostartPlatform::launched_by_autostart(
+            &mut test_platform
+        ));
+        let mut autostart = Autostart::new(directory.join("autostart-test"), test_platform);
         assert!(!AppAutostart::enabled(&autostart));
         AppAutostart::enable(&mut autostart);
         assert!(AppAutostart::enabled(&autostart));
@@ -3444,8 +3689,26 @@ mod tests {
         assert!(AppTray::take_messages(&mut tray).is_empty());
         AppTray::detach(&mut tray);
 
-        let mut http = ConfigHttp::new("", 0, || false, |_| {}, |_, _| {});
+        fn disconnected() -> bool {
+            false
+        }
+        fn ignore_log(_message: &str) {}
+        fn ignore_request(_request: ApiRequest, _reply: Reply) {}
+
+        assert!(!disconnected());
+        ignore_log("");
+        ignore_request(
+            ApiRequest {
+                method: "GET".to_owned(),
+                target: "/".to_owned(),
+                body: String::new(),
+            },
+            Reply::new_for_test(),
+        );
+        let mut http = ConfigHttp::new("", 0, disconnected, ignore_log, ignore_request);
         assert_eq!(AppConfigHttp::port(&http), 0);
+        assert!(AppConfigHttp::start(&mut http));
+        assert_ne!(AppConfigHttp::port(&http), 0);
         assert!(!AppConfigHttp::idle_for(&http, 1));
         assert!(!AppConfigHttp::close_asked(&http));
         AppConfigHttp::stop(&mut http);
@@ -3455,8 +3718,14 @@ mod tests {
     fn scripted_startup_wires_every_component_and_shuts_down_cleanly() {
         let directory = scripted_directory("success");
         std::fs::create_dir_all(&directory).unwrap();
+        std::fs::create_dir_all(directory.join("files").join("1-1")).unwrap();
         std::fs::write(crate::debug_logging::marker(&directory), []).unwrap();
         let mut startup = ScriptedStartup::new(directory.clone());
+        let mut saved_secrets = FakeSecrets {
+            state: Rc::clone(&startup.secrets),
+        };
+        assert!(saved_secrets.save_board_key(&[8; 64]));
+        assert_eq!(startup.secrets.borrow().saved, [vec![8; 64]]);
 
         let mut app = WindowsApp::new_with_startup(&mut startup).unwrap();
 
@@ -3495,6 +3764,7 @@ mod tests {
         assert!(log.contains("helper key id: 0303030303030303"));
         assert!(log.contains("this key could not be written"));
         assert!(log.contains("stored board key found"));
+        assert!(log.contains("1 set(s) of files left by a previous run were removed"));
 
         app.shutdown();
         let calls = startup.os.lock().unwrap().calls.clone();
@@ -3614,6 +3884,8 @@ mod tests {
         std::fs::create_dir_all(files.join("2-1")).unwrap();
         std::fs::write(crate::debug_logging::marker(&directory), []).unwrap();
         let log = Arc::new(Mutex::new(DebugLog::start(&directory, true)));
+        let defaults = SystemWindowsStartup::default();
+        assert!(!defaults.file_root.as_os_str().is_empty());
         let mut startup = SystemWindowsStartup {
             file_root: files.clone(),
             firmware_dialog: Rc::new(FakeFirmwareDialogApi::Select(

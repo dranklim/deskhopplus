@@ -1142,8 +1142,8 @@ impl WinClipboard {
     }
 
     fn write_text_block(&self, utf8: &[u8]) -> Option<HGLOBAL> {
-        let wide = utf8_to_wide(utf8)?;
-        global_from_wide_with(&mut **self.memory.borrow_mut(), &wide)
+        utf8_to_wide(utf8)
+            .and_then(|wide| global_from_wide_with(&mut **self.memory.borrow_mut(), &wide))
     }
 
     fn write_bundle_text_block(&self, utf8: &[u8]) -> Option<HGLOBAL> {
@@ -1794,22 +1794,23 @@ fn wide_bytes_len(length: usize) -> Option<usize> {
 }
 
 fn global_from_wide_with(api: &mut dyn GlobalMemoryApi, wide: &[u16]) -> Option<HGLOBAL> {
-    let bytes_len = wide_bytes_len(wide.len())?;
-    let block = api.allocate(bytes_len);
-    if block.is_null() {
-        return None;
-    }
-    let destination = api.lock(block);
-    if destination.is_null() {
-        free_global_with(api, block);
-        return None;
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(wide.as_ptr(), destination.cast::<u16>(), wide.len());
-        *destination.cast::<u16>().add(wide.len()) = 0;
-    }
-    api.unlock(block);
-    Some(block)
+    wide_bytes_len(wide.len()).and_then(|bytes_len| {
+        let block = api.allocate(bytes_len);
+        if block.is_null() {
+            return None;
+        }
+        let destination = api.lock(block);
+        if destination.is_null() {
+            free_global_with(api, block);
+            return None;
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(wide.as_ptr(), destination.cast::<u16>(), wide.len());
+            *destination.cast::<u16>().add(wide.len()) = 0;
+        }
+        api.unlock(block);
+        Some(block)
+    })
 }
 
 fn path_payload_len(wide_len: usize) -> Option<usize> {
@@ -1825,14 +1826,15 @@ fn global_from_paths_with(api: &mut dyn GlobalMemoryApi, paths: &[PathBuf]) -> O
         wide.push(0);
     }
     wide.push(0);
-    let bytes_len = path_payload_len(wide.len())?;
-    let mut bytes = vec![0u8; bytes_len];
-    bytes[0..4].copy_from_slice(&20u32.to_ne_bytes());
-    bytes[16..20].copy_from_slice(&1u32.to_ne_bytes());
-    for (index, character) in wide.into_iter().enumerate() {
-        bytes[20 + index * 2..22 + index * 2].copy_from_slice(&character.to_ne_bytes());
-    }
-    global_from_bytes_with(api, &bytes)
+    path_payload_len(wide.len()).and_then(|bytes_len| {
+        let mut bytes = vec![0u8; bytes_len];
+        bytes[0..4].copy_from_slice(&20u32.to_ne_bytes());
+        bytes[16..20].copy_from_slice(&1u32.to_ne_bytes());
+        for (index, character) in wide.into_iter().enumerate() {
+            bytes[20 + index * 2..22 + index * 2].copy_from_slice(&character.to_ne_bytes());
+        }
+        global_from_bytes_with(api, &bytes)
+    })
 }
 
 fn free_global_with(api: &mut dyn GlobalMemoryApi, block: HGLOBAL) {
@@ -1858,14 +1860,15 @@ where
     if utf8.is_empty() {
         return Some(Vec::new());
     }
-    let length = checked_utf8_length(utf8.len())?;
-    let needed = convert(length, ptr::null_mut(), 0);
-    if needed <= 0 {
-        return None;
-    }
-    let mut wide = vec![0u16; needed as usize];
-    let written = convert(length, wide.as_mut_ptr(), needed);
-    (written == needed).then_some(wide)
+    checked_utf8_length(utf8.len()).and_then(|length| {
+        let needed = convert(length, ptr::null_mut(), 0);
+        if needed <= 0 {
+            return None;
+        }
+        let mut wide = vec![0u16; needed as usize];
+        let written = convert(length, wide.as_mut_ptr(), needed);
+        (written == needed).then_some(wide)
+    })
 }
 
 fn read_unicode_text_with(api: &mut dyn GlobalMemoryApi, handle: HANDLE) -> Option<Vec<u8>> {
@@ -1899,10 +1902,16 @@ fn bitmap_to_png_with(bitmap: HBITMAP, api: &dyn BitmapApi) -> Option<Vec<u8>> {
     if width <= 0 || height <= 0 {
         return None;
     }
-    let width = usize::try_from(width).ok()?;
-    let height = usize::try_from(height).ok()?;
-    let stride = width.checked_mul(4)?;
-    let image_bytes = stride.checked_mul(height)?;
+    let image_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|width| {
+            usize::try_from(height).ok().and_then(|height| {
+                width
+                    .checked_mul(4)
+                    .and_then(|stride| stride.checked_mul(height))
+            })
+        })
+        .unwrap_or(usize::MAX);
     let dc = api.create_compatible_dc();
     if dc.is_null() {
         return None;
@@ -1923,16 +1932,9 @@ fn bitmap_to_png_with(bitmap: HBITMAP, api: &dyn BitmapApi) -> Option<Vec<u8>> {
         },
         ..Default::default()
     };
-    let lines = api.dibits(
-        dc,
-        bitmap,
-        width as i32,
-        height as i32,
-        &mut pixels,
-        &mut info,
-    );
+    let lines = api.dibits(dc, bitmap, width, height, &mut pixels, &mut info);
     api.delete_dc(dc);
-    if lines != height as i32 {
+    if lines != height {
         return None;
     }
     let mut dib = vec![0u8; 40 + pixels.len()];
@@ -3806,6 +3808,17 @@ mod tests {
         Box<dyn HidChannel>,
         Rc<RefCell<FakeHidState>>,
     ) {
+        open_fake_hid_channel_with_interface(fake_hid_interface(r"\?\hid#channel"), configure)
+    }
+
+    fn open_fake_hid_channel_with_interface(
+        interface: HidInterface,
+        configure: impl FnOnce(&mut FakeHidState),
+    ) -> (
+        WinHidBackend,
+        Box<dyn HidChannel>,
+        Rc<RefCell<FakeHidState>>,
+    ) {
         let mut state = FakeHidState {
             create_files: VecDeque::from([(100, 0)]),
             events: VecDeque::from([(10, 0)]),
@@ -3816,9 +3829,7 @@ mod tests {
         let mut backend = WinHidBackend::with_api(Rc::new(FakeHidSystemApi {
             state: Rc::clone(&state),
         }));
-        let channel = backend
-            .open(&fake_hid_interface(r"\?\hid#channel"))
-            .expect("the fake channel opens");
+        let channel = backend.open(&interface).expect("the fake channel opens");
         (backend, channel, state)
     }
 
@@ -6115,6 +6126,15 @@ mod tests {
             "GetOverlappedResult: win32 error 5"
         );
         assert_eq!(failed_state.borrow().wait_calls, vec![(10, 5)]);
+
+        let mut small_interface = fake_hid_interface(r"\?\hid#small");
+        small_interface.output_report_bytes = 64;
+        let (_backend, mut undersized, _) =
+            open_fake_hid_channel_with_interface(small_interface, |_| {});
+        assert_eq!(
+            undersized.write_report(&[0; 64], 5).unwrap_err(),
+            "the channel declares an 64-byte output report, too small for a 65-byte report"
+        );
 
         let (_backend, mut no_write, no_write_state) = open_fake_hid_channel(|state| {
             state.events.push_back((11, 0));

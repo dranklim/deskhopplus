@@ -3,13 +3,17 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-fn main() {
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
     #[cfg(windows)]
-    std::process::exit(deskhop_helper::windows_app::run());
+    {
+        ExitCode::from(deskhop_helper::windows_app::run() as u8)
+    }
 
     #[cfg(not(windows))]
     {
         eprintln!("deskhop-helper is a Windows executable");
-        std::process::exit(2);
+        ExitCode::from(2)
     }
 }

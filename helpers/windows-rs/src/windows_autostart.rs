@@ -838,7 +838,7 @@ mod tests {
             &[3],
             |_, _| 5,
             unused_run_key_set,
-            |_| closed += 1,
+            unused_run_key_close,
         ));
         assert_eq!(closed, 0);
         assert_eq!(unused_run_key_set(dummy, &[], &[]), 9);
