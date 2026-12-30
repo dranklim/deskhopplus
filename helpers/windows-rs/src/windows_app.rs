@@ -726,6 +726,17 @@ pub fn run() -> i32 {
     ))
 }
 
+fn fill_required(random: &mut impl RandomSource, bytes: &mut [u8], on_failure: fn() -> !) {
+    if !random.fill(bytes) {
+        on_failure();
+    }
+}
+
+fn production_entropy() -> impl FnMut(&mut [u8]) {
+    let mut random = BcryptRandom;
+    move |bytes| fill_required(&mut random, bytes, std::process::abort)
+}
+
 fn run_with_app(app: Result<Box<WindowsApp>, String>) -> i32 {
     let Ok(mut app) = app else {
         return 1;
@@ -832,26 +843,20 @@ impl WindowsApp {
             identity.key_id,
             identity.private_key,
         );
-        let entropy = || {
-            let mut random = BcryptRandom;
-            move |bytes: &mut [u8]| {
-                if !random.fill(bytes) {
-                    std::process::abort();
-                }
-            }
-        };
-        let session = HelperSession::new(session_identity, board_key, entropy());
+        let session = HelperSession::new(session_identity, board_key, production_entropy());
 
         let clipboard_service = match startup.aead() {
-            Some(aead) => {
-                ClipService::new(Box::new(aead), entropy(), ClipService::DEFAULT_CAPACITY)
-            }
+            Some(aead) => ClipService::new(
+                Box::new(aead),
+                production_entropy(),
+                ClipService::DEFAULT_CAPACITY,
+            ),
             None => {
                 write_log(
                     &log,
                     "this machine has no AES-GCM provider; the clipboard cannot be sealed and so will not be carried",
                 );
-                ClipService::without_aead(entropy(), ClipService::DEFAULT_CAPACITY)
+                ClipService::without_aead(production_entropy(), ClipService::DEFAULT_CAPACITY)
             }
         };
         let cursor = CursorPlacement::new(Box::new(WindowsCursorPlatform::default()));
@@ -989,9 +994,10 @@ impl WindowsApp {
             if let Some(http) = self.config_http.as_ref()
                 && (http.close_asked() || http.idle_for(CONFIG_IDLE_MS))
             {
-                if let Some(mut stopped) = self.config_http.take() {
-                    stopped.stop();
-                }
+                self.config_http
+                    .take()
+                    .expect("the config page was present before stopping")
+                    .stop();
                 write_log(
                     &self.log,
                     "config page: stopped; the tray menu opens it again",
@@ -2749,6 +2755,32 @@ mod tests {
     }
 
     #[test]
+    fn entropy_fills_from_windows_and_refuses_to_continue_without_a_source() {
+        let mut bytes = [0u8; 32];
+        production_entropy()(&mut bytes);
+
+        struct RefusingRandom;
+
+        impl RandomSource for RefusingRandom {
+            fn fill(&mut self, _output: &mut [u8]) -> bool {
+                false
+            }
+        }
+
+        fn refuse() -> ! {
+            panic!("the required random source stopped");
+        }
+
+        assert!(
+            std::panic::catch_unwind(|| {
+                let mut refused = [0u8; 32];
+                fill_required(&mut RefusingRandom, &mut refused, refuse)
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
     fn beat_ignores_reentry_and_updates_inner_outer_and_http_state() {
         let mut fixture = fixture();
         let mut app = fixture.take_app();
@@ -2933,15 +2965,7 @@ mod tests {
         assert!(app.config_http.is_none());
         assert!(log_text(&fixture).contains("config page: not started"));
         app.open_started_config_page();
-        assert!(
-            !fixture
-                .os
-                .lock()
-                .unwrap()
-                .calls
-                .iter()
-                .any(|call| call.starts_with("shell:"))
-        );
+        assert!(fixture.os.lock().unwrap().calls.is_empty());
         fixture.cleanup();
     }
 
@@ -2950,6 +2974,17 @@ mod tests {
         let _guard = CONFIG_PAGE_TEST_LOCK.lock().unwrap();
         let mut fixture = fixture();
         let mut app = fixture.take_app();
+        app.start_config_page();
+        assert!(
+            app.config_http
+                .as_ref()
+                .is_some_and(|http| http.port() != 0)
+        );
+        app.config_http
+            .take()
+            .expect("the initial config page starts")
+            .stop();
+
         let stale = Rc::new(RefCell::new(FakeConfigHttpState {
             port: 0,
             ..FakeConfigHttpState::default()
@@ -3013,6 +3048,24 @@ mod tests {
         let response = client.join().unwrap();
         assert!(response.starts_with("HTTP/1.1 200 OK"));
         assert!(response.contains(r#"{"status":0,"value":[9,8,0,0,0,0,0,0]}"#));
+        app.config_connected.store(true, Ordering::Release);
+        let state_client = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .write_all(b"GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        });
+        let state_response = state_client.join().unwrap();
+        assert!(state_response.starts_with("HTTP/1.1 200 OK"));
+        assert!(state_response.contains(r#"{"connected":1}"#));
         app.shutdown();
         fixture.cleanup();
     }
@@ -3767,6 +3820,9 @@ mod tests {
         assert!(log.contains("this key could not be written"));
         assert!(log.contains("stored board key found"));
         assert!(log.contains("1 set(s) of files left by a previous run were removed"));
+        let clipboard = startup.clipboard(app.window, Arc::clone(&app.log));
+        clipboard.log("scripted clipboard log");
+        assert!(directory_log_text(&directory).contains("scripted clipboard log"));
 
         app.shutdown();
         let calls = startup.os.lock().unwrap().calls.clone();

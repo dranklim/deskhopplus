@@ -1058,7 +1058,7 @@ impl WinClipboard {
         }
     }
 
-    fn log(&self, message: &str) {
+    pub(crate) fn log(&self, message: &str) {
         (self.log.borrow_mut())(message);
     }
 
