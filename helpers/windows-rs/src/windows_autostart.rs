@@ -99,9 +99,9 @@ impl AutostartPlatform for WinAutostartPlatform {
             }
             Mechanism::RunKey => read_run_key(&self.entry_name)
                 .is_some_and(|value| same_path(&value, &command_line(exe))),
-            Mechanism::StartupFolder => startup_link_path()
-                .and_then(|path| link_target(&path))
-                .is_some_and(|target| same_path(&target, exe)),
+            Mechanism::StartupFolder => {
+                startup_folder_matches(startup_link_path(), exe, link_target)
+            }
             Mechanism::None => false,
         }
     }
@@ -112,11 +112,7 @@ impl AutostartPlatform for WinAutostartPlatform {
                 let _ = run_quietly("schtasks.exe", &["/Delete", "/F", "/TN", &self.entry_name]);
             }
             Mechanism::RunKey => remove_run_key(&self.entry_name),
-            Mechanism::StartupFolder => {
-                if let Some(path) = startup_link_path() {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
+            Mechanism::StartupFolder => remove_startup_link(startup_link_path()),
             Mechanism::None => {}
         }
     }
@@ -395,8 +391,12 @@ where
 }
 
 fn write_startup_link(link: &Path, exe: &str) -> bool {
+    write_startup_link_from(create_shell_link(), link, exe)
+}
+
+fn write_startup_link_from(shell_link: Option<ComPointer>, link: &Path, exe: &str) -> bool {
     write_startup_link_with(
-        create_shell_link(),
+        shell_link,
         link,
         exe,
         (
@@ -445,13 +445,34 @@ where
 }
 
 fn link_target(link: &Path) -> Option<String> {
+    link_target_from(create_shell_link(), link)
+}
+
+fn link_target_from(shell_link: Option<ComPointer>, link: &Path) -> Option<String> {
     link_target_with(
-        create_shell_link(),
+        shell_link,
         link,
         |shell_link| shell_link.query(&IID_IPERSIST_FILE),
         |file, path| unsafe { call_persist_file_load(file, path, 0) },
         |shell_link, target| call_shell_link_get_path(shell_link, target, 32_768),
     )
+}
+
+fn startup_folder_matches(
+    path: Option<PathBuf>,
+    exe: &str,
+    mut target_of: impl FnMut(&Path) -> Option<String>,
+) -> bool {
+    let Some(path) = path else {
+        return false;
+    };
+    target_of(&path).is_some_and(|target| same_path(&target, exe))
+}
+
+fn remove_startup_link(path: Option<PathBuf>) {
+    if let Some(path) = path {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn link_target_with<Q, L, G>(
@@ -604,6 +625,96 @@ mod tests {
 
     fn dummy_query(_: &ComPointer) -> Option<ComPointer> {
         Some(dummy_com())
+    }
+
+    struct FakeVtable([*const c_void; 21]);
+
+    #[repr(C)]
+    struct FakeCom {
+        vtable: *const *const c_void,
+        query_status: Cell<HRESULT>,
+        query_pointer: Cell<*mut c_void>,
+        set_status: Cell<HRESULT>,
+        persist_status: Cell<HRESULT>,
+        path_status: Cell<HRESULT>,
+        releases: Cell<u32>,
+        set_calls: Cell<u32>,
+        persist_calls: Cell<u32>,
+        path_calls: Cell<u32>,
+    }
+
+    unsafe extern "system" fn fake_query(
+        pointer: *mut c_void,
+        _: *const GUID,
+        output: *mut *mut c_void,
+    ) -> HRESULT {
+        let fake = unsafe { &*pointer.cast::<FakeCom>() };
+        unsafe {
+            *output = fake.query_pointer.get();
+        }
+        fake.query_status.get()
+    }
+
+    unsafe extern "system" fn fake_release(pointer: *mut c_void) -> u32 {
+        let fake = unsafe { &*pointer.cast::<FakeCom>() };
+        fake.releases.set(fake.releases.get() + 1);
+        0
+    }
+
+    unsafe extern "system" fn fake_set(pointer: *mut c_void, _: PCWSTR) -> HRESULT {
+        let fake = unsafe { &*pointer.cast::<FakeCom>() };
+        fake.set_calls.set(fake.set_calls.get() + 1);
+        fake.set_status.get()
+    }
+
+    unsafe extern "system" fn fake_get(
+        pointer: *mut c_void,
+        output: PWSTR,
+        _: i32,
+        _: *mut c_void,
+        _: u32,
+    ) -> HRESULT {
+        let fake = unsafe { &*pointer.cast::<FakeCom>() };
+        fake.path_calls.set(fake.path_calls.get() + 1);
+        unsafe {
+            output.write(u16::from(b'X'));
+            output.add(1).write(0);
+        }
+        fake.path_status.get()
+    }
+
+    unsafe extern "system" fn fake_persist(pointer: *mut c_void, _: PCWSTR, _: u32) -> HRESULT {
+        let fake = unsafe { &*pointer.cast::<FakeCom>() };
+        fake.persist_calls.set(fake.persist_calls.get() + 1);
+        fake.persist_status.get()
+    }
+
+    fn fake_vtable() -> FakeVtable {
+        let mut methods = [ptr::null(); 21];
+        methods[0] = fake_query as *const () as *const c_void;
+        methods[2] = fake_release as *const () as *const c_void;
+        methods[3] = fake_get as *const () as *const c_void;
+        methods[5] = fake_persist as *const () as *const c_void;
+        methods[6] = fake_persist as *const () as *const c_void;
+        methods[7] = fake_set as *const () as *const c_void;
+        methods[11] = fake_set as *const () as *const c_void;
+        methods[20] = fake_set as *const () as *const c_void;
+        FakeVtable(methods)
+    }
+
+    fn fake_com(vtable: &FakeVtable) -> Box<FakeCom> {
+        Box::new(FakeCom {
+            vtable: vtable.0.as_ptr(),
+            query_status: Cell::new(-1),
+            query_pointer: Cell::new(ptr::null_mut()),
+            set_status: Cell::new(S_OK),
+            persist_status: Cell::new(S_OK),
+            path_status: Cell::new(S_OK),
+            releases: Cell::new(0),
+            set_calls: Cell::new(0),
+            persist_calls: Cell::new(0),
+            path_calls: Cell::new(0),
+        })
     }
 
     #[test]
@@ -870,18 +981,32 @@ mod tests {
                 .expect("Windows has a Startup known folder")
                 .ends_with(format!("{ENTRY_NAME}.lnk"))
         );
+        let _ = create_shell_link();
 
-        let link = std::env::temp_dir().join(format!("{}.lnk", unique("deskhop-link")));
-        let executable = module_path().expect("the test process has an executable");
-        let executable = executable.to_string_lossy().into_owned();
-        if create_shell_link().is_some() {
-            assert!(write_startup_link(&link, &executable));
-            assert_eq!(link_target(&link).as_deref(), Some(executable.as_str()));
-            let _ = std::fs::remove_file(&link);
+        assert!(!startup_folder_matches(None, "helper.exe", |_| Some(
+            "helper.exe".to_owned()
+        )));
+        assert!(startup_folder_matches(
+            Some(PathBuf::from("startup.lnk")),
+            "helper.exe",
+            |_| Some("HELPER.EXE".to_owned())
+        ));
+        assert!(!startup_folder_matches(
+            Some(PathBuf::from("startup.lnk")),
+            "helper.exe",
+            |_| None
+        ));
+        assert!(!startup_folder_matches(
+            Some(PathBuf::from("startup.lnk")),
+            "helper.exe",
+            |_| Some("other.exe".to_owned())
+        ));
 
-            let missing = std::env::temp_dir().join(format!("{}.lnk", unique("deskhop-missing")));
-            assert_eq!(link_target(&missing), None);
-        }
+        remove_startup_link(None);
+        let removable = std::env::temp_dir().join(format!("{}.lnk", unique("deskhop-remove")));
+        std::fs::write(&removable, b"link").expect("the temporary link is written");
+        remove_startup_link(Some(removable.clone()));
+        assert!(!removable.exists());
     }
 
     #[test]
@@ -993,24 +1118,71 @@ mod tests {
             .map(|value| value.len()),
             Some(32_768)
         );
+
+        let vtable = fake_vtable();
+        let mut object = fake_com(&vtable);
+        let pointer = (&mut *object as *mut FakeCom).cast::<c_void>();
+        object.query_pointer.set(pointer);
+        let shell = ComPointer { pointer };
+        assert!(shell.query(&GUID::from_u128(0)).is_none());
+        object.query_status.set(S_OK);
+        assert!(shell.query(&GUID::from_u128(0)).is_some());
+
+        object.set_status.set(-1);
+        assert!(!write_startup_link_from(
+            Some(ComPointer { pointer }),
+            link,
+            "helper.exe"
+        ));
+        object.set_status.set(S_OK);
+        assert!(write_startup_link_from(
+            Some(ComPointer { pointer }),
+            link,
+            "helper.exe"
+        ));
+        assert_eq!(object.set_calls.get(), 4);
+        assert_eq!(object.persist_calls.get(), 1);
+
+        object.path_status.set(S_OK);
+        assert_eq!(
+            link_target_from(Some(ComPointer { pointer }), link).as_deref(),
+            Some("X")
+        );
+        assert_eq!(object.persist_calls.get(), 2);
+        assert_eq!(object.path_calls.get(), 1);
+        assert!(object.releases.get() > 0);
     }
 
     #[test]
     fn real_com_helpers_expose_failure_and_success_results() {
         assert!(com_pointer_from_result(-1, ptr::null_mut()).is_none());
         assert!(com_pointer_from_result(S_OK, ptr::null_mut()).is_none());
-        if let Some(shell) = create_shell_link() {
-            assert!(shell.query(&GUID::from_u128(0)).is_none());
-            assert!(!call_shell_link_set_path(&shell, ptr::null()));
-
-            let file = shell
-                .query(&IID_IPERSIST_FILE)
-                .expect("a shell link implements IPersistFile");
-            let _ = unsafe { call_persist_file_load(&file, ptr::null(), 0) };
-            let _ = unsafe { call_persist_file_save(&file, ptr::null(), 1) };
-            let mut path = vec![0u16; 32_768];
-            let _ = call_shell_link_get_path(&shell, path.as_mut_ptr(), path.len() as i32);
-        }
+        let vtable = fake_vtable();
+        let mut object = fake_com(&vtable);
+        let pointer = (&mut *object as *mut FakeCom).cast::<c_void>();
+        object.query_pointer.set(pointer);
+        object.query_status.set(S_OK);
+        let shell = ComPointer { pointer };
+        let file = shell
+            .query(&IID_IPERSIST_FILE)
+            .expect("the fake shell link implements IPersistFile");
+        assert!(call_shell_link_set_path(&shell, ptr::null()));
+        assert!(call_shell_link_set_arguments(&shell, ptr::null()));
+        assert!(call_shell_link_set_description(&shell, ptr::null()));
+        assert_eq!(
+            unsafe { call_persist_file_load(&file, ptr::null(), 0) },
+            S_OK
+        );
+        assert_eq!(
+            unsafe { call_persist_file_save(&file, ptr::null(), 1) },
+            S_OK
+        );
+        let mut path = vec![0u16; 32_768];
+        assert_eq!(
+            call_shell_link_get_path(&shell, path.as_mut_ptr(), path.len() as i32),
+            S_OK
+        );
+        assert_eq!(path[0], u16::from(b'X'));
     }
 
     #[test]

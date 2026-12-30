@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1322,10 +1322,7 @@ fn read_clipboard_files_with(
                 continue;
             }
         };
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let name = clipboard_file_name(&path);
         readable.push(WinClipboardFile {
             path,
             entry: crate::clip::FileEntry {
@@ -1366,6 +1363,12 @@ fn read_clipboard_image_with(
             .map(|png| (png, "CF_BITMAP")),
         ImageFormat::None => None,
     }
+}
+
+fn clipboard_file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
 impl NativeClipboard for WinClipboard {
@@ -1822,20 +1825,30 @@ fn free_global_with(api: &mut dyn GlobalMemoryApi, block: HGLOBAL) {
     }
 }
 
+fn checked_utf8_length(length: usize) -> Option<i32> {
+    i32::try_from(length).ok()
+}
+
 fn utf8_to_wide(utf8: &[u8]) -> Option<Vec<u16>> {
+    utf8_to_wide_with(utf8, |length, output, capacity| unsafe {
+        MultiByteToWideChar(CP_UTF8, 0, utf8.as_ptr(), length, output, capacity)
+    })
+}
+
+fn utf8_to_wide_with<F>(utf8: &[u8], mut convert: F) -> Option<Vec<u16>>
+where
+    F: FnMut(i32, *mut u16, i32) -> i32,
+{
     if utf8.is_empty() {
         return Some(Vec::new());
     }
-    let length = i32::try_from(utf8.len()).ok()?;
-    let needed =
-        unsafe { MultiByteToWideChar(CP_UTF8, 0, utf8.as_ptr(), length, ptr::null_mut(), 0) };
+    let length = checked_utf8_length(utf8.len())?;
+    let needed = convert(length, ptr::null_mut(), 0);
     if needed <= 0 {
         return None;
     }
     let mut wide = vec![0u16; needed as usize];
-    let written = unsafe {
-        MultiByteToWideChar(CP_UTF8, 0, utf8.as_ptr(), length, wide.as_mut_ptr(), needed)
-    };
+    let written = convert(length, wide.as_mut_ptr(), needed);
     (written == needed).then_some(wide)
 }
 
@@ -2435,9 +2448,7 @@ fn enumerate_interfaces(
         if needed == 0 {
             continue;
         }
-        let Some(needed) = usize::try_from(needed).ok() else {
-            continue;
-        };
+        let needed = needed as usize;
         let Some(mut storage) = interface_detail_storage(needed) else {
             continue;
         };
@@ -2788,6 +2799,7 @@ mod tests {
         freed: Vec<usize>,
         unlocks: usize,
         fail_allocation: bool,
+        fail_allocation_at: Option<usize>,
         fail_lock: bool,
     }
 
@@ -2829,7 +2841,8 @@ mod tests {
 
         fn allocate(&mut self, bytes: usize) -> HGLOBAL {
             self.allocation_sizes.push(bytes);
-            if self.fail_allocation {
+            if self.fail_allocation || self.fail_allocation_at == Some(self.allocation_sizes.len())
+            {
                 return ptr::null_mut();
             }
             self.insert(&vec![0; bytes])
@@ -3979,10 +3992,17 @@ mod tests {
     fn global_length_arithmetic_rejects_overflow() {
         assert_eq!(wide_bytes_len(usize::MAX), None);
         assert_eq!(path_payload_len(usize::MAX), None);
+        assert_eq!(path_payload_len(usize::MAX / 2), None);
 
         let mut api = FakeGlobalMemoryApi::default();
         free_global_with(&mut api, ptr::null_mut());
         assert!(api.freed.is_empty());
+
+        let shared_state = Rc::new(RefCell::new(FakeGlobalMemoryApi::default()));
+        let mut shared = SharedGlobalMemoryApi(Rc::clone(&shared_state));
+        let block = shared.allocate(4);
+        assert_eq!(shared.size(block), 4);
+        shared.free(block);
     }
 
     #[test]
@@ -4040,6 +4060,10 @@ mod tests {
         allocation_memory.borrow_mut().fail_allocation = true;
         assert_eq!(
             allocation_failed.write_text(b"abc"),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(
+            allocation_failed.write_text(&[]),
             ClipboardWriteResult::rejected()
         );
         assert!(allocation_memory.borrow().freed.is_empty());
@@ -4181,6 +4205,31 @@ mod tests {
         assert_eq!(no_png_memory.borrow().allocation_sizes.len(), 2);
         assert_eq!(no_png_memory.borrow().freed, vec![1, 2]);
         assert!(no_png_state.borrow().opens.is_empty());
+
+        let (mut blocked, blocked_state, blocked_memory, blocked_messages) =
+            fake_clipboard(|state| state.open_results.extend([false; 5]));
+        assert_eq!(
+            blocked.write_image(&png, None),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(blocked_state.borrow().opens.len(), 5);
+        assert_eq!(blocked_memory.borrow().freed, vec![1, 2, 3]);
+        assert_eq!(
+            blocked_messages.borrow().last().map(String::as_str),
+            Some("the image arrived but the clipboard would not open; it was not written")
+        );
+
+        let (mut dib_refused, dib_state, dib_memory, _) = fake_clipboard(|state| {
+            state.sequence = 89;
+            state.set_results.extend([true, true, false]);
+        });
+        assert_eq!(
+            dib_refused.write_image(&png, Some(89)),
+            ClipboardWriteResult::partial(89)
+        );
+        assert_eq!(dib_state.borrow().set_calls.len(), 3);
+        assert_eq!(dib_memory.borrow().freed, vec![3]);
+        assert_eq!(dib_state.borrow().closes, 1);
     }
 
     #[test]
@@ -4299,6 +4348,42 @@ mod tests {
                 .map(|call| call.0)
                 .collect::<Vec<_>>(),
             vec![FORMAT_TEXT]
+        );
+
+        let (mut image_allocation, image_allocation_state, image_allocation_memory, _) =
+            fake_clipboard(|state| state.sequence = 67);
+        image_allocation_memory.borrow_mut().fail_allocation_at = Some(2);
+        assert_eq!(
+            image_allocation.write_bundle(b"hello", &png),
+            ClipboardWriteResult::accepted(67)
+        );
+        assert_eq!(image_allocation_memory.borrow().freed, vec![1, 2, 3]);
+        assert_eq!(
+            image_allocation_state
+                .borrow()
+                .set_calls
+                .iter()
+                .map(|call| call.0)
+                .collect::<Vec<_>>(),
+            vec![FORMAT_TEXT]
+        );
+
+        let (mut text_allocation, text_allocation_state, text_allocation_memory, _) =
+            fake_clipboard(|state| state.sequence = 68);
+        text_allocation_memory.borrow_mut().fail_allocation_at = Some(1);
+        assert_eq!(
+            text_allocation.write_bundle(b"hello", &png),
+            ClipboardWriteResult::accepted(68)
+        );
+        assert_eq!(text_allocation_memory.borrow().freed, vec![1, 2, 3]);
+        assert_eq!(
+            text_allocation_state
+                .borrow()
+                .set_calls
+                .iter()
+                .map(|call| call.0)
+                .collect::<Vec<_>>(),
+            vec![0xC001, FORMAT_DIBV5, FORMAT_DIB]
         );
     }
 
@@ -4642,6 +4727,7 @@ mod tests {
         assert_eq!(read.files[0].entry.name, "kept.txt");
         assert_eq!(read.files[0].entry.size, 3);
         assert!(read.text.is_empty() && read.image.is_empty());
+        assert_eq!(clipboard_file_name(Path::new("..")), "..");
         assert!(
             read.notes
                 .iter()
@@ -4661,6 +4747,14 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
+
+        let empty_files = Rc::new(RefCell::new(FakeClipboardState::default()));
+        let empty_api = FakeClipboardApi {
+            state: Rc::clone(&empty_files),
+        };
+        let mut notes = Vec::new();
+        assert!(read_clipboard_files_with(&empty_api, &mut notes).is_empty());
+        assert!(notes.is_empty());
     }
 
     #[test]
@@ -4800,6 +4894,10 @@ mod tests {
 
     #[test]
     fn asynchronous_reads_cover_pending_completion_disconnect_and_spawn_fallback() {
+        let (mut immediate, _, _, _) = fake_clipboard(|_| {});
+        assert!(immediate.begin_read(false).is_none());
+        assert!(immediate.take_read().is_some());
+
         let (mut clipboard, _, _, messages) = fake_clipboard(|_| {});
         let task = Rc::new(RefCell::new(None));
         clipboard.spawner = Rc::new(DeferredClipboardReadSpawner {
@@ -4834,6 +4932,16 @@ mod tests {
         );
         assert!(messages.borrow().is_empty());
 
+        let (mut abandoned, _, _, abandoned_messages) = fake_clipboard(|_| {});
+        let task = Rc::new(RefCell::new(None));
+        abandoned.spawner = Rc::new(DeferredClipboardReadSpawner {
+            task: Rc::clone(&task),
+        });
+        assert!(abandoned.begin_read(false).is_none());
+        drop(abandoned);
+        task.borrow_mut().take().expect("the task was deferred")();
+        assert!(abandoned_messages.borrow().is_empty());
+
         let (sender, receiver) = mpsc::channel();
         assert!(ThreadClipboardReadSpawner.spawn(Box::new(move || {
             sender.send(7).expect("the receiver is waiting");
@@ -4856,11 +4964,10 @@ mod tests {
         let _ = clipboard.data(FORMAT_TEXT);
         let _ = clipboard.sequence_number();
         let _ = clipboard.owner();
-        if clipboard.open(ptr::null_mut()) {
-            clipboard.empty();
-            let _ = clipboard.set_data(FORMAT_TEXT, ptr::null_mut());
-            clipboard.close();
-        }
+        let _ = clipboard.open(ptr::null_mut());
+        clipboard.empty();
+        let _ = clipboard.set_data(FORMAT_TEXT, ptr::null_mut());
+        clipboard.close();
         clipboard.sleep(0);
         let _ = clipboard.set_data(FORMAT_TEXT, ptr::null_mut());
         clipboard.close();
@@ -4931,6 +5038,11 @@ mod tests {
         lock.release();
         assert_eq!(state.borrow().released, vec![12]);
         assert_eq!(state.borrow().closed, vec![11, 12]);
+
+        lock.handle = 13 as HANDLE;
+        lock.release();
+        assert_eq!(state.borrow().released, vec![12]);
+        assert_eq!(state.borrow().closed, vec![11, 12, 13]);
     }
 
     #[test]
@@ -5474,6 +5586,12 @@ mod tests {
         assert!(!provider.seal(&key, &nonce, b"aad", b"plain", &mut [0; 5], &mut tag));
         assert!(!provider.seal(&key, &nonce, b"aad", b"plain", &mut [0; 5], &mut tag));
 
+        let mut empty_aad_tag = [0u8; 16];
+        let empty_aad = authenticated_mode_info(&nonce, &[], &mut empty_aad_tag);
+        assert!(empty_aad.pbAuthData.is_null());
+        let nonempty_aad = authenticated_mode_info(&nonce, b"aad", &mut empty_aad_tag);
+        assert_eq!(nonempty_aad.pbAuthData, b"aad".as_ptr().cast_mut());
+
         let mut ciphertext = [0u8; 5];
         assert!(provider.seal(&key, &nonce, b"aad", b"plain", &mut ciphertext, &mut tag));
         assert_eq!(&ciphertext[..5], &[0xab; 5]);
@@ -5581,19 +5699,17 @@ mod tests {
 
     #[test]
     fn an_unavailable_clipboard_is_never_queried_for_formats() {
-        let mut queried = false;
-        let result = open_and_query_snapshot_formats(
-            0xC000,
-            true,
-            || None,
-            |_| {
-                queried = true;
-                true
-            },
-        );
+        let queried = std::cell::Cell::new(false);
+        let available = |_| {
+            queried.set(true);
+            true
+        };
+        assert!(available(0));
+        queried.set(false);
+        let result = open_and_query_snapshot_formats(0xC000, true, || None, available);
 
         assert_eq!(result, None);
-        assert!(!queried);
+        assert!(!queried.get());
     }
 
     #[test]
@@ -5611,6 +5727,7 @@ mod tests {
 
     #[test]
     fn a_short_hid_output_report_is_refused_before_write() {
+        assert!(windows_wire_report(&[0; 63], 65).is_err());
         assert!(windows_wire_report(&[0; 64], 64).is_err());
     }
 
@@ -5959,25 +6076,67 @@ mod tests {
     }
 
     #[test]
+    fn hid_channel_handles_missing_fake_io_and_stale_owned_handles() {
+        let (_backend, mut no_read, no_read_state) = open_fake_hid_channel(|_| {});
+        assert_eq!(
+            no_read.poll_report(5).unwrap_err(),
+            "ReadFile: win32 error 0"
+        );
+        assert!(no_read_state.borrow().reads.is_empty());
+
+        let (_backend, mut failed_completion, failed_state) = open_fake_hid_channel(|state| {
+            state.reads.push_back(FakeHidRead {
+                ok: false,
+                error: ERROR_IO_PENDING,
+                bytes: vec![0; 65],
+                reported: None,
+                completion: Some((false, 0, 5)),
+            });
+            state.wait_results.push_back(true);
+        });
+        assert_eq!(
+            failed_completion.poll_report(5).unwrap_err(),
+            "GetOverlappedResult: win32 error 5"
+        );
+        assert_eq!(failed_state.borrow().wait_calls, vec![(10, 5)]);
+
+        let (_backend, mut no_write, no_write_state) = open_fake_hid_channel(|state| {
+            state.events.push_back((11, 0));
+        });
+        assert_eq!(
+            no_write.write_report(&[0; 64], 5).unwrap_err(),
+            "WriteFile: win32 error 0"
+        );
+        assert!(no_write_state.borrow().writes.is_empty());
+
+        let (backend, channel, _) = open_fake_hid_channel(|_| {});
+        backend
+            .held
+            .borrow_mut()
+            .insert(r"\?\hid#channel".to_owned(), 999);
+        drop(channel);
+        assert_eq!(
+            backend.held.borrow().get(r"\?\hid#channel").copied(),
+            Some(999)
+        );
+    }
+
+    #[test]
     fn system_hid_adapter_executes_real_discovery_lookup_io_and_default_enumeration() {
         let api = SystemHidApi;
         let (set, _) = api.open_set();
-        if set != -1 {
-            let mut interface = SP_DEVICE_INTERFACE_DATA {
-                cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
-                ..Default::default()
-            };
-            api.enumerate_interface(set, 0, &mut interface);
-            let needed = api.detail_size(set, &interface);
-            if let Some(storage) = interface_detail_storage(needed as usize) {
-                let mut storage = storage;
-                let detail = storage
-                    .as_mut_ptr()
-                    .cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
-                api.interface_detail(set, &interface, detail, needed);
-            }
-            api.close_set(set);
-        }
+        let mut interface = SP_DEVICE_INTERFACE_DATA {
+            cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+            ..Default::default()
+        };
+        api.enumerate_interface(set, 0, &mut interface);
+        let needed = api.detail_size(set, &interface);
+        let mut detail_storage = [0u64; 8];
+        let detail = detail_storage
+            .as_mut_ptr()
+            .cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+        api.interface_detail(set, &interface, detail, needed);
+        api.close_set(set);
 
         let invalid = INVALID_HANDLE_VALUE;
         let (opened, _) = api.create_file(r"Z:\deskhop-no-such-hid", 0, 0, 0);
@@ -6010,9 +6169,17 @@ mod tests {
     #[test]
     fn malformed_utf8_text_is_converted_with_windows_replacement_characters() {
         assert_eq!(utf8_to_wide(&[]), Some(Vec::new()));
+        assert_eq!(checked_utf8_length(i32::MAX as usize + 1), None);
         assert_eq!(
             utf8_to_wide(&[b'a', 0xff, b'b']),
             Some(vec![u16::from(b'a'), 0xfffd, u16::from(b'b')])
+        );
+        assert_eq!(utf8_to_wide_with(b"a", |_, _, _| 0), None);
+        assert_eq!(
+            utf8_to_wide_with(b"a", |length, output, _| {
+                if output.is_null() { length } else { 0 }
+            }),
+            None
         );
     }
 
@@ -6021,6 +6188,7 @@ mod tests {
         let clipboard = WinClipboard::new(ptr::null_mut());
 
         assert!(clipboard.write_bundle_text_block(&[]).is_none());
+        clipboard.log("ignored by the default clipboard logger");
     }
 
     #[test]

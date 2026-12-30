@@ -223,3 +223,30 @@ fn empty_and_oversized_storage_blobs_are_ignored_before_unprotecting() {
     assert!(oversized.load_board_key().is_empty());
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn storage_that_cannot_be_read_after_its_metadata_is_treated_as_absent() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let directory = test_directory("secret-store-unreadable");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("board_key");
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    use std::io::Write;
+    file.write_all(&[0xFF; 68]).unwrap();
+    file.flush().unwrap();
+
+    let mut locked = store(directory.clone(), Rc::new(Cell::new(1)), false);
+    assert!(locked.load_board_key().is_empty());
+
+    drop(file);
+    fs::remove_dir_all(directory).unwrap();
+}
