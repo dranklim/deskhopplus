@@ -1,601 +1,122 @@
-[276493203ms] the awake report sent in 0 ms
-[276493437ms] the awake report sent in 0 ms
-[276493687ms] the awake report sent in 0 ms
-[276493921ms] the awake report sent in 0 ms
-[276493968ms] the awake report sent in 0 ms
-[276493968ms] the awake report sent in 0 ms
-[276494000ms] cursor placement screen=1 chain=1 border=2 position=42383 received
-[276494000ms] cursor placement applied x=3839 y=1396
-[276494000ms] the awake report sent in 0 ms
-[276494000ms] cursor query id=0 received
-[276494000ms] cursor response id=0 screen=1 x=65535 y=42375 built
-[276494000ms] cursor response id=0 sent
-[276494000ms] the awake report sent in 0 ms
-[276494000ms] arrival received
-[276494000ms] the awake report sent in 0 ms
-[276494187ms] the awake report sent in 0 ms
-[276494421ms] the awake report sent in 0 ms
-[276494656ms] the awake report sent in 0 ms
-[276494687ms] arrival received
-[276494687ms] the awake report sent in 0 ms
-[276494687ms] cursor placement screen=1 chain=1 border=2 position=38077 received
-[276494687ms] cursor placement applied x=3839 y=1254
-[276494687ms] the awake report sent in 0 ms
-[276494687ms] cursor query id=0 received
-[276494687ms] cursor response id=0 screen=1 x=65535 y=38064 built
-[276494687ms] cursor response id=0 sent
-[276494687ms] the awake report sent in 0 ms
-[276494890ms] the awake report sent in 0 ms
-[276494968ms] the awake report sent in 0 ms
-[276494968ms] the awake report sent in 0 ms
-[276495125ms] the awake report sent in 0 ms
-[276495375ms] the awake report sent in 0 ms
-[276495375ms] cursor placement screen=1 chain=1 border=5 position=25374 received
-[276495375ms] cursor placement applied x=1486 y=2159
-[276495375ms] the awake report sent in 0 ms
-[276495375ms] cursor query id=0 received
-[276495375ms] cursor response id=0 screen=1 x=25367 y=65535 built
-[276495375ms] cursor response id=0 sent
-[276495375ms] the awake report sent in 0 ms
-[276495375ms] arrival received
-[276495375ms] the awake report sent in 0 ms
-[276495640ms] the awake report sent in 0 ms
-[276495656ms] cursor placement screen=2 chain=1 border=2 position=33689 received
-[276495656ms] cursor placement applied x=-1 y=1194
-[276495656ms] the awake report sent in 0 ms
-[276495656ms] cursor query id=217 received
-[276495656ms] cursor response id=217 screen=2 x=65535 y=33709 built
-[276495656ms] cursor response id=217 sent
-[276495656ms] the awake report sent in 0 ms
-[276495875ms] the awake report sent in 0 ms
-[276495968ms] the awake report sent in 0 ms
-[276495968ms] the awake report sent in 0 ms
-[276496109ms] the awake report sent in 0 ms
-[276496250ms] cursor query id=218 received
-[276496250ms] cursor response id=218 screen=1 x=7358 y=34149 built
-[276496250ms] cursor response id=218 sent
-[276496250ms] the awake report sent in 0 ms
-[276496250ms] cursor placement screen=1 chain=1 border=1 position=32196 received
-[276496250ms] cursor placement applied x=0 y=1061
-[276496250ms] the awake report sent in 0 ms
-[276496250ms] cursor query id=0 received
-[276496250ms] cursor response id=0 screen=1 x=0 y=32206 built
-[276496250ms] cursor response id=0 sent
-[276496250ms] the awake report sent in 0 ms
-[276496343ms] the awake report sent in 0 ms
-[276496578ms] the awake report sent in 0 ms
-[276496812ms] the awake report sent in 0 ms
-[276496968ms] the awake report sent in 0 ms
-[276496968ms] the awake report sent in 0 ms
-[276497046ms] the awake report sent in 0 ms
-[276497281ms] the awake report sent in 0 ms
-[276497515ms] the awake report sent in 0 ms
-[276497750ms] the awake report sent in 0 ms
-[276497968ms] the awake report sent in 0 ms
-[276497968ms] the awake report sent in 0 ms
-[276497984ms] the awake report sent in 0 ms
-[276498218ms] the awake report sent in 0 ms
-[276498468ms] the awake report sent in 0 ms
-[276498734ms] the awake report sent in 0 ms
-[276498968ms] the awake report sent in 0 ms
-[276498968ms] the awake report sent in 0 ms
-[276498968ms] the awake report sent in 0 ms
-[276499203ms] the awake report sent in 0 ms
-[276499437ms] the awake report sent in 0 ms
-[276499671ms] the awake report sent in 0 ms
-[276499765ms] cursor placement screen=1 chain=1 border=5 position=34139 received
-[276499765ms] cursor placement applied x=2000 y=2159
-[276499765ms] the awake report sent in 0 ms
-[276499765ms] cursor query id=0 received
-[276499765ms] cursor response id=0 screen=1 x=34142 y=65535 built
-[276499765ms] cursor response id=0 sent
-[276499765ms] the awake report sent in 0 ms
-[276499765ms] arrival received
-[276499765ms] the awake report sent in 0 ms
-[276499937ms] the awake report sent in 0 ms
-[276499968ms] the awake report sent in 0 ms
-[276499968ms] the awake report sent in 0 ms
-[276500171ms] the awake report sent in 0 ms
-[276500453ms] the awake report sent in 16 ms
-[276500671ms] the awake report sent in 0 ms
-[276500906ms] the awake report sent in 0 ms
-[276500968ms] the awake report sent in 0 ms
-[276500968ms] the awake report sent in 0 ms
-[276501140ms] the awake report sent in 0 ms
-[276501375ms] the awake report sent in 0 ms
-[276501609ms] the awake report sent in 0 ms
-[276501859ms] the awake report sent in 0 ms
-[276501968ms] the awake report sent in 0 ms
-[276501968ms] the awake report sent in 0 ms
-[276502109ms] the awake report sent in 16 ms
-[276502328ms] the awake report sent in 0 ms
-[276502562ms] the awake report sent in 0 ms
-[276502625ms] cursor placement screen=1 chain=1 border=2 position=29518 received
-[276502625ms] cursor placement applied x=3839 y=972
-[276502625ms] the awake report sent in 0 ms
-[276502625ms] cursor query id=0 received
-[276502625ms] cursor response id=0 screen=1 x=65535 y=29504 built
-[276502640ms] cursor response id=0 sent
-[276502640ms] the awake report sent in 0 ms
-[276502640ms] arrival received
-[276502640ms] the awake report sent in 0 ms
-[276502796ms] the awake report sent in 0 ms
-[276502968ms] the awake report sent in 0 ms
-[276502968ms] the awake report sent in 0 ms
-[276503031ms] the awake report sent in 0 ms
-[276503265ms] the awake report sent in 0 ms
-[276503500ms] the awake report sent in 0 ms
-[276503734ms] the awake report sent in 0 ms
-[276503968ms] the awake report sent in 0 ms
-[276503968ms] the awake report sent in 0 ms
-[276503968ms] the awake report sent in 0 ms
-[276504218ms] the awake report sent in 15 ms
-[276504437ms] the awake report sent in 0 ms
-[276504671ms] the awake report sent in 0 ms
-[276504906ms] the awake report sent in 0 ms
-[276504968ms] the awake report sent in 0 ms
-[276504968ms] the awake report sent in 0 ms
-[276505140ms] the awake report sent in 0 ms
-[276505390ms] the awake report sent in 0 ms
-[276505656ms] the awake report sent in 0 ms
-[276505890ms] the awake report sent in 0 ms
-[276505968ms] the awake report sent in 0 ms
-[276505968ms] the awake report sent in 0 ms
-[276506125ms] the awake report sent in 0 ms
-[276506218ms] cursor placement screen=1 chain=1 border=5 position=42743 received
-[276506218ms] cursor placement applied x=2504 y=2159
-[276506218ms] the awake report sent in 0 ms
-[276506218ms] cursor query id=0 received
-[276506218ms] cursor response id=0 screen=1 x=42745 y=65535 built
-[276506218ms] cursor response id=0 sent
-[276506218ms] the awake report sent in 0 ms
-[276506218ms] arrival received
-[276506218ms] the awake report sent in 0 ms
-[276506359ms] the awake report sent in 0 ms
-[276506593ms] the awake report sent in 0 ms
-[276506828ms] the awake report sent in 0 ms
-[276506968ms] the awake report sent in 0 ms
-[276506968ms] the awake report sent in 0 ms
-[276507078ms] the awake report sent in 16 ms
-[276507296ms] the awake report sent in 0 ms
-[276507531ms] the awake report sent in 0 ms
-[276507734ms] cursor placement screen=1 chain=1 border=2 position=45851 received
-[276507734ms] cursor placement applied x=3839 y=1511
-[276507734ms] the awake report sent in 0 ms
-[276507734ms] cursor query id=0 received
-[276507734ms] cursor response id=0 screen=1 x=65535 y=45865 built
-[276507734ms] cursor response id=0 sent
-[276507734ms] the awake report sent in 0 ms
-[276507734ms] arrival received
-[276507734ms] the awake report sent in 0 ms
-[276507765ms] the awake report sent in 0 ms
-[276507968ms] the awake report sent in 0 ms
-[276507968ms] the awake report sent in 0 ms
-[276508000ms] the awake report sent in 0 ms
-[276508234ms] the awake report sent in 0 ms
-[276508468ms] the awake report sent in 0 ms
-[276508703ms] the awake report sent in 0 ms
-[276508937ms] the awake report sent in 0 ms
-[276508968ms] the awake report sent in 0 ms
-[276508968ms] the awake report sent in 0 ms
-[276509187ms] the awake report sent in 16 ms
-[276509218ms] cursor placement screen=1 chain=1 border=2 position=48845 received
-[276509218ms] cursor placement applied x=3839 y=1609
-[276509218ms] the awake report sent in 0 ms
-[276509218ms] cursor query id=0 received
-[276509218ms] cursor response id=0 screen=1 x=64801 y=49083 built
-[276509218ms] cursor response id=0 sent
-[276509234ms] the awake report sent in 16 ms
-[276509234ms] arrival received
-[276509234ms] the awake report sent in 0 ms
-[276509406ms] the awake report sent in 0 ms
-[276509640ms] the awake report sent in 0 ms
-[276509875ms] the awake report sent in 0 ms
-[276509968ms] the awake report sent in 0 ms
-[276509968ms] the awake report sent in 0 ms
-[276510109ms] the awake report sent in 0 ms
-[276510343ms] the awake report sent in 0 ms
-[276510578ms] the awake report sent in 0 ms
-[276510812ms] the awake report sent in 0 ms
-[276510968ms] the awake report sent in 0 ms
-[276510968ms] the awake report sent in 0 ms
-[276511062ms] the awake report sent in 0 ms
-[276511328ms] the awake report sent in 0 ms
-[276511562ms] the awake report sent in 0 ms
-[276511671ms] cursor placement screen=1 chain=1 border=5 position=25404 received
-[276511671ms] cursor placement applied x=1488 y=2159
-[276511671ms] the awake report sent in 0 ms
-[276511671ms] cursor query id=0 received
-[276511671ms] cursor response id=0 screen=1 x=25401 y=65535 built
-[276511671ms] cursor response id=0 sent
-[276511687ms] the awake report sent in 16 ms
-[276511687ms] arrival received
-[276511687ms] the awake report sent in 0 ms
-[276511796ms] the awake report sent in 0 ms
-[276511968ms] the awake report sent in 0 ms
-[276511968ms] the awake report sent in 0 ms
-[276512031ms] the awake report sent in 0 ms
-[276512265ms] the awake report sent in 0 ms
-[276512500ms] the awake report sent in 0 ms
-[276512750ms] the awake report sent in 0 ms
-[276512968ms] the awake report sent in 0 ms
-[276512968ms] the awake report sent in 0 ms
-[276512984ms] the awake report sent in 0 ms
-[276513140ms] cursor placement screen=1 chain=1 border=2 position=65535 received
-[276513140ms] cursor placement applied x=3839 y=2159
-[276513140ms] the awake report sent in 0 ms
-[276513140ms] cursor query id=0 received
-[276513140ms] cursor response id=0 screen=1 x=65535 y=65535 built
-[276513140ms] cursor response id=0 sent
-[276513140ms] the awake report sent in 0 ms
-[276513140ms] arrival received
-[276513140ms] the awake report sent in 0 ms
-[276513250ms] the awake report sent in 0 ms
-[276513484ms] the awake report sent in 0 ms
-[276513546ms] cursor placement screen=1 chain=1 border=5 position=33387 received
-[276513546ms] cursor placement applied x=1956 y=2159
-[276513546ms] the awake report sent in 0 ms
-[276513546ms] cursor query id=0 received
-[276513546ms] cursor response id=0 screen=1 x=33391 y=65535 built
-[276513546ms] cursor response id=0 sent
-[276513546ms] the awake report sent in 0 ms
-[276513546ms] arrival received
-[276513546ms] the awake report sent in 0 ms
-[276513718ms] the awake report sent in 0 ms
-[276513953ms] the awake report sent in 0 ms
-[276513968ms] the awake report sent in 0 ms
-[276513968ms] the awake report sent in 0 ms
-[276514187ms] the awake report sent in 0 ms
-[276514421ms] the awake report sent in 0 ms
-[276514671ms] the awake report sent in 0 ms
-[276514843ms] cursor placement screen=1 chain=1 border=2 position=48393 received
-[276514843ms] cursor placement applied x=3839 y=1594
-[276514843ms] the awake report sent in 0 ms
-[276514843ms] cursor query id=0 received
-[276514843ms] cursor response id=0 screen=1 x=65535 y=48385 built
-[276514843ms] cursor response id=0 sent
-[276514843ms] the awake report sent in 0 ms
-[276514843ms] arrival received
-[276514843ms] the awake report sent in 0 ms
-[276514906ms] the awake report sent in 0 ms
-[276514968ms] the awake report sent in 0 ms
-[276514968ms] the awake report sent in 0 ms
-[276515140ms] the awake report sent in 0 ms
-[276515375ms] the awake report sent in 0 ms
-[276515640ms] the awake report sent in 0 ms
-[276515875ms] the awake report sent in 0 ms
-[276515953ms] cursor placement screen=1 chain=1 border=2 position=46817 received
-[276515953ms] cursor placement applied x=3839 y=1542
-[276515953ms] the awake report sent in 0 ms
-[276515953ms] cursor query id=0 received
-[276515953ms] cursor response id=0 screen=1 x=65535 y=46806 built
-[276515953ms] cursor response id=0 sent
-[276515953ms] the awake report sent in 0 ms
-[276515953ms] arrival received
-[276515953ms] the awake report sent in 0 ms
-[276515968ms] the awake report sent in 0 ms
-[276515968ms] the awake report sent in 0 ms
-[276516109ms] the awake report sent in 0 ms
-[276516343ms] the awake report sent in 0 ms
-[276516593ms] the awake report sent in 0 ms
-[276516859ms] the awake report sent in 0 ms
-[276516968ms] the awake report sent in 0 ms
-[276516968ms] the awake report sent in 0 ms
-[276517093ms] the awake report sent in 0 ms
-[276517328ms] the awake report sent in 0 ms
-[276517562ms] the awake report sent in 0 ms
-[276517796ms] the awake report sent in 0 ms
-[276517968ms] cursor placement screen=1 chain=1 border=2 position=56581 received
-[276517968ms] cursor placement applied x=3839 y=1864
-[276517968ms] the awake report sent in 0 ms
-[276517968ms] cursor query id=0 received
-[276517968ms] cursor response id=0 screen=1 x=65535 y=56580 built
-[276517968ms] cursor response id=0 sent
-[276517968ms] the awake report sent in 0 ms
-[276517968ms] arrival received
-[276517968ms] the awake report sent in 0 ms
-[276517968ms] the awake report sent in 0 ms
-[276517968ms] the awake report sent in 0 ms
-[276518031ms] the awake report sent in 0 ms
-[276518265ms] the awake report sent in 0 ms
-[276518515ms] the awake report sent in 0 ms
-[276518765ms] the awake report sent in 0 ms
-[276518968ms] the awake report sent in 0 ms
-[276518968ms] the awake report sent in 0 ms
-[276519015ms] the awake report sent in 0 ms
-[276519203ms] cursor placement screen=1 chain=1 border=2 position=44367 received
-[276519203ms] cursor placement applied x=3839 y=1462
-[276519203ms] the awake report sent in 0 ms
-[276519203ms] cursor query id=0 received
-[276519203ms] cursor response id=0 screen=1 x=65535 y=44378 built
-[276519203ms] cursor response id=0 sent
-[276519203ms] the awake report sent in 0 ms
-[276519203ms] arrival received
-[276519203ms] the awake report sent in 0 ms
-[276519250ms] the awake report sent in 0 ms
-[276519484ms] the awake report sent in 0 ms
-[276519718ms] the awake report sent in 0 ms
-[276519953ms] the awake report sent in 0 ms
-[276519968ms] the awake report sent in 0 ms
-[276519968ms] the awake report sent in 0 ms
-[276520203ms] the awake report sent in 0 ms
-[276520484ms] the awake report sent in 16 ms
-[276520703ms] the awake report sent in 0 ms
-[276520937ms] the awake report sent in 0 ms
-[276520968ms] the awake report sent in 0 ms
-[276520968ms] the awake report sent in 0 ms
-[276521078ms] cursor placement screen=1 chain=1 border=2 position=51295 received
-[276521078ms] cursor placement applied x=3839 y=1690
-[276521078ms] the awake report sent in 0 ms
-[276521078ms] cursor query id=0 received
-[276521078ms] cursor response id=0 screen=1 x=65535 y=51299 built
-[276521078ms] cursor response id=0 sent
-[276521078ms] the awake report sent in 0 ms
-[276521078ms] arrival received
-[276521078ms] the awake report sent in 0 ms
-[276521171ms] the awake report sent in 0 ms
-[276521406ms] the awake report sent in 0 ms
-[276521640ms] the awake report sent in 0 ms
-[276521875ms] the awake report sent in 0 ms
-[276521968ms] the awake report sent in 0 ms
-[276521968ms] the awake report sent in 0 ms
-[276522125ms] the awake report sent in 0 ms
-[276522390ms] the awake report sent in 0 ms
-[276522593ms] cursor placement screen=1 chain=1 border=2 position=48887 received
-[276522593ms] cursor placement applied x=3839 y=1611
-[276522593ms] the awake report sent in 0 ms
-[276522593ms] cursor query id=0 received
-[276522593ms] cursor response id=0 screen=1 x=65535 y=48901 built
-[276522593ms] cursor response id=0 sent
-[276522593ms] the awake report sent in 0 ms
-[276522593ms] arrival received
-[276522593ms] the awake report sent in 0 ms
-[276522625ms] the awake report sent in 0 ms
-[276522859ms] the awake report sent in 0 ms
-[276522968ms] the awake report sent in 0 ms
-[276522968ms] the awake report sent in 0 ms
-[276523093ms] the awake report sent in 0 ms
-[276523328ms] the awake report sent in 0 ms
-[276523562ms] the awake report sent in 0 ms
-[276523812ms] the awake report sent in 0 ms
-[276523968ms] the awake report sent in 0 ms
-[276523968ms] the awake report sent in 0 ms
-[276524078ms] the awake report sent in 0 ms
-[276524312ms] the awake report sent in 0 ms
-[276524546ms] the awake report sent in 0 ms
-[276524781ms] the awake report sent in 0 ms
-[276524968ms] the awake report sent in 0 ms
-[276524968ms] the awake report sent in 0 ms
-[276525015ms] the awake report sent in 0 ms
-[276525109ms] cursor placement screen=1 chain=1 border=5 position=24022 received
-[276525109ms] cursor placement applied x=1407 y=2159
-[276525109ms] the awake report sent in 0 ms
-[276525109ms] cursor query id=0 received
-[276525109ms] cursor response id=0 screen=1 x=24019 y=65535 built
-[276525109ms] cursor response id=0 sent
-[276525109ms] the awake report sent in 0 ms
-[276525109ms] arrival received
-[276525109ms] the awake report sent in 0 ms
-[276525250ms] the awake report sent in 0 ms
-[276525484ms] the awake report sent in 0 ms
-[276525718ms] the awake report sent in 0 ms
-[276525953ms] the awake report sent in 0 ms
-[276525968ms] the awake report sent in 0 ms
-[276525968ms] the awake report sent in 0 ms
-[276526187ms] the awake report sent in 0 ms
-[276526421ms] the awake report sent in 0 ms
-[276526656ms] the awake report sent in 0 ms
-[276526906ms] the awake report sent in 16 ms
-[276526968ms] the awake report sent in 0 ms
-[276526968ms] the awake report sent in 0 ms
-[276527125ms] the awake report sent in 0 ms
-[276527359ms] the awake report sent in 0 ms
-[276527484ms] cursor placement screen=1 chain=1 border=5 position=26404 received
-[276527484ms] cursor placement applied x=1547 y=2159
-[276527484ms] the awake report sent in 0 ms
-[276527484ms] cursor query id=0 received
-[276527484ms] cursor response id=0 screen=1 x=26409 y=65535 built
-[276527484ms] cursor response id=0 sent
-[276527484ms] the awake report sent in 0 ms
-[276527484ms] arrival received
-[276527484ms] the awake report sent in 0 ms
-[276527593ms] the awake report sent in 0 ms
-[276527843ms] the awake report sent in 0 ms
-[276527968ms] the awake report sent in 0 ms
-[276527968ms] the awake report sent in 0 ms
-[276528125ms] the awake report sent in 16 ms
-[276528343ms] the awake report sent in 0 ms
-[276528578ms] the awake report sent in 0 ms
-[276528812ms] the awake report sent in 0 ms
-[276528859ms] arrival received
-[276528859ms] the awake report sent in 0 ms
-[276528859ms] cursor placement screen=1 chain=1 border=2 position=65535 received
-[276528859ms] cursor placement applied x=3839 y=2159
-[276528859ms] the awake report sent in 0 ms
-[276528859ms] cursor query id=0 received
-[276528859ms] cursor response id=0 screen=1 x=65535 y=65535 built
-[276528859ms] cursor response id=0 sent
-[276528859ms] the awake report sent in 0 ms
-[276528968ms] the awake report sent in 0 ms
-[276528968ms] the awake report sent in 0 ms
-[276528984ms] cursor placement screen=1 chain=1 border=5 position=64379 received
-[276528984ms] cursor placement applied x=3771 y=2159
-[276528984ms] the awake report sent in 0 ms
-[276528984ms] cursor query id=0 received
-[276528984ms] cursor response id=0 screen=1 x=64374 y=65535 built
-[276528984ms] cursor response id=0 sent
-[276528984ms] the awake report sent in 0 ms
-[276528984ms] arrival received
-[276528984ms] the awake report sent in 0 ms
-[276529046ms] the awake report sent in 0 ms
-[276529281ms] the awake report sent in 0 ms
-[276529515ms] the awake report sent in 0 ms
-[276529765ms] the awake report sent in 0 ms
-[276529968ms] the awake report sent in 0 ms
-[276529968ms] the awake report sent in 0 ms
-[276530015ms] the awake report sent in 0 ms
-[276530265ms] the awake report sent in 0 ms
-[276530500ms] the awake report sent in 0 ms
-[276530734ms] the awake report sent in 0 ms
-[276530968ms] the awake report sent in 0 ms
-[276530968ms] the awake report sent in 0 ms
-[276530968ms] the awake report sent in 0 ms
-[276531203ms] the awake report sent in 0 ms
-[276531218ms] cursor placement screen=1 chain=1 border=5 position=21998 received
-[276531218ms] cursor placement applied x=1289 y=2159
-[276531218ms] the awake report sent in 0 ms
-[276531218ms] cursor query id=0 received
-[276531218ms] cursor response id=0 screen=1 x=22004 y=65535 built
-[276531218ms] cursor response id=0 sent
-[276531218ms] the awake report sent in 0 ms
-[276531218ms] arrival received
-[276531218ms] the awake report sent in 0 ms
-[276531437ms] the awake report sent in 0 ms
-[276531687ms] the awake report sent in 16 ms
-[276531906ms] the awake report sent in 0 ms
-[276531968ms] the awake report sent in 0 ms
-[276531968ms] the awake report sent in 0 ms
-[276532140ms] the awake report sent in 0 ms
-[276532375ms] the awake report sent in 0 ms
-[276532609ms] the awake report sent in 0 ms
-[276532843ms] the awake report sent in 0 ms
-[276532968ms] the awake report sent in 0 ms
-[276532968ms] the awake report sent in 0 ms
-[276532968ms] cursor placement screen=1 chain=1 border=2 position=41307 received
-[276532968ms] cursor placement applied x=3839 y=1361
-[276532968ms] the awake report sent in 0 ms
-[276532968ms] cursor query id=0 received
-[276532968ms] cursor response id=0 screen=1 x=65535 y=41312 built
-[276532984ms] cursor response id=0 sent
-[276532984ms] the awake report sent in 0 ms
-[276532984ms] arrival received
-[276532984ms] the awake report sent in 0 ms
-[276533078ms] the awake report sent in 0 ms
-[276533312ms] the awake report sent in 0 ms
-[276533562ms] the awake report sent in 16 ms
-[276533781ms] the awake report sent in 0 ms
-[276533968ms] the awake report sent in 0 ms
-[276533968ms] the awake report sent in 0 ms
-[276534015ms] the awake report sent in 0 ms
-[276534218ms] cursor placement screen=1 chain=1 border=2 position=58721 received
-[276534218ms] cursor placement applied x=3839 y=1935
-[276534218ms] the awake report sent in 0 ms
-[276534218ms] cursor query id=0 received
-[276534218ms] cursor response id=0 screen=1 x=65535 y=58736 built
-[276534218ms] cursor response id=0 sent
-[276534218ms] the awake report sent in 0 ms
-[276534218ms] arrival received
-[276534218ms] the awake report sent in 0 ms
-[276534250ms] the awake report sent in 0 ms
-[276534484ms] the awake report sent in 0 ms
-[276534718ms] the awake report sent in 0 ms
-[276534968ms] the awake report sent in 0 ms
-[276534968ms] the awake report sent in 0 ms
-[276534968ms] the awake report sent in 0 ms
-[276535203ms] the awake report sent in 0 ms
-[276535484ms] the awake report sent in 16 ms
-[276535703ms] the awake report sent in 0 ms
-[276535937ms] the awake report sent in 0 ms
-[276535968ms] the awake report sent in 0 ms
-[276535968ms] the awake report sent in 0 ms
-[276536171ms] the awake report sent in 0 ms
-[276536406ms] the awake report sent in 0 ms
-[276536515ms] cursor placement screen=1 chain=1 border=5 position=24764 received
-[276536515ms] cursor placement applied x=1451 y=2159
-[276536515ms] the awake report sent in 0 ms
-[276536515ms] cursor query id=0 received
-[276536515ms] cursor response id=0 screen=1 x=24770 y=65535 built
-[276536515ms] cursor response id=0 sent
-[276536515ms] the awake report sent in 0 ms
-[276536515ms] arrival received
-[276536515ms] the awake report sent in 0 ms
-[276536640ms] the awake report sent in 0 ms
-[276536890ms] the awake report sent in 0 ms
-[276536968ms] the awake report sent in 0 ms
-[276536968ms] the awake report sent in 0 ms
-[276537156ms] the awake report sent in 0 ms
-[276537390ms] the awake report sent in 0 ms
-[276537640ms] the awake report sent in 0 ms
-[276537906ms] the awake report sent in 0 ms
-[276537968ms] the awake report sent in 0 ms
-[276537968ms] the awake report sent in 0 ms
-[276538140ms] the awake report sent in 0 ms
-[276538375ms] the awake report sent in 0 ms
-[276538609ms] the awake report sent in 0 ms
-[276538843ms] the awake report sent in 0 ms
-[276538968ms] the awake report sent in 0 ms
-[276538968ms] the awake report sent in 0 ms
-[276539078ms] the awake report sent in 0 ms
-[276539312ms] the awake report sent in 0 ms
-[276539546ms] the awake report sent in 0 ms
-[276539812ms] the awake report sent in 0 ms
-[276539968ms] the awake report sent in 0 ms
-[276539968ms] the awake report sent in 0 ms
-[276540062ms] cursor placement screen=1 chain=1 border=2 position=61299 received
-[276540062ms] cursor placement applied x=3839 y=2019
-[276540062ms] the awake report sent in 0 ms
-[276540062ms] cursor query id=0 received
-[276540062ms] cursor response id=0 screen=1 x=65535 y=61285 built
-[276540062ms] cursor response id=0 sent
-[276540062ms] the awake report sent in 0 ms
-[276540062ms] arrival received
-[276540062ms] the awake report sent in 0 ms
-[276540062ms] the awake report sent in 0 ms
-[276540312ms] the awake report sent in 0 ms
-[276540546ms] the awake report sent in 0 ms
-[276540781ms] the awake report sent in 0 ms
-[276540968ms] the awake report sent in 0 ms
-[276540968ms] the awake report sent in 0 ms
-[276541015ms] the awake report sent in 0 ms
-[276541250ms] the awake report sent in 0 ms
-[276541484ms] the awake report sent in 0 ms
-[276541734ms] the awake report sent in 0 ms
-[276541968ms] the awake report sent in 0 ms
-[276541968ms] the awake report sent in 0 ms
-[276541968ms] the awake report sent in 0 ms
-[276542234ms] the awake report sent in 0 ms
-[276542468ms] the awake report sent in 0 ms
-[276542500ms] cursor placement screen=1 chain=1 border=2 position=63595 received
-[276542500ms] cursor placement applied x=3839 y=2095
-[276542500ms] the awake report sent in 0 ms
-[276542500ms] cursor query id=0 received
-[276542500ms] cursor response id=0 screen=1 x=65535 y=63592 built
-[276542500ms] cursor response id=0 sent
-[276542500ms] the awake report sent in 0 ms
-[276542500ms] arrival received
-[276542500ms] the awake report sent in 0 ms
-[276542703ms] the awake report sent in 0 ms
-[276542937ms] the awake report sent in 0 ms
-[276542968ms] the awake report sent in 0 ms
-[276542968ms] the awake report sent in 0 ms
-[276543171ms] the awake report sent in 0 ms
-[276543406ms] the awake report sent in 0 ms
-[276543640ms] the awake report sent in 0 ms
-[276543875ms] the awake report sent in 0 ms
-[276543968ms] the awake report sent in 0 ms
-[276543968ms] the awake report sent in 0 ms
-[276544125ms] the awake report sent in 0 ms
-[276544375ms] the awake report sent in 16 ms
-[276544609ms] the awake report sent in 0 ms
-[276544875ms] the awake report sent in 0 ms
-[276544968ms] the awake report sent in 0 ms
-[276544968ms] the awake report sent in 0 ms
-[276545109ms] the awake report sent in 0 ms
-[276545343ms] the awake report sent in 0 ms
-[276545578ms] the awake report sent in 0 ms
-[276545812ms] the awake report sent in 0 ms
-[276545968ms] the awake report sent in 0 ms
-[276545968ms] the awake report sent in 0 ms
-[276546046ms] the awake report sent in 0 ms
-[276546296ms] the awake report sent in 15 ms
-[276546515ms] the awake report sent in 0 ms
-[276546750ms] the awake report sent in 0 ms
-[276546984ms] the awake report sent in 0 ms
-[276546984ms] the awake report sent in 0 ms
-[276546984ms] the awake report sent in 0 ms
-[276547218ms] the awake report sent in 0 ms
-[276547453ms] the awake report sent in 0 ms
-[276547703ms] the awake report sent in 0 ms
-[276547937ms] the awake report sent in 0 ms
-[276547984ms] the awake report sent in 0 ms
-[276547984ms] the awake report sent in 0 ms
+[444514171ms] debug logging enabled
+[444518953ms] cursor placement screen=1 chain=1 border=5 position=33339 received
+[444518953ms] cursor placement applied x=1953 y=2159
+[444518953ms] cursor query id=0 received
+[444518953ms] cursor response id=0 screen=1 x=33339 y=65535 built
+[444518953ms] arrival received
+[444519921ms] cursor placement screen=1 chain=1 border=5 position=21922 received
+[444519921ms] cursor placement applied x=1284 y=2159
+[444519921ms] cursor query id=0 received
+[444519921ms] cursor response id=0 screen=1 x=21919 y=65535 built
+[444519921ms] arrival received
+[444520171ms] cursor placement screen=2 chain=1 border=2 position=65477 received
+[444520171ms] cursor placement applied x=-1 y=1717
+[444520187ms] cursor query id=0 received
+[444520187ms] cursor response id=0 screen=2 x=65535 y=65474 built
+[444520859ms] cursor query id=42 received
+[444520859ms] cursor response id=42 screen=1 x=2407 y=30294 built
+[444520875ms] cursor placement screen=1 chain=1 border=1 position=20876 received
+[444520875ms] cursor placement applied x=0 y=688
+[444520875ms] cursor query id=0 received
+[444520875ms] cursor response id=0 screen=1 x=0 y=20884 built
+[444521203ms] cursor placement screen=2 chain=1 border=2 position=36715 received
+[444521203ms] cursor placement applied x=-1 y=1243
+[444521203ms] cursor query id=43 received
+[444521203ms] cursor response id=43 screen=2 x=65535 y=36685 built
+[444521953ms] cursor query id=44 received
+[444521953ms] cursor response id=44 screen=1 x=45596 y=39430 built
+[444521953ms] cursor placement screen=1 chain=1 border=1 position=18358 received
+[444521953ms] cursor placement applied x=0 y=605
+[444521953ms] cursor query id=0 received
+[444521953ms] cursor response id=0 screen=1 x=0 y=18364 built
+[444524187ms] cursor placement screen=1 chain=1 border=2 position=35883 received
+[444524187ms] cursor placement applied x=3839 y=1182
+[444524187ms] cursor query id=0 received
+[444524187ms] cursor response id=0 screen=1 x=65535 y=35879 built
+[444524187ms] arrival received
+[444532703ms] cursor placement screen=1 chain=1 border=5 position=23446 received
+[444532703ms] cursor placement applied x=1373 y=2159
+[444532703ms] cursor query id=0 received
+[444532703ms] cursor response id=0 screen=1 x=23438 y=65535 built
+[444532703ms] arrival received
+[444535593ms] cursor placement screen=1 chain=1 border=2 position=24516 received
+[444535593ms] cursor placement applied x=3839 y=808
+[444535593ms] cursor query id=0 received
+[444535593ms] cursor response id=0 screen=1 x=65535 y=24526 built
+[444535593ms] arrival received
+[444536500ms] cursor placement screen=1 chain=1 border=2 position=38031 received
+[444536500ms] cursor placement applied x=3839 y=1253
+[444536500ms] cursor query id=0 received
+[444536500ms] cursor response id=0 screen=1 x=65535 y=38034 built
+[444536500ms] arrival received
+[444537484ms] cursor placement screen=1 chain=1 border=2 position=55409 received
+[444537484ms] cursor placement applied x=3839 y=1825
+[444537484ms] cursor query id=0 received
+[444537484ms] cursor response id=0 screen=1 x=65535 y=55397 built
+[444537484ms] arrival received
+[444542890ms] cursor placement screen=1 chain=1 border=5 position=27760 received
+[444542890ms] cursor placement applied x=1626 y=2159
+[444542890ms] cursor query id=0 received
+[444542890ms] cursor response id=0 screen=1 x=27757 y=65535 built
+[444542890ms] arrival received
+[444544343ms] cursor placement screen=1 chain=1 border=2 position=59895 received
+[444544343ms] cursor placement applied x=3839 y=1973
+[444544343ms] cursor query id=0 received
+[444544343ms] cursor response id=0 screen=1 x=65535 y=59889 built
+[444544343ms] arrival received
+[444545265ms] cursor placement screen=1 chain=1 border=5 position=24102 received
+[444545265ms] cursor placement applied x=1412 y=2159
+[444545265ms] cursor query id=0 received
+[444545265ms] cursor response id=0 screen=1 x=24104 y=65535 built
+[444545281ms] arrival received
+[444546531ms] cursor placement screen=1 chain=1 border=2 position=65535 received
+[444546531ms] cursor placement applied x=3839 y=2159
+[444546531ms] cursor query id=0 received
+[444546531ms] cursor response id=0 screen=1 x=65535 y=65535 built
+[444546531ms] arrival received
+[444547171ms] cursor placement screen=1 chain=1 border=5 position=52743 received
+[444547171ms] cursor placement applied x=3090 y=2159
+[444547171ms] cursor query id=0 received
+[444547171ms] cursor response id=0 screen=1 x=52749 y=65535 built
+[444547187ms] arrival received
+[444548031ms] cursor placement screen=1 chain=1 border=2 position=45403 received
+[444548031ms] cursor placement applied x=3839 y=1496
+[444548031ms] cursor query id=0 received
+[444548031ms] cursor response id=0 screen=1 x=65535 y=45410 built
+[444548031ms] arrival received
+[444551906ms] cursor placement screen=1 chain=1 border=5 position=29476 received
+[444551906ms] cursor placement applied x=1727 y=2159
+[444551906ms] cursor query id=0 received
+[444551906ms] cursor response id=0 screen=1 x=29481 y=65535 built
+[444551906ms] arrival received
+[444552984ms] cursor placement screen=1 chain=1 border=5 position=31198 received
+[444552984ms] cursor placement applied x=1828 y=2159
+[444552984ms] cursor query id=0 received
+[444552984ms] cursor response id=0 screen=1 x=31206 y=65535 built
+[444552984ms] arrival received
+[444556500ms] config page: http://127.0.0.1:47821/
+[444556937ms] cursor placement screen=2 chain=1 border=2 position=65477 received
+[444556937ms] cursor placement applied x=-1 y=1717
+[444556937ms] cursor query id=0 received
+[444556937ms] cursor response id=0 screen=2 x=65535 y=65474 built
+[444559796ms] cursor query id=55 received
+[444559796ms] cursor response id=55 screen=1 x=1110 y=30142 built
+[444559796ms] cursor placement screen=1 chain=1 border=1 position=18782 received
+[444559796ms] cursor placement applied x=0 y=619
+[444559796ms] cursor query id=0 received
+[444559796ms] cursor response id=0 screen=1 x=0 y=18789 built
+[444560171ms] cursor placement screen=1 chain=1 border=2 position=65535 received
+[444560171ms] cursor placement applied x=3839 y=2159
+[444560171ms] cursor query id=0 received
+[444560171ms] cursor response id=0 screen=1 x=65535 y=65535 built
+[444560171ms] arrival received
+[444560343ms] cursor placement screen=1 chain=1 border=5 position=62401 received
+[444560343ms] cursor placement applied x=3655 y=2159
+[444560343ms] cursor query id=0 received
+[444560343ms] cursor response id=0 screen=1 x=62394 y=65535 built
+[444560343ms] arrival received
+[444560609ms] cursor placement screen=1 chain=1 border=5 position=58287 received
+[444560609ms] cursor placement applied x=3414 y=2159
+[444560625ms] cursor query id=0 received
+[444560625ms] cursor response id=0 screen=1 x=58280 y=65535 built
+[444560625ms] arrival received
