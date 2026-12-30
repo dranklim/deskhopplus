@@ -148,4 +148,27 @@ mod tests {
         }));
         assert!(attempted.is_err());
     }
+
+    #[test]
+    fn read_failure_rolls_back_the_reserved_output_and_reports_the_platform_error() {
+        struct ReadFailure;
+
+        impl ReadableFile for ReadFailure {
+            fn metadata_len(&self) -> std::io::Result<u64> {
+                Ok(8)
+            }
+
+            fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from_raw_os_error(19))
+            }
+        }
+
+        let mut out = b"prefix".to_vec();
+        let result = read_opened(ReadFailure, 8, &mut out);
+
+        assert_eq!(result.outcome, FileReadOutcome::ReadFailed);
+        assert_eq!(result.size_now, 8);
+        assert_eq!(result.error, Some(19));
+        assert_eq!(out, b"prefix");
+    }
 }

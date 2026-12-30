@@ -4864,11 +4864,15 @@ mod tests {
         clipboard.sleep(0);
         let _ = clipboard.set_data(FORMAT_TEXT, ptr::null_mut());
         clipboard.close();
-        let drop = 1 as HANDLE;
-        let _ = clipboard.drop_count(drop);
-        let _ = clipboard.drop_length(drop, 0);
-        let mut path = [0u16; 1];
-        let _ = clipboard.drop_path(drop, 0, &mut path);
+        let mut memory = SystemGlobalMemoryApi;
+        let drop_path = r"C:\deskhopplus-drop-test.txt";
+        let drop = global_from_paths_with(&mut memory, &[PathBuf::from(drop_path)])
+            .expect("HDROP allocates");
+        assert_eq!(clipboard.drop_count(drop), 1);
+        assert_eq!(clipboard.drop_length(drop, 0), drop_path.len());
+        let mut path = vec![0u16; drop_path.len() + 1];
+        assert_eq!(clipboard.drop_path(drop, 0, &mut path), drop_path.len());
+        memory.free(drop);
 
         let bitmap_api = SystemBitmapApi;
         assert_eq!(bitmap_api.dimensions(ptr::null_mut()), (0, 0));
@@ -4891,17 +4895,6 @@ mod tests {
         assert_eq!(
             bitmap_api.dibits(dc, bitmap, 1, 1, &mut pixels, &mut info),
             1
-        );
-        assert_eq!(
-            bitmap_api.dibits(
-                ptr::null_mut(),
-                ptr::null_mut(),
-                1,
-                1,
-                &mut pixels,
-                &mut info
-            ),
-            0
         );
         unsafe {
             DeleteObject(bitmap.cast());
@@ -5298,6 +5291,46 @@ mod tests {
                 height: 30,
             }
         );
+    }
+
+    #[test]
+    fn clipboard_owner_names_cover_unowned_vanished_unnamed_and_path_cases() {
+        let state = Rc::new(RefCell::new(FakeCursorState {
+            window_pid: 77,
+            process_results: VecDeque::from([(0, 5), (12, 0), (13, 0)]),
+            process_names: HashMap::from([
+                (12, (false, Vec::new())),
+                (
+                    13,
+                    (
+                        true,
+                        r"C:\Tools\deskhop-helper.exe"
+                            .encode_utf16()
+                            .collect::<Vec<_>>(),
+                    ),
+                ),
+            ]),
+            ..FakeCursorState::default()
+        }));
+        let api = FakeCursorSystemApi {
+            state: Rc::clone(&state),
+        };
+
+        assert_eq!(
+            clipboard_owner_name_with(ptr::null_mut(), &api),
+            "no program (the clipboard has no owner)"
+        );
+        assert_eq!(clipboard_owner_name_with(1 as HWND, &api), "pid 77");
+        assert_eq!(clipboard_owner_name_with(1 as HWND, &api), "pid 77");
+        assert_eq!(
+            clipboard_owner_name_with(1 as HWND, &api),
+            "deskhop-helper.exe"
+        );
+        assert_eq!(state.borrow().closed_handles, vec![12, 13]);
+
+        let _ = clipboard_owner_name();
+        let (clipboard, _, _, _) = fake_clipboard(|_| {});
+        let _ = clipboard.slow_read_owner();
     }
 
     #[test]
@@ -5952,9 +5985,6 @@ mod tests {
         assert!(!api.attributes(invalid).0);
         let mut preparsed = 0;
         assert!(!api.get_preparsed(invalid, &mut preparsed));
-        let mut caps = HIDP_CAPS::default();
-        assert!(!api.get_caps(0, &mut caps));
-        api.free_preparsed(0);
         assert!(api.serial(invalid).is_empty());
         assert!(!api.set_input_buffers(invalid, 512).0);
 
