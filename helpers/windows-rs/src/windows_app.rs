@@ -373,7 +373,7 @@ impl WindowsApp {
                 ClipService::without_aead(entropy(), ClipService::DEFAULT_CAPACITY)
             }
         };
-        let cursor = CursorPlacement::new(Box::new(WindowsCursorPlatform));
+        let cursor = CursorPlacement::new(Box::new(WindowsCursorPlatform::default()));
 
         let clipboard_log = Arc::clone(&log);
         let clipboard = WinClipboard::new_with_log(window, move |message| {

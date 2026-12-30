@@ -12,6 +12,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::ptr;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
@@ -87,7 +88,7 @@ use crate::clipboard_logic::{
 };
 use crate::core::DhDisplayRect;
 use crate::cursor::CursorPlatform;
-use crate::file_read::{FileReadOutcome, read_offered};
+use crate::file_read::{FileReadOutcome, FileReadResult, read_offered};
 use crate::hid_transport::{HidBackend, HidChannel, HidInterface};
 use crate::secret_store::{Protection, RandomSource};
 use crate::single_instance::InstanceLock;
@@ -114,8 +115,174 @@ trait GlobalMemoryApi {
     fn free(&mut self, handle: HGLOBAL);
 }
 
+trait ClipboardApi {
+    fn register_png_format(&self) -> u32;
+    fn available(&self, format: u32) -> bool;
+    fn data(&self, format: u32) -> HANDLE;
+    fn sequence_number(&self) -> u32;
+    fn owner(&self) -> usize;
+    fn open(&self, window: HWND) -> bool;
+    fn close(&self);
+    fn sleep(&self, milliseconds: u32);
+    fn empty(&self);
+    fn set_data(&self, format: u32, block: HANDLE) -> bool;
+    fn drop_count(&self, drop: HANDLE) -> u32;
+    fn drop_length(&self, drop: HANDLE, index: u32) -> usize;
+    fn drop_path(&self, drop: HANDLE, index: u32, buffer: &mut [u16]) -> usize;
+}
+
+trait BitmapApi {
+    fn dimensions(&self, bitmap: HBITMAP) -> (i32, i32);
+    fn create_compatible_dc(&self) -> HDC;
+    fn dibits(
+        &self,
+        dc: HDC,
+        bitmap: HBITMAP,
+        width: i32,
+        height: i32,
+        pixels: &mut [u8],
+        info: &mut BITMAPINFO,
+    ) -> i32;
+    fn delete_dc(&self, dc: HDC);
+}
+
+trait ClipboardRead: Send + Sync {
+    fn read(&self, png_format: u32, want_files: bool) -> WinClipboardRead;
+}
+
+trait ClipboardReadSpawner {
+    fn spawn(&self, task: Box<dyn FnOnce() + Send>) -> bool;
+}
+
+trait MutexApi {
+    fn create(&self, name: &[u16]) -> (HANDLE, u32);
+    fn release(&self, handle: HANDLE);
+    fn close(&self, handle: HANDLE);
+}
+
+trait CursorSystemApi {
+    fn open_input_desktop(&self) -> HANDLE;
+    fn close_desktop(&self, desktop: HANDLE);
+    fn foreground_window(&self) -> HWND;
+    fn window_process_id(&self, window: HWND) -> u32;
+    fn open_process(&self, pid: u32) -> (HANDLE, u32);
+    fn process_name(&self, process: HANDLE) -> (bool, Vec<u16>);
+    fn close_handle(&self, handle: HANDLE);
+    fn current_process(&self) -> HANDLE;
+    fn set_cursor(&self, x: i32, y: i32) -> (bool, u32);
+    fn cursor_position(&self) -> (bool, i32, i32);
+    fn monitors(&self) -> (bool, Vec<MonitorSnapshot>);
+    fn primary_monitor(&self) -> usize;
+    fn open_process_token(&self, process: HANDLE) -> (HANDLE, u32);
+    fn token_buffer_size(&self, token: HANDLE) -> u32;
+    fn token_integrity(&self, token: HANDLE, needed: u32) -> (bool, Vec<u8>);
+    fn subauthority_count_pointer(&self, sid: PSID) -> *mut u8;
+    fn subauthority_pointer(&self, sid: PSID, index: u32) -> *mut u32;
+}
+
+trait DpapiApi {
+    fn protect(&self, input: &CRYPT_INTEGER_BLOB) -> (i32, CRYPT_INTEGER_BLOB);
+    fn unprotect(&self, input: &CRYPT_INTEGER_BLOB) -> (i32, CRYPT_INTEGER_BLOB);
+    fn free(&self, pointer: *mut c_void);
+}
+
+trait BcryptRandomApi {
+    fn generate(&self, output: &mut [u8], length: u32) -> bool;
+}
+
+trait CngApi {
+    fn open_algorithm(&self) -> usize;
+    fn set_gcm(&self, algorithm: usize) -> bool;
+    fn close_algorithm(&self, algorithm: usize);
+    fn generate_key(&self, algorithm: usize, key: &[u8; 32]) -> usize;
+    fn destroy_key(&self, key: usize);
+    fn encrypt(
+        &self,
+        key: usize,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        plaintext: &[u8],
+        ciphertext: &mut [u8],
+        tag: &mut [u8; 16],
+    ) -> (bool, usize);
+    fn decrypt(
+        &self,
+        key: usize,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        ciphertext: &[u8],
+        tag: &[u8; 16],
+        plaintext: &mut [u8],
+    ) -> (bool, usize);
+}
+
+trait HidSystemApi {
+    fn open_set(&self) -> (HDEVINFO, u32);
+    fn close_set(&self, set: HDEVINFO);
+    fn enumerate_interface(
+        &self,
+        set: HDEVINFO,
+        member: u32,
+        interface: *mut SP_DEVICE_INTERFACE_DATA,
+    ) -> bool;
+    fn detail_size(&self, set: HDEVINFO, interface: &SP_DEVICE_INTERFACE_DATA) -> u32;
+    fn interface_detail(
+        &self,
+        set: HDEVINFO,
+        interface: &SP_DEVICE_INTERFACE_DATA,
+        detail: *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W,
+        needed: u32,
+    ) -> bool;
+    fn create_file(&self, path: &str, access: u32, share: u32, flags: u32) -> (HANDLE, u32);
+    fn close_handle(&self, handle: HANDLE);
+    fn attributes(&self, handle: HANDLE) -> (bool, u16, u16);
+    fn get_preparsed(&self, handle: HANDLE, output: *mut PHIDP_PREPARSED_DATA) -> bool;
+    fn get_caps(&self, preparsed: PHIDP_PREPARSED_DATA, output: *mut HIDP_CAPS) -> bool;
+    fn free_preparsed(&self, preparsed: PHIDP_PREPARSED_DATA);
+    fn serial(&self, handle: HANDLE) -> Vec<u16>;
+    fn set_input_buffers(&self, handle: HANDLE, count: u32) -> (bool, u32);
+    fn create_event(&self) -> (HANDLE, u32);
+    fn reset_event(&self, event: HANDLE) -> bool;
+    fn read_file(
+        &self,
+        handle: HANDLE,
+        buffer: &mut [u8],
+        overlapped: *mut OVERLAPPED,
+    ) -> (bool, u32);
+    fn wait_event(&self, event: HANDLE, timeout_ms: u32) -> bool;
+    fn overlapped_result(
+        &self,
+        handle: HANDLE,
+        overlapped: &mut OVERLAPPED,
+        wait: bool,
+    ) -> (bool, u32, u32);
+    fn cancel_io(&self, handle: HANDLE, overlapped: &OVERLAPPED);
+    fn write_file(
+        &self,
+        handle: HANDLE,
+        bytes: &[u8],
+        overlapped: &mut OVERLAPPED,
+    ) -> (bool, u32, u32);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MonitorSnapshot {
+    handle: usize,
+    rect: DhDisplayRect,
+}
+
 struct WindowsThreadCom;
 struct SystemGlobalMemoryApi;
+struct SystemClipboardApi;
+struct SystemBitmapApi;
+struct SystemClipboardRead;
+struct ThreadClipboardReadSpawner;
+struct SystemMutexApi;
+struct SystemCursorSystemApi;
+struct SystemDpapiApi;
+struct SystemRandomApi;
+struct SystemCngApi;
+struct SystemHidApi;
 
 impl ThreadCom for WindowsThreadCom {
     fn initialize(&self) -> i32 {
@@ -155,6 +322,649 @@ impl GlobalMemoryApi for SystemGlobalMemoryApi {
     }
 }
 
+impl ClipboardApi for SystemClipboardApi {
+    fn register_png_format(&self) -> u32 {
+        unsafe { RegisterClipboardFormatW(w!("PNG")) }
+    }
+
+    fn available(&self, format: u32) -> bool {
+        unsafe { IsClipboardFormatAvailable(format) != 0 }
+    }
+
+    fn data(&self, format: u32) -> HANDLE {
+        unsafe { GetClipboardData(format) }
+    }
+
+    fn sequence_number(&self) -> u32 {
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
+    fn owner(&self) -> usize {
+        unsafe { GetClipboardOwner() as usize }
+    }
+
+    fn open(&self, window: HWND) -> bool {
+        unsafe { OpenClipboard(window) != 0 }
+    }
+
+    fn close(&self) {
+        unsafe {
+            CloseClipboard();
+        }
+    }
+
+    fn sleep(&self, milliseconds: u32) {
+        unsafe {
+            Sleep(milliseconds);
+        }
+    }
+
+    fn empty(&self) {
+        unsafe {
+            EmptyClipboard();
+        }
+    }
+
+    fn set_data(&self, format: u32, block: HANDLE) -> bool {
+        unsafe { !SetClipboardData(format, block).is_null() }
+    }
+
+    fn drop_count(&self, drop: HANDLE) -> u32 {
+        unsafe { DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0) }
+    }
+
+    fn drop_length(&self, drop: HANDLE, index: u32) -> usize {
+        unsafe { DragQueryFileW(drop, index, ptr::null_mut(), 0) as usize }
+    }
+
+    fn drop_path(&self, drop: HANDLE, index: u32, buffer: &mut [u16]) -> usize {
+        unsafe { DragQueryFileW(drop, index, buffer.as_mut_ptr(), buffer.len() as u32) as usize }
+    }
+}
+
+impl BitmapApi for SystemBitmapApi {
+    fn dimensions(&self, bitmap: HBITMAP) -> (i32, i32) {
+        let mut source = BITMAP::default();
+        let got = unsafe {
+            GetObjectW(
+                bitmap.cast(),
+                std::mem::size_of::<BITMAP>() as i32,
+                (&mut source as *mut BITMAP).cast(),
+            )
+        };
+        if got == 0 {
+            (0, 0)
+        } else {
+            (source.bmWidth, source.bmHeight)
+        }
+    }
+
+    fn create_compatible_dc(&self) -> HDC {
+        unsafe { CreateCompatibleDC(ptr::null_mut()) }
+    }
+
+    fn dibits(
+        &self,
+        dc: HDC,
+        bitmap: HBITMAP,
+        width: i32,
+        height: i32,
+        pixels: &mut [u8],
+        info: &mut BITMAPINFO,
+    ) -> i32 {
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = height;
+        info.bmiHeader.biSizeImage = pixels.len() as u32;
+        unsafe {
+            GetDIBits(
+                dc,
+                bitmap,
+                0,
+                height as u32,
+                pixels.as_mut_ptr().cast(),
+                info,
+                DIB_RGB_COLORS,
+            )
+        }
+    }
+
+    fn delete_dc(&self, dc: HDC) {
+        unsafe {
+            DeleteDC(dc);
+        }
+    }
+}
+
+impl ClipboardRead for SystemClipboardRead {
+    fn read(&self, png_format: u32, want_files: bool) -> WinClipboardRead {
+        read_clipboard_snapshot(png_format, want_files)
+    }
+}
+
+impl ClipboardReadSpawner for ThreadClipboardReadSpawner {
+    fn spawn(&self, task: Box<dyn FnOnce() + Send>) -> bool {
+        std::thread::Builder::new()
+            .name("deskhop-clipboard-read".to_owned())
+            .spawn(task)
+            .is_ok()
+    }
+}
+
+impl MutexApi for SystemMutexApi {
+    fn create(&self, name: &[u16]) -> (HANDLE, u32) {
+        unsafe {
+            SetLastError(0);
+            let handle = CreateMutexW(ptr::null(), 1, name.as_ptr());
+            (handle, GetLastError())
+        }
+    }
+
+    fn release(&self, handle: HANDLE) {
+        unsafe {
+            ReleaseMutex(handle);
+        }
+    }
+
+    fn close(&self, handle: HANDLE) {
+        unsafe {
+            CloseHandle(handle);
+        }
+    }
+}
+
+impl CursorSystemApi for SystemCursorSystemApi {
+    fn open_input_desktop(&self) -> HANDLE {
+        unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) }
+    }
+
+    fn close_desktop(&self, desktop: HANDLE) {
+        unsafe {
+            CloseDesktop(desktop);
+        }
+    }
+
+    fn foreground_window(&self) -> HWND {
+        unsafe { GetForegroundWindow() }
+    }
+
+    fn window_process_id(&self, window: HWND) -> u32 {
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(window, &mut pid);
+        }
+        pid
+    }
+
+    fn open_process(&self, pid: u32) -> (HANDLE, u32) {
+        unsafe {
+            SetLastError(0);
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            (process, GetLastError())
+        }
+    }
+
+    fn process_name(&self, process: HANDLE) -> (bool, Vec<u16>) {
+        let mut path = [0u16; 260];
+        let mut path_len = path.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut path_len) != 0
+        };
+        (ok, path[..path_len as usize].to_vec())
+    }
+
+    fn close_handle(&self, handle: HANDLE) {
+        unsafe {
+            CloseHandle(handle);
+        }
+    }
+
+    fn current_process(&self) -> HANDLE {
+        unsafe { GetCurrentProcess() }
+    }
+
+    fn set_cursor(&self, x: i32, y: i32) -> (bool, u32) {
+        unsafe {
+            SetLastError(0);
+            let ok = SetCursorPos(x, y) != 0;
+            (ok, GetLastError())
+        }
+    }
+
+    fn cursor_position(&self) -> (bool, i32, i32) {
+        let mut point = POINT { x: 0, y: 0 };
+        let ok = unsafe { GetCursorPos(&mut point) != 0 };
+        (ok, point.x, point.y)
+    }
+
+    fn monitors(&self) -> (bool, Vec<MonitorSnapshot>) {
+        let mut displays = DisplayList::default();
+        let ok = unsafe {
+            EnumDisplayMonitors(
+                ptr::null_mut(),
+                ptr::null(),
+                Some(collect_monitor),
+                (&mut displays as *mut DisplayList) as LPARAM,
+            )
+        } != 0;
+        (
+            ok,
+            displays
+                .monitors
+                .into_iter()
+                .map(|(handle, rect)| MonitorSnapshot {
+                    handle: handle as usize,
+                    rect,
+                })
+                .collect(),
+        )
+    }
+
+    fn primary_monitor(&self) -> usize {
+        unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) as usize }
+    }
+
+    fn open_process_token(&self, process: HANDLE) -> (HANDLE, u32) {
+        let mut token = ptr::null_mut();
+        unsafe {
+            SetLastError(0);
+            OpenProcessToken(process, TOKEN_QUERY, &mut token);
+            (token, GetLastError())
+        }
+    }
+
+    fn token_buffer_size(&self, token: HANDLE) -> u32 {
+        let mut needed = 0u32;
+        unsafe {
+            GetTokenInformation(token, TokenIntegrityLevel, ptr::null_mut(), 0, &mut needed);
+        }
+        needed
+    }
+
+    fn token_integrity(&self, token: HANDLE, needed: u32) -> (bool, Vec<u8>) {
+        let mut storage = vec![0u8; needed as usize];
+        let mut written = needed;
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                storage.as_mut_ptr().cast(),
+                needed,
+                &mut written,
+            ) != 0
+        };
+        storage.truncate(written as usize);
+        (ok, storage)
+    }
+
+    fn subauthority_count_pointer(&self, sid: PSID) -> *mut u8 {
+        unsafe { GetSidSubAuthorityCount(sid) }
+    }
+
+    fn subauthority_pointer(&self, sid: PSID, index: u32) -> *mut u32 {
+        unsafe { GetSidSubAuthority(sid, index) }
+    }
+}
+
+impl DpapiApi for SystemDpapiApi {
+    fn protect(&self, input: &CRYPT_INTEGER_BLOB) -> (i32, CRYPT_INTEGER_BLOB) {
+        let mut output = CRYPT_INTEGER_BLOB::default();
+        let ok = unsafe {
+            CryptProtectData(
+                input,
+                w!("deskhopplus helper"),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        (ok, output)
+    }
+
+    fn unprotect(&self, input: &CRYPT_INTEGER_BLOB) -> (i32, CRYPT_INTEGER_BLOB) {
+        let mut output = CRYPT_INTEGER_BLOB::default();
+        let ok = unsafe {
+            CryptUnprotectData(
+                input,
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        (ok, output)
+    }
+
+    fn free(&self, pointer: *mut c_void) {
+        unsafe {
+            LocalFree(pointer.cast());
+        }
+    }
+}
+
+impl BcryptRandomApi for SystemRandomApi {
+    fn generate(&self, output: &mut [u8], length: u32) -> bool {
+        unsafe {
+            BCryptGenRandom(
+                ptr::null_mut(),
+                output.as_mut_ptr(),
+                length,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            ) == STATUS_SUCCESS
+        }
+    }
+}
+
+impl CngApi for SystemCngApi {
+    fn open_algorithm(&self) -> usize {
+        let mut algorithm = ptr::null_mut();
+        unsafe {
+            BCryptOpenAlgorithmProvider(&mut algorithm, BCRYPT_AES_ALGORITHM, ptr::null(), 0);
+        }
+        algorithm as usize
+    }
+
+    fn set_gcm(&self, algorithm: usize) -> bool {
+        let mode_len = 32u32;
+        unsafe {
+            BCryptSetProperty(
+                algorithm as *mut c_void,
+                BCRYPT_CHAINING_MODE,
+                BCRYPT_CHAIN_MODE_GCM.cast(),
+                mode_len,
+                0,
+            ) == STATUS_SUCCESS
+        }
+    }
+
+    fn close_algorithm(&self, algorithm: usize) {
+        unsafe {
+            BCryptCloseAlgorithmProvider(algorithm as *mut c_void, 0);
+        }
+    }
+
+    fn generate_key(&self, algorithm: usize, key: &[u8; 32]) -> usize {
+        let mut handle = ptr::null_mut();
+        unsafe {
+            BCryptGenerateSymmetricKey(
+                algorithm as *mut c_void,
+                &mut handle,
+                ptr::null_mut(),
+                0,
+                key.as_ptr(),
+                key.len() as u32,
+                0,
+            );
+        }
+        handle as usize
+    }
+
+    fn destroy_key(&self, key: usize) {
+        unsafe {
+            BCryptDestroyKey(key as *mut c_void);
+        }
+    }
+
+    fn encrypt(
+        &self,
+        key: usize,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        plaintext: &[u8],
+        ciphertext: &mut [u8],
+        tag: &mut [u8; 16],
+    ) -> (bool, usize) {
+        let mut info = authenticated_mode_info(nonce, aad, tag);
+        let mut written = 0u32;
+        let status = unsafe {
+            BCryptEncrypt(
+                key as *mut c_void,
+                plaintext.as_ptr(),
+                plaintext.len() as u32,
+                (&mut info as *mut BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO).cast(),
+                ptr::null_mut(),
+                0,
+                ciphertext.as_mut_ptr(),
+                ciphertext.len() as u32,
+                &mut written,
+                0,
+            )
+        };
+        (status == STATUS_SUCCESS, written as usize)
+    }
+
+    fn decrypt(
+        &self,
+        key: usize,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        ciphertext: &[u8],
+        tag: &[u8; 16],
+        plaintext: &mut [u8],
+    ) -> (bool, usize) {
+        let mut tag_copy = *tag;
+        let mut info = authenticated_mode_info(nonce, aad, &mut tag_copy);
+        let mut written = 0u32;
+        let status = unsafe {
+            BCryptDecrypt(
+                key as *mut c_void,
+                ciphertext.as_ptr(),
+                ciphertext.len() as u32,
+                (&mut info as *mut BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO).cast(),
+                ptr::null_mut(),
+                0,
+                plaintext.as_mut_ptr(),
+                plaintext.len() as u32,
+                &mut written,
+                0,
+            )
+        };
+        (status == STATUS_SUCCESS, written as usize)
+    }
+}
+
+impl HidSystemApi for SystemHidApi {
+    fn open_set(&self) -> (HDEVINFO, u32) {
+        let set = unsafe {
+            SetupDiGetClassDevsW(
+                &GUID_DEVINTERFACE_HID,
+                ptr::null(),
+                ptr::null_mut(),
+                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+            )
+        };
+        (set, unsafe { GetLastError() })
+    }
+
+    fn close_set(&self, set: HDEVINFO) {
+        unsafe {
+            SetupDiDestroyDeviceInfoList(set);
+        }
+    }
+
+    fn enumerate_interface(
+        &self,
+        set: HDEVINFO,
+        member: u32,
+        interface: *mut SP_DEVICE_INTERFACE_DATA,
+    ) -> bool {
+        unsafe {
+            SetupDiEnumDeviceInterfaces(set, ptr::null(), &GUID_DEVINTERFACE_HID, member, interface)
+                != 0
+        }
+    }
+
+    fn detail_size(&self, set: HDEVINFO, interface: &SP_DEVICE_INTERFACE_DATA) -> u32 {
+        let mut needed = 0u32;
+        unsafe {
+            SetupDiGetDeviceInterfaceDetailW(
+                set,
+                interface,
+                ptr::null_mut(),
+                0,
+                &mut needed,
+                ptr::null_mut(),
+            );
+        }
+        needed
+    }
+
+    fn interface_detail(
+        &self,
+        set: HDEVINFO,
+        interface: &SP_DEVICE_INTERFACE_DATA,
+        detail: *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W,
+        needed: u32,
+    ) -> bool {
+        unsafe {
+            SetupDiGetDeviceInterfaceDetailW(
+                set,
+                interface,
+                detail,
+                needed,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            ) != 0
+        }
+    }
+
+    fn create_file(&self, path: &str, access: u32, share: u32, flags: u32) -> (HANDLE, u32) {
+        let path = wide_with_nul(path);
+        let handle = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                access,
+                share,
+                ptr::null(),
+                OPEN_EXISTING,
+                flags,
+                ptr::null_mut(),
+            )
+        };
+        (handle, unsafe { GetLastError() })
+    }
+
+    fn close_handle(&self, handle: HANDLE) {
+        unsafe {
+            CloseHandle(handle);
+        }
+    }
+
+    fn attributes(&self, handle: HANDLE) -> (bool, u16, u16) {
+        let mut attributes = HIDD_ATTRIBUTES {
+            Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+            ..HIDD_ATTRIBUTES::default()
+        };
+        let ok = unsafe { HidD_GetAttributes(handle, &mut attributes) != 0 };
+        (ok, attributes.VendorID, attributes.ProductID)
+    }
+
+    fn get_preparsed(&self, handle: HANDLE, output: *mut PHIDP_PREPARSED_DATA) -> bool {
+        unsafe { HidD_GetPreparsedData(handle, output) != 0 }
+    }
+
+    fn get_caps(&self, preparsed: PHIDP_PREPARSED_DATA, output: *mut HIDP_CAPS) -> bool {
+        unsafe { HidP_GetCaps(preparsed, output) == HIDP_STATUS_SUCCESS }
+    }
+
+    fn free_preparsed(&self, preparsed: PHIDP_PREPARSED_DATA) {
+        unsafe {
+            HidD_FreePreparsedData(preparsed);
+        }
+    }
+
+    fn serial(&self, handle: HANDLE) -> Vec<u16> {
+        let mut serial = [0u16; 256];
+        unsafe {
+            HidD_GetSerialNumberString(
+                handle,
+                serial.as_mut_ptr().cast(),
+                (serial.len() * std::mem::size_of::<u16>()) as u32,
+            );
+        }
+        unsafe { wide_slice_to_string(serial.as_ptr(), serial.len()) }
+            .encode_utf16()
+            .collect()
+    }
+
+    fn set_input_buffers(&self, handle: HANDLE, count: u32) -> (bool, u32) {
+        let ok = unsafe { HidD_SetNumInputBuffers(handle, count) != 0 };
+        (ok, unsafe { GetLastError() })
+    }
+
+    fn create_event(&self) -> (HANDLE, u32) {
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        (event, unsafe { GetLastError() })
+    }
+
+    fn reset_event(&self, event: HANDLE) -> bool {
+        unsafe { ResetEvent(event) != 0 }
+    }
+
+    fn read_file(
+        &self,
+        handle: HANDLE,
+        buffer: &mut [u8],
+        overlapped: *mut OVERLAPPED,
+    ) -> (bool, u32) {
+        let mut read = 0u32;
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut read,
+                overlapped,
+            ) != 0
+        };
+        (ok, unsafe { GetLastError() })
+    }
+
+    fn wait_event(&self, event: HANDLE, timeout_ms: u32) -> bool {
+        unsafe { WaitForSingleObject(event, timeout_ms) == WAIT_OBJECT_0 }
+    }
+
+    fn overlapped_result(
+        &self,
+        handle: HANDLE,
+        overlapped: &mut OVERLAPPED,
+        wait: bool,
+    ) -> (bool, u32, u32) {
+        let mut read = 0u32;
+        let ok =
+            unsafe { GetOverlappedResult(handle, overlapped, &mut read, i32::from(wait)) != 0 };
+        (ok, read, unsafe { GetLastError() })
+    }
+
+    fn cancel_io(&self, handle: HANDLE, overlapped: &OVERLAPPED) {
+        unsafe {
+            CancelIoEx(handle, overlapped);
+        }
+    }
+
+    fn write_file(
+        &self,
+        handle: HANDLE,
+        bytes: &[u8],
+        overlapped: &mut OVERLAPPED,
+    ) -> (bool, u32, u32) {
+        let mut written = 0u32;
+        let ok = unsafe {
+            WriteFile(
+                handle,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+                &mut written,
+                overlapped,
+            ) != 0
+        };
+        (ok, unsafe { GetLastError() }, written)
+    }
+}
+
 struct ComGuard<'a, C: ThreadCom> {
     com: &'a C,
     initialized: bool,
@@ -180,6 +990,10 @@ impl<C: ThreadCom> Drop for ComGuard<'_, C> {
 pub struct WinClipboard {
     window: HWND,
     png_format: u32,
+    clipboard: Rc<dyn ClipboardApi>,
+    memory: Rc<RefCell<Box<dyn GlobalMemoryApi>>>,
+    reader: Arc<dyn ClipboardRead>,
+    spawner: Rc<dyn ClipboardReadSpawner>,
     log: ClipboardLog,
     pending_read: Option<Receiver<WinClipboardRead>>,
 }
@@ -209,11 +1023,36 @@ impl WinClipboard {
     where
         F: FnMut(&str) + 'static,
     {
-        let png_name = w!("PNG");
-        let png_format = unsafe { RegisterClipboardFormatW(png_name) };
+        let clipboard: Rc<dyn ClipboardApi> = Rc::new(SystemClipboardApi);
+        Self::with_platform(
+            window,
+            clipboard,
+            Rc::new(RefCell::new(Box::new(SystemGlobalMemoryApi))),
+            Arc::new(SystemClipboardRead),
+            Rc::new(ThreadClipboardReadSpawner),
+            log,
+        )
+    }
+
+    fn with_platform<F>(
+        window: HWND,
+        clipboard: Rc<dyn ClipboardApi>,
+        memory: Rc<RefCell<Box<dyn GlobalMemoryApi>>>,
+        reader: Arc<dyn ClipboardRead>,
+        spawner: Rc<dyn ClipboardReadSpawner>,
+        log: F,
+    ) -> Self
+    where
+        F: FnMut(&str) + 'static,
+    {
+        let png_format = clipboard.register_png_format();
         Self {
             window,
             png_format,
+            clipboard,
+            memory,
+            reader,
+            spawner,
             log: Rc::new(RefCell::new(Box::new(log))),
             pending_read: None,
         }
@@ -224,7 +1063,7 @@ impl WinClipboard {
     }
 
     fn open_for_write(&self) -> bool {
-        match open_with_retry(self.window) {
+        match open_with_retry_with(self.clipboard.as_ref(), self.window) {
             Some(attempt) => {
                 if attempt > 1 {
                     self.log(&format!("the clipboard took {attempt} attempts to open"));
@@ -239,6 +1078,13 @@ impl WinClipboard {
     }
 
     fn finish_read(&self, read: WinClipboardRead) -> ClipboardCopy {
+        self.finish_read_with(read, read_offered)
+    }
+
+    fn finish_read_with<F>(&self, read: WinClipboardRead, mut read_file: F) -> ClipboardCopy
+    where
+        F: FnMut(&std::path::Path, u64, &mut Vec<u8>) -> FileReadResult + 'static,
+    {
         let file_entries: Vec<_> = read.files.iter().map(|file| file.entry.clone()).collect();
         let mut copy = ClipboardCopy {
             notes: read.notes,
@@ -260,7 +1106,7 @@ impl WinClipboard {
         copy.read_files = Some(Box::new(move |payload| {
             payload.clear();
             for WinClipboardFile { path, entry: file } in &readable {
-                let result = read_offered(path, file.size, payload);
+                let result = read_file(path, file.size, payload);
                 let line = match result.outcome {
                     FileReadOutcome::Read if result.size_now > file.size => Some(format!(
                         "{} grew by {} bytes since the copy; the offered length was sent",
@@ -297,7 +1143,7 @@ impl WinClipboard {
 
     fn write_text_block(&self, utf8: &[u8]) -> Option<HGLOBAL> {
         let wide = utf8_to_wide(utf8)?;
-        global_from_wide(&wide)
+        global_from_wide_with(&mut **self.memory.borrow_mut(), &wide)
     }
 
     fn write_bundle_text_block(&self, utf8: &[u8]) -> Option<HGLOBAL> {
@@ -310,6 +1156,22 @@ impl WinClipboard {
 }
 
 fn read_clipboard_snapshot(png_format: u32, want_files: bool) -> WinClipboardRead {
+    read_clipboard_snapshot_with(
+        &SystemClipboardApi,
+        &mut SystemGlobalMemoryApi,
+        &SystemBitmapApi,
+        png_format,
+        want_files,
+    )
+}
+
+fn read_clipboard_snapshot_with(
+    clipboard: &dyn ClipboardApi,
+    memory: &mut dyn GlobalMemoryApi,
+    bitmap: &dyn BitmapApi,
+    png_format: u32,
+    want_files: bool,
+) -> WinClipboardRead {
     let mut read = WinClipboardRead {
         notes: Vec::new(),
         sequence: 0,
@@ -325,11 +1187,8 @@ fn read_clipboard_snapshot(png_format: u32, want_files: bool) -> WinClipboardRea
     // Once an open succeeds, the format set is queried again under that lock
     // so a replacement between this fast check and the open cannot make the
     // captured contents disagree with the recorded sequence number.
-    let preliminary = query_snapshot_formats(
-        png_format,
-        want_files,
-        |format| unsafe { IsClipboardFormatAvailable(format) } != 0,
-    );
+    let preliminary =
+        query_snapshot_formats(png_format, want_files, |format| clipboard.available(format));
     if preliminary.is_empty() {
         return read;
     }
@@ -337,8 +1196,8 @@ fn read_clipboard_snapshot(png_format: u32, want_files: bool) -> WinClipboardRea
     let Some((attempt, formats)) = open_and_query_snapshot_formats(
         png_format,
         want_files,
-        || open_with_retry(ptr::null_mut()),
-        |format| unsafe { IsClipboardFormatAvailable(format) } != 0,
+        || open_with_retry_with(clipboard, ptr::null_mut()),
+        |format| clipboard.available(format),
     ) else {
         read.notes
             .push("another program held the clipboard open through 5 attempts".to_owned());
@@ -351,33 +1210,31 @@ fn read_clipboard_snapshot(png_format: u32, want_files: bool) -> WinClipboardRea
     read.has_text = formats.has_text;
     read.has_image = formats.has_image;
 
-    read.sequence = unsafe { GetClipboardSequenceNumber() };
-    read.owner = unsafe { GetClipboardOwner() as usize };
+    read.sequence = clipboard.sequence_number();
+    read.owner = clipboard.owner();
     if !formats.has_text && !formats.has_image && !formats.has_files {
-        unsafe {
-            CloseClipboard();
-        }
+        clipboard.close();
         return read;
     }
     if formats.has_files {
-        read.files = read_clipboard_files(&mut read.notes);
+        read.files = read_clipboard_files_with(clipboard, &mut read.notes);
     }
     let entries: Vec<_> = read.files.iter().map(|file| file.entry.clone()).collect();
     let files_win = !entries.is_empty() && !(formats.has_image && all_files_are_images(&entries));
     if !files_win {
-        if let Some((image, format)) = read_clipboard_image(png_format, formats.image_format) {
+        if let Some((image, format)) =
+            read_clipboard_image_with(clipboard, memory, bitmap, png_format, formats.image_format)
+        {
             read.image = image;
             read.notes.push(format!("captured image from {format}"));
         }
         if formats.has_text
-            && let Some(text) = read_unicode_text(unsafe { GetClipboardData(FORMAT_TEXT) })
+            && let Some(text) = read_unicode_text_with(memory, clipboard.data(FORMAT_TEXT))
         {
             read.text = text;
         }
     }
-    unsafe {
-        CloseClipboard();
-    }
+    clipboard.close();
     read
 }
 
@@ -434,29 +1291,25 @@ where
     Some((attempt, formats))
 }
 
-fn read_clipboard_files(notes: &mut Vec<String>) -> Vec<WinClipboardFile> {
-    let drop = unsafe { GetClipboardData(FORMAT_HDROP) };
+fn read_clipboard_files_with(
+    clipboard: &dyn ClipboardApi,
+    notes: &mut Vec<String>,
+) -> Vec<WinClipboardFile> {
+    let drop = clipboard.data(FORMAT_HDROP);
     if drop.is_null() {
         return Vec::new();
     }
-    let count = unsafe { DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0) };
+    let count = clipboard.drop_count(drop);
     let mut readable = Vec::new();
     let mut skipped = 0u32;
     for index in 0..count {
-        let length = unsafe { DragQueryFileW(drop, index, ptr::null_mut(), 0) } as usize;
+        let length = clipboard.drop_length(drop, index);
         if length == 0 {
             skipped += 1;
             continue;
         }
         let mut path_buffer = vec![0u16; length + 1];
-        let written = unsafe {
-            DragQueryFileW(
-                drop,
-                index,
-                path_buffer.as_mut_ptr(),
-                path_buffer.len() as u32,
-            )
-        } as usize;
+        let written = clipboard.drop_path(drop, index, &mut path_buffer);
         if written == 0 {
             skipped += 1;
             continue;
@@ -489,21 +1342,27 @@ fn read_clipboard_files(notes: &mut Vec<String>) -> Vec<WinClipboardFile> {
     readable
 }
 
-fn read_clipboard_image(png_format: u32, format: ImageFormat) -> Option<(Vec<u8>, &'static str)> {
+fn read_clipboard_image_with(
+    clipboard: &dyn ClipboardApi,
+    memory: &mut dyn GlobalMemoryApi,
+    bitmap: &dyn BitmapApi,
+    png_format: u32,
+    format: ImageFormat,
+) -> Option<(Vec<u8>, &'static str)> {
     match format {
         ImageFormat::Png => {
-            let bytes = global_bytes(unsafe { GetClipboardData(png_format) });
+            let bytes = global_bytes_with(memory, clipboard.data(png_format));
             (!bytes.is_empty()).then_some((bytes, "registered PNG"))
         }
         ImageFormat::DibV5 => {
-            let bytes = global_bytes(unsafe { GetClipboardData(FORMAT_DIBV5) });
+            let bytes = global_bytes_with(memory, clipboard.data(FORMAT_DIBV5));
             dib_to_png(&bytes).map(|png| (png, "CF_DIBV5"))
         }
         ImageFormat::Dib => {
-            let bytes = global_bytes(unsafe { GetClipboardData(FORMAT_DIB) });
+            let bytes = global_bytes_with(memory, clipboard.data(FORMAT_DIB));
             dib_to_png(&bytes).map(|png| (png, "CF_DIB"))
         }
-        ImageFormat::Bitmap => bitmap_to_png(unsafe { GetClipboardData(FORMAT_BITMAP) as HBITMAP })
+        ImageFormat::Bitmap => bitmap_to_png_with(clipboard.data(FORMAT_BITMAP) as HBITMAP, bitmap)
             .map(|png| (png, "CF_BITMAP")),
         ImageFormat::None => None,
     }
@@ -511,11 +1370,11 @@ fn read_clipboard_image(png_format: u32, format: ImageFormat) -> Option<(Vec<u8>
 
 impl NativeClipboard for WinClipboard {
     fn sequence_number(&mut self) -> u32 {
-        unsafe { GetClipboardSequenceNumber() }
+        self.clipboard.sequence_number()
     }
 
     fn owner_token(&mut self) -> usize {
-        unsafe { GetClipboardOwner() as usize }
+        self.clipboard.owner()
     }
 
     fn helper_token(&self) -> usize {
@@ -527,7 +1386,7 @@ impl NativeClipboard for WinClipboard {
     }
 
     fn read_snapshot(&mut self, want_files: bool) -> ClipboardCopy {
-        let read = read_clipboard_snapshot(self.png_format, want_files);
+        let read = self.reader.read(self.png_format, want_files);
         self.finish_read(read)
     }
 
@@ -535,29 +1394,23 @@ impl NativeClipboard for WinClipboard {
         let (sender, receiver) = mpsc::channel();
         let png_format = self.png_format;
         let window = self.window as usize;
-        let spawned = std::thread::Builder::new()
-            .name("deskhop-clipboard-read".to_owned())
-            .spawn(move || {
-                let com = WindowsThreadCom;
-                let _guard = ComGuard::new(&com);
-                if sender
-                    .send(read_clipboard_snapshot(png_format, want_files))
-                    .is_ok()
-                {
-                    unsafe {
-                        PostMessageW(window as HWND, CLIPBOARD_READ_DONE_MESSAGE, 0, 0);
-                    }
+        let reader = Arc::clone(&self.reader);
+        let spawned = self.spawner.spawn(Box::new(move || {
+            let com = WindowsThreadCom;
+            let _guard = ComGuard::new(&com);
+            let read = reader.read(png_format, want_files);
+            if sender.send(read).is_ok() {
+                unsafe {
+                    PostMessageW(window as HWND, CLIPBOARD_READ_DONE_MESSAGE, 0, 0);
                 }
-            });
-        match spawned {
-            Ok(_) => {
-                self.pending_read = Some(receiver);
-                None
             }
-            Err(_) => {
-                self.log("a clipboard read thread could not start; reading inline");
-                Some(self.read_snapshot(want_files))
-            }
+        }));
+        if spawned {
+            self.pending_read = Some(receiver);
+            None
+        } else {
+            self.log("a clipboard read thread could not start; reading inline");
+            Some(self.read_snapshot(want_files))
         }
     }
 
@@ -600,25 +1453,21 @@ impl NativeClipboard for WinClipboard {
             }
         };
         if !self.open_for_write() {
-            free_global(block);
+            free_global_with(&mut **self.memory.borrow_mut(), block);
             self.log("the content arrived but the clipboard would not open; it was not written");
             return ClipboardWriteResult::rejected();
         }
-        unsafe {
-            EmptyClipboard();
-        }
-        let wrote = unsafe { !SetClipboardData(FORMAT_TEXT, block).is_null() };
+        self.clipboard.empty();
+        let wrote = self.clipboard.set_data(FORMAT_TEXT, block);
         if !wrote {
-            free_global(block);
+            free_global_with(&mut **self.memory.borrow_mut(), block);
         }
         let result = if wrote {
-            ClipboardWriteResult::accepted(unsafe { GetClipboardSequenceNumber() })
+            ClipboardWriteResult::accepted(self.clipboard.sequence_number())
         } else {
             ClipboardWriteResult::rejected()
         };
-        unsafe {
-            CloseClipboard();
-        }
+        self.clipboard.close();
         if !wrote {
             self.log("the clipboard refused an arriving payload; it is now empty");
         }
@@ -628,19 +1477,21 @@ impl NativeClipboard for WinClipboard {
     fn write_image(&mut self, png: &[u8], expected_sequence: Option<u32>) -> ClipboardWriteResult {
         let representations = clipboard_image_representations(png);
         let png_block = (self.png_format != 0)
-            .then(|| global_from_bytes(&representations.png))
+            .then(|| global_from_bytes_with(&mut **self.memory.borrow_mut(), &representations.png))
             .flatten();
-        let dibv5_block = global_from_bytes(&representations.dibv5);
-        let dib_block = global_from_bytes(&representations.dib);
+        let dibv5_block =
+            global_from_bytes_with(&mut **self.memory.borrow_mut(), &representations.dibv5);
+        let dib_block =
+            global_from_bytes_with(&mut **self.memory.borrow_mut(), &representations.dib);
         if png_block.is_none() || dibv5_block.is_none() || dib_block.is_none() {
             if let Some(block) = png_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dibv5_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dib_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             self.log(
                 "an arriving image could not build PNG, CF_DIBV5, and CF_DIB; nothing was written",
@@ -649,68 +1500,62 @@ impl NativeClipboard for WinClipboard {
         }
         if !self.open_for_write() {
             if let Some(block) = png_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dibv5_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dib_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             self.log("the image arrived but the clipboard would not open; it was not written");
             return ClipboardWriteResult::rejected();
         }
-        if expected_sequence
-            .is_some_and(|expected| expected != unsafe { GetClipboardSequenceNumber() })
-        {
-            unsafe {
-                CloseClipboard();
-            }
+        if expected_sequence.is_some_and(|expected| expected != self.clipboard.sequence_number()) {
+            self.clipboard.close();
             if let Some(block) = png_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dibv5_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dib_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             self.log("a prefetched image was discarded because a newer Windows copy exists");
             return ClipboardWriteResult::rejected();
         }
 
-        unsafe {
-            EmptyClipboard();
-        }
+        self.clipboard.empty();
         let png_block = png_block.unwrap();
-        let png_written = unsafe { !SetClipboardData(self.png_format, png_block).is_null() };
+        let png_written = self.clipboard.set_data(self.png_format, png_block);
         if !png_written {
-            free_global(png_block);
+            free_global_with(&mut **self.memory.borrow_mut(), png_block);
         }
         let dibv5_written = if png_written {
             let block = dibv5_block.unwrap();
-            let written = unsafe { !SetClipboardData(FORMAT_DIBV5, block).is_null() };
+            let written = self.clipboard.set_data(FORMAT_DIBV5, block);
             if !written {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             written
         } else {
-            free_global(dibv5_block.unwrap());
+            free_global_with(&mut **self.memory.borrow_mut(), dibv5_block.unwrap());
             false
         };
         let dib_written = if png_written {
             let block = dib_block.unwrap();
-            let written = unsafe { !SetClipboardData(FORMAT_DIB, block).is_null() };
+            let written = self.clipboard.set_data(FORMAT_DIB, block);
             if !written {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             written
         } else {
-            free_global(dib_block.unwrap());
+            free_global_with(&mut **self.memory.borrow_mut(), dib_block.unwrap());
             false
         };
         let result = if png_written {
-            let sequence = unsafe { GetClipboardSequenceNumber() };
+            let sequence = self.clipboard.sequence_number();
             if dibv5_written && dib_written {
                 ClipboardWriteResult::accepted(sequence)
             } else {
@@ -719,9 +1564,7 @@ impl NativeClipboard for WinClipboard {
         } else {
             ClipboardWriteResult::rejected()
         };
-        unsafe {
-            CloseClipboard();
-        }
+        self.clipboard.close();
         self.log(&format!(
             "published arriving image as registered PNG (exact bytes), CF_DIBV5={} CF_DIB={} CF_BITMAP=no (no demonstrated compatibility need)",
             if dibv5_written { "yes" } else { "no" },
@@ -737,22 +1580,24 @@ impl NativeClipboard for WinClipboard {
         let text_block = self.write_bundle_text_block(utf8);
         let representations = clipboard_image_representations(png);
         let png_block = (self.png_format != 0)
-            .then(|| global_from_bytes(&representations.png))
+            .then(|| global_from_bytes_with(&mut **self.memory.borrow_mut(), &representations.png))
             .flatten();
-        let dibv5_block = global_from_bytes(&representations.dibv5);
-        let dib_block = global_from_bytes(&representations.dib);
+        let dibv5_block =
+            global_from_bytes_with(&mut **self.memory.borrow_mut(), &representations.dibv5);
+        let dib_block =
+            global_from_bytes_with(&mut **self.memory.borrow_mut(), &representations.dib);
         if png_block.is_none() || dibv5_block.is_none() || dib_block.is_none() {
             if let Some(block) = text_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = png_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dibv5_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dib_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             self.log(
                 "an arriving bundle's picture could not build PNG, CF_DIBV5, and CF_DIB; its text is written alone",
@@ -761,13 +1606,13 @@ impl NativeClipboard for WinClipboard {
         }
         if text_block.is_none() {
             if let Some(block) = png_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dibv5_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dib_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             self.log(
                 "an arriving bundle's text would not convert to wide text; its picture is written alone",
@@ -776,24 +1621,22 @@ impl NativeClipboard for WinClipboard {
         }
         if !self.open_for_write() {
             if let Some(block) = text_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = png_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dibv5_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             if let Some(block) = dib_block {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             self.log("a bundle arrived but the clipboard would not open; it was not written");
             return ClipboardWriteResult::rejected();
         }
 
-        unsafe {
-            EmptyClipboard();
-        }
+        self.clipboard.empty();
         let formats = [FORMAT_TEXT, self.png_format, FORMAT_DIBV5, FORMAT_DIB];
         let mut blocks = [
             text_block.unwrap(),
@@ -804,27 +1647,21 @@ impl NativeClipboard for WinClipboard {
         let mut written = [false; 4];
         for (index, format) in formats.iter().copied().enumerate() {
             let block = blocks[index];
-            let result = if format == 0 {
-                false
-            } else {
-                unsafe { !SetClipboardData(format, block).is_null() }
-            };
+            let result = self.clipboard.set_data(format, block);
             if result {
                 blocks[index] = ptr::null_mut();
             } else {
-                free_global(block);
+                free_global_with(&mut **self.memory.borrow_mut(), block);
             }
             written[index] = result;
         }
-        let sequence = unsafe { GetClipboardSequenceNumber() };
+        let sequence = self.clipboard.sequence_number();
         let result = if written.into_iter().any(|written| written) {
             ClipboardWriteResult::accepted(sequence)
         } else {
             ClipboardWriteResult::partial(sequence)
         };
-        unsafe {
-            CloseClipboard();
-        }
+        self.clipboard.close();
         self.log(&format!(
             "published arriving bundle: CF_UNICODETEXT={} PNG={} CF_DIBV5={} CF_DIB={}",
             if written[0] { "yes" } else { "no" },
@@ -839,7 +1676,7 @@ impl NativeClipboard for WinClipboard {
         if paths.is_empty() {
             return ClipboardWriteResult::rejected();
         }
-        let block = match global_from_paths(paths) {
+        let block = match global_from_paths_with(&mut **self.memory.borrow_mut(), paths) {
             Some(block) => block,
             None => {
                 self.log("a file list could not be allocated");
@@ -851,25 +1688,21 @@ impl NativeClipboard for WinClipboard {
                 "the clipboard would not open for {} arriving file(s); they are on disk but cannot be pasted",
                 paths.len()
             ));
-            free_global(block);
+            free_global_with(&mut **self.memory.borrow_mut(), block);
             return ClipboardWriteResult::rejected();
         }
-        unsafe {
-            EmptyClipboard();
-        }
-        let wrote = unsafe { !SetClipboardData(FORMAT_HDROP, block).is_null() };
+        self.clipboard.empty();
+        let wrote = self.clipboard.set_data(FORMAT_HDROP, block);
         if !wrote {
-            free_global(block);
+            free_global_with(&mut **self.memory.borrow_mut(), block);
         }
-        let sequence = unsafe { GetClipboardSequenceNumber() };
+        let sequence = self.clipboard.sequence_number();
         let result = if wrote {
             ClipboardWriteResult::accepted(sequence)
         } else {
             ClipboardWriteResult::partial(sequence)
         };
-        unsafe {
-            CloseClipboard();
-        }
+        self.clipboard.close();
         let message = if wrote {
             format!("{} file(s) written and put on the clipboard", paths.len())
         } else {
@@ -883,27 +1716,21 @@ impl NativeClipboard for WinClipboard {
     }
 }
 
-fn open_with_retry(window: HWND) -> Option<u32> {
+fn open_with_retry_with(clipboard: &dyn ClipboardApi, window: HWND) -> Option<u32> {
     let mut delay = 10u32;
     for attempt in 1..=5 {
-        if unsafe { OpenClipboard(window) } != 0 {
+        if clipboard.open(window) {
             return Some(attempt);
         }
         if attempt < 5 {
-            unsafe {
-                Sleep(delay);
-            }
+            clipboard.sleep(delay);
             delay *= 2;
         }
     }
     None
 }
 
-fn global_bytes(handle: HANDLE) -> Vec<u8> {
-    global_bytes_with(&mut SystemGlobalMemoryApi, handle)
-}
-
-fn global_bytes_with(api: &mut impl GlobalMemoryApi, handle: HANDLE) -> Vec<u8> {
+fn global_bytes_with(api: &mut dyn GlobalMemoryApi, handle: HANDLE) -> Vec<u8> {
     if handle.is_null() {
         return Vec::new();
     }
@@ -920,11 +1747,7 @@ fn global_bytes_with(api: &mut impl GlobalMemoryApi, handle: HANDLE) -> Vec<u8> 
     result
 }
 
-fn global_from_bytes(bytes: &[u8]) -> Option<HGLOBAL> {
-    global_from_bytes_with(&mut SystemGlobalMemoryApi, bytes)
-}
-
-fn global_from_bytes_with(api: &mut impl GlobalMemoryApi, bytes: &[u8]) -> Option<HGLOBAL> {
+fn global_from_bytes_with(api: &mut dyn GlobalMemoryApi, bytes: &[u8]) -> Option<HGLOBAL> {
     if bytes.is_empty() {
         return None;
     }
@@ -944,17 +1767,13 @@ fn global_from_bytes_with(api: &mut impl GlobalMemoryApi, bytes: &[u8]) -> Optio
     Some(block)
 }
 
-fn global_from_wide(wide: &[u16]) -> Option<HGLOBAL> {
-    global_from_wide_with(&mut SystemGlobalMemoryApi, wide)
-}
-
 fn wide_bytes_len(length: usize) -> Option<usize> {
     length
         .checked_add(1)?
         .checked_mul(std::mem::size_of::<u16>())
 }
 
-fn global_from_wide_with(api: &mut impl GlobalMemoryApi, wide: &[u16]) -> Option<HGLOBAL> {
+fn global_from_wide_with(api: &mut dyn GlobalMemoryApi, wide: &[u16]) -> Option<HGLOBAL> {
     let bytes_len = wide_bytes_len(wide.len())?;
     let block = api.allocate(bytes_len);
     if block.is_null() {
@@ -973,10 +1792,6 @@ fn global_from_wide_with(api: &mut impl GlobalMemoryApi, wide: &[u16]) -> Option
     Some(block)
 }
 
-fn global_from_paths(paths: &[PathBuf]) -> Option<HGLOBAL> {
-    global_from_paths_with(&mut SystemGlobalMemoryApi, paths)
-}
-
 fn path_payload_len(wide_len: usize) -> Option<usize> {
     let wide_bytes = wide_len.checked_mul(std::mem::size_of::<u16>())?;
     std::mem::size_of::<u32>()
@@ -984,7 +1799,7 @@ fn path_payload_len(wide_len: usize) -> Option<usize> {
         .checked_add(wide_bytes)
 }
 
-fn global_from_paths_with(api: &mut impl GlobalMemoryApi, paths: &[PathBuf]) -> Option<HGLOBAL> {
+fn global_from_paths_with(api: &mut dyn GlobalMemoryApi, paths: &[PathBuf]) -> Option<HGLOBAL> {
     let mut wide: Vec<u16> = Vec::new();
     for path in paths {
         wide.extend(path.as_os_str().encode_wide());
@@ -1001,11 +1816,7 @@ fn global_from_paths_with(api: &mut impl GlobalMemoryApi, paths: &[PathBuf]) -> 
     global_from_bytes_with(api, &bytes)
 }
 
-fn free_global(block: HGLOBAL) {
-    free_global_with(&mut SystemGlobalMemoryApi, block);
-}
-
-fn free_global_with(api: &mut impl GlobalMemoryApi, block: HGLOBAL) {
+fn free_global_with(api: &mut dyn GlobalMemoryApi, block: HGLOBAL) {
     if !block.is_null() {
         api.free(block);
     }
@@ -1028,11 +1839,7 @@ fn utf8_to_wide(utf8: &[u8]) -> Option<Vec<u16>> {
     (written == needed).then_some(wide)
 }
 
-fn read_unicode_text(handle: HANDLE) -> Option<Vec<u8>> {
-    read_unicode_text_with(&mut SystemGlobalMemoryApi, handle)
-}
-
-fn read_unicode_text_with(api: &mut impl GlobalMemoryApi, handle: HANDLE) -> Option<Vec<u8>> {
+fn read_unicode_text_with(api: &mut dyn GlobalMemoryApi, handle: HANDLE) -> Option<Vec<u8>> {
     if handle.is_null() {
         return None;
     }
@@ -1055,58 +1862,48 @@ fn read_unicode_text_with(api: &mut impl GlobalMemoryApi, handle: HANDLE) -> Opt
     Some(bytes)
 }
 
-fn bitmap_to_png(bitmap: HBITMAP) -> Option<Vec<u8>> {
+fn bitmap_to_png_with(bitmap: HBITMAP, api: &dyn BitmapApi) -> Option<Vec<u8>> {
     if bitmap.is_null() {
         return None;
     }
-    let mut source = BITMAP::default();
-    let got = unsafe {
-        GetObjectW(
-            bitmap.cast(),
-            std::mem::size_of::<BITMAP>() as i32,
-            (&mut source as *mut BITMAP).cast(),
-        )
-    };
-    if got == 0 || source.bmWidth <= 0 || source.bmHeight <= 0 {
+    let (width, height) = api.dimensions(bitmap);
+    if width <= 0 || height <= 0 {
         return None;
     }
-    let width = usize::try_from(source.bmWidth).ok()?;
-    let height = usize::try_from(source.bmHeight).ok()?;
+    let width = usize::try_from(width).ok()?;
+    let height = usize::try_from(height).ok()?;
     let stride = width.checked_mul(4)?;
     let image_bytes = stride.checked_mul(height)?;
-    let dc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
+    let dc = api.create_compatible_dc();
     if dc.is_null() {
         return None;
     }
-    let mut pixels = vec![0u8; image_bytes];
+    let mut pixels = Vec::new();
+    if pixels.try_reserve_exact(image_bytes).is_err() {
+        api.delete_dc(dc);
+        return None;
+    }
+    pixels.resize(image_bytes, 0);
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: source.bmWidth,
-            biHeight: source.bmHeight,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
-            biSizeImage: image_bytes as u32,
             ..Default::default()
         },
         ..Default::default()
     };
-    let lines = unsafe {
-        GetDIBits(
-            dc,
-            bitmap,
-            0,
-            source.bmHeight as u32,
-            pixels.as_mut_ptr().cast(),
-            &mut info,
-            DIB_RGB_COLORS,
-        )
-    };
-    unsafe {
-        DeleteDC(dc);
-    }
-    if lines != source.bmHeight {
+    let lines = api.dibits(
+        dc,
+        bitmap,
+        width as i32,
+        height as i32,
+        &mut pixels,
+        &mut info,
+    );
+    api.delete_dc(dc);
+    if lines != height as i32 {
         return None;
     }
     let mut dib = vec![0u8; 40 + pixels.len()];
@@ -1126,13 +1923,21 @@ pub struct DpapiProtection;
 pub struct NamedMutexLock {
     handle: HANDLE,
     owned: bool,
+    api: Rc<dyn MutexApi>,
 }
 
 impl Default for NamedMutexLock {
     fn default() -> Self {
+        Self::with_api(Rc::new(SystemMutexApi))
+    }
+}
+
+impl NamedMutexLock {
+    fn with_api(api: Rc<dyn MutexApi>) -> Self {
         Self {
             handle: ptr::null_mut(),
             owned: false,
+            api,
         }
     }
 }
@@ -1143,16 +1948,12 @@ impl InstanceLock for NamedMutexLock {
             return Ok(false);
         }
         let name = wide_with_nul(name);
-        let handle = unsafe { CreateMutexW(ptr::null(), 1, name.as_ptr()) };
+        let (handle, error) = self.api.create(&name);
         if handle.is_null() {
-            return Err(format!("CreateMutexW failed with Win32 error {}", unsafe {
-                GetLastError()
-            }));
+            return Err(format!("CreateMutexW failed with Win32 error {error}"));
         }
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            unsafe {
-                CloseHandle(handle);
-            }
+        if error == ERROR_ALREADY_EXISTS {
+            self.api.close(handle);
             return Ok(false);
         }
         self.handle = handle;
@@ -1164,12 +1965,10 @@ impl InstanceLock for NamedMutexLock {
         if self.handle.is_null() {
             return;
         }
-        unsafe {
-            if self.owned {
-                ReleaseMutex(self.handle);
-            }
-            CloseHandle(self.handle);
+        if self.owned {
+            self.api.release(self.handle);
         }
+        self.api.close(self.handle);
         self.handle = ptr::null_mut();
         self.owned = false;
     }
@@ -1181,74 +1980,33 @@ impl Drop for NamedMutexLock {
     }
 }
 
-#[derive(Default)]
-pub struct WindowsCursorPlatform;
+pub struct WindowsCursorPlatform {
+    api: Rc<dyn CursorSystemApi>,
+}
+
+impl Default for WindowsCursorPlatform {
+    fn default() -> Self {
+        Self::with_api(Rc::new(SystemCursorSystemApi))
+    }
+}
+
+impl WindowsCursorPlatform {
+    fn with_api(api: Rc<dyn CursorSystemApi>) -> Self {
+        Self { api }
+    }
+}
 
 impl CursorPlatform for WindowsCursorPlatform {
     fn secure_desktop_active(&mut self) -> bool {
-        let desktop = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
-        if desktop.is_null() {
-            return true;
-        }
-        unsafe {
-            CloseDesktop(desktop);
-        }
-        false
+        secure_desktop_active_with(self.api.as_ref())
     }
 
     fn foreground_is_higher_integrity(&mut self, detail: &mut String) -> bool {
-        let foreground = unsafe { GetForegroundWindow() };
-        if foreground.is_null() {
-            return false;
-        }
-        let mut pid = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(foreground, &mut pid);
-        }
-        *detail = format!("pid={pid}");
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
-            detail.push_str(&format!(" not readable (error {})", unsafe {
-                GetLastError()
-            }));
-            return true;
-        }
-
-        let mut path = [0u16; 260];
-        let mut path_len = path.len() as u32;
-        if unsafe { QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut path_len) } != 0
-        {
-            let path = String::from_utf16_lossy(&path[..path_len as usize]);
-            let name = path.rsplit('\\').next().unwrap_or(&path);
-            detail.push(' ');
-            detail.push_str(name);
-        }
-        let foreground_integrity = process_integrity(process);
-        unsafe {
-            CloseHandle(process);
-        }
-        let own_integrity = process_integrity(unsafe { GetCurrentProcess() });
-        detail.push_str(&format!(
-            " integrity=0x{foreground_integrity:x} own=0x{own_integrity:x}"
-        ));
-        foreground_integrity == 0 || own_integrity == 0 || foreground_integrity > own_integrity
+        foreground_is_higher_integrity_with(self.api.as_ref(), detail)
     }
 
     fn set_cursor_and_verify(&mut self, x: i32, y: i32, failure_detail: &mut String) -> bool {
-        if unsafe {
-            SetLastError(0);
-            SetCursorPos(x, y)
-        } == 0
-        {
-            *failure_detail = format!("was refused (error {})", unsafe { GetLastError() });
-            return false;
-        }
-        let mut actual = POINT { x: 0, y: 0 };
-        if unsafe { GetCursorPos(&mut actual) } == 0 || actual.x != x || actual.y != y {
-            *failure_detail = "was clamped or did not reach the requested position".to_owned();
-            return false;
-        }
-        true
+        set_cursor_and_verify_with(self.api.as_ref(), x, y, failure_detail)
     }
 
     fn display_snapshot(
@@ -1256,35 +2014,93 @@ impl CursorPlatform for WindowsCursorPlatform {
         rects: &mut Vec<DhDisplayRect>,
         primary_index: &mut usize,
     ) -> bool {
-        let mut displays = DisplayList::default();
-        if unsafe {
-            EnumDisplayMonitors(
-                ptr::null_mut(),
-                ptr::null(),
-                Some(collect_monitor),
-                (&mut displays as *mut DisplayList) as LPARAM,
-            )
-        } == 0
-            || displays.monitors.is_empty()
-        {
-            return false;
-        }
-
-        let primary = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-        *primary_index = displays
-            .monitors
-            .iter()
-            .position(|(monitor, _)| *monitor == primary)
-            .unwrap_or(0);
-        rects.clear();
-        rects.extend(displays.monitors.into_iter().map(|(_, rect)| rect));
-        true
+        display_snapshot_with(self.api.as_ref(), rects, primary_index)
     }
 
     fn cursor_position(&mut self) -> Option<(i32, i32)> {
-        let mut point = POINT { x: 0, y: 0 };
-        (unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y))
+        cursor_position_with(self.api.as_ref())
     }
+}
+
+fn secure_desktop_active_with(api: &dyn CursorSystemApi) -> bool {
+    let desktop = api.open_input_desktop();
+    if desktop.is_null() {
+        return true;
+    }
+    api.close_desktop(desktop);
+    false
+}
+
+fn foreground_is_higher_integrity_with(api: &dyn CursorSystemApi, detail: &mut String) -> bool {
+    let foreground = api.foreground_window();
+    if foreground.is_null() {
+        return false;
+    }
+    let pid = api.window_process_id(foreground);
+    *detail = format!("pid={pid}");
+    let (process, error) = api.open_process(pid);
+    if process.is_null() {
+        detail.push_str(&format!(" not readable (error {error})"));
+        return true;
+    }
+
+    let (named, path) = api.process_name(process);
+    if named {
+        let path = String::from_utf16_lossy(&path);
+        let name = path.rsplit('\\').next().unwrap_or(&path);
+        detail.push(' ');
+        detail.push_str(name);
+    }
+    let foreground_integrity = process_integrity_with(api, process);
+    api.close_handle(process);
+    let own_integrity = process_integrity_with(api, api.current_process());
+    detail.push_str(&format!(
+        " integrity=0x{foreground_integrity:x} own=0x{own_integrity:x}"
+    ));
+    foreground_integrity == 0 || own_integrity == 0 || foreground_integrity > own_integrity
+}
+
+fn set_cursor_and_verify_with(
+    api: &dyn CursorSystemApi,
+    x: i32,
+    y: i32,
+    failure_detail: &mut String,
+) -> bool {
+    let (set, error) = api.set_cursor(x, y);
+    if !set {
+        *failure_detail = format!("was refused (error {error})");
+        return false;
+    }
+    let (read, actual_x, actual_y) = api.cursor_position();
+    if !read || actual_x != x || actual_y != y {
+        *failure_detail = "was clamped or did not reach the requested position".to_owned();
+        return false;
+    }
+    true
+}
+
+fn display_snapshot_with(
+    api: &dyn CursorSystemApi,
+    rects: &mut Vec<DhDisplayRect>,
+    primary_index: &mut usize,
+) -> bool {
+    let (enumerated, monitors) = api.monitors();
+    if !enumerated || monitors.is_empty() {
+        return false;
+    }
+    let primary = api.primary_monitor();
+    *primary_index = monitors
+        .iter()
+        .position(|monitor| monitor.handle == primary)
+        .unwrap_or(0);
+    rects.clear();
+    rects.extend(monitors.into_iter().map(|monitor| monitor.rect));
+    true
+}
+
+fn cursor_position_with(api: &dyn CursorSystemApi) -> Option<(i32, i32)> {
+    let (available, x, y) = api.cursor_position();
+    available.then_some((x, y))
 }
 
 #[derive(Default)]
@@ -1315,182 +2131,134 @@ unsafe extern "system" fn collect_monitor(
     1
 }
 
-fn process_integrity(process: HANDLE) -> u32 {
-    let mut token: HANDLE = ptr::null_mut();
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+fn process_integrity_with(api: &dyn CursorSystemApi, process: HANDLE) -> u32 {
+    let (token, _error) = api.open_process_token(process);
+    if token.is_null() {
         return 0;
     }
-    let mut needed = 0u32;
-    unsafe {
-        GetTokenInformation(token, TokenIntegrityLevel, ptr::null_mut(), 0, &mut needed);
-    }
-    let mut storage = vec![0u8; needed as usize];
-    let integrity = if needed != 0
-        && unsafe {
-            GetTokenInformation(
-                token,
-                TokenIntegrityLevel,
-                storage.as_mut_ptr().cast(),
-                needed,
-                &mut needed,
-            )
-        } != 0
-    {
-        let label = storage.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
-        let sid: PSID = unsafe { (*label).Label.Sid };
-        let count = if sid.is_null() {
-            0
-        } else {
-            unsafe { *GetSidSubAuthorityCount(sid) }
-        };
-        if count == 0 {
-            0
-        } else {
-            let rid = unsafe { GetSidSubAuthority(sid, u32::from(count - 1)) };
-            if rid.is_null() { 0 } else { unsafe { *rid } }
-        }
-    } else {
+    let needed = api.token_buffer_size(token);
+    let integrity = if needed == 0 {
         0
+    } else {
+        let (read, storage) = api.token_integrity(token, needed);
+        if read {
+            integrity_from_token_storage(api, &storage)
+        } else {
+            0
+        }
     };
-    unsafe {
-        CloseHandle(token);
-    }
+    api.close_handle(token);
     integrity
+}
+
+fn integrity_from_token_storage(api: &dyn CursorSystemApi, storage: &[u8]) -> u32 {
+    if storage.len() < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+        return 0;
+    }
+    let label = unsafe { ptr::read_unaligned(storage.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
+    let sid = label.Label.Sid;
+    if sid.is_null() {
+        return 0;
+    }
+    let count_pointer = api.subauthority_count_pointer(sid);
+    if count_pointer.is_null() {
+        return 0;
+    }
+    let count = unsafe { *count_pointer };
+    if count == 0 {
+        return 0;
+    }
+    let rid = api.subauthority_pointer(sid, u32::from(count - 1));
+    if rid.is_null() { 0 } else { unsafe { *rid } }
 }
 
 impl Protection for DpapiProtection {
     fn protect(&mut self, plain: &[u8]) -> Option<Vec<u8>> {
-        let input = CRYPT_INTEGER_BLOB {
-            cbData: u32::try_from(plain.len()).ok()?,
-            pbData: plain.as_ptr().cast_mut(),
-        };
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        let ok = unsafe {
-            CryptProtectData(
-                &input,
-                w!("deskhopplus helper"),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        };
-        if ok == 0 || output.pbData.is_null() {
-            return None;
-        }
-        let result =
-            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
-        unsafe {
-            LocalFree(output.pbData.cast());
-        }
-        Some(result)
+        protect_data_with(&SystemDpapiApi, plain, u32::try_from(plain.len()).ok())
     }
 
     fn unprotect(&mut self, blob: &[u8]) -> Option<Vec<u8>> {
-        let input = CRYPT_INTEGER_BLOB {
-            cbData: u32::try_from(blob.len()).ok()?,
-            pbData: blob.as_ptr().cast_mut(),
-        };
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        let ok = unsafe {
-            CryptUnprotectData(
-                &input,
-                ptr::null_mut(),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        };
-        if ok == 0 || output.pbData.is_null() {
-            return None;
-        }
-        let result =
-            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
-        secure_zero(unsafe {
-            std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize)
-        });
-        unsafe {
-            LocalFree(output.pbData.cast());
-        }
-        Some(result)
+        unprotect_data_with(&SystemDpapiApi, blob, u32::try_from(blob.len()).ok())
     }
+}
+
+fn protect_data_with(api: &dyn DpapiApi, plain: &[u8], length: Option<u32>) -> Option<Vec<u8>> {
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: length?,
+        pbData: plain.as_ptr().cast_mut(),
+    };
+    let (ok, output) = api.protect(&input);
+    if ok == 0 || output.pbData.is_null() {
+        return None;
+    }
+    let result =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+    api.free(output.pbData.cast());
+    Some(result)
+}
+
+fn unprotect_data_with(api: &dyn DpapiApi, blob: &[u8], length: Option<u32>) -> Option<Vec<u8>> {
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: length?,
+        pbData: blob.as_ptr().cast_mut(),
+    };
+    let (ok, output) = api.unprotect(&input);
+    if ok == 0 || output.pbData.is_null() {
+        return None;
+    }
+    let result =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+    secure_zero(unsafe { std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize) });
+    api.free(output.pbData.cast());
+    Some(result)
 }
 
 pub struct BcryptRandom;
 
 impl RandomSource for BcryptRandom {
     fn fill(&mut self, output: &mut [u8]) -> bool {
-        let Ok(length) = u32::try_from(output.len()) else {
-            return false;
-        };
-        unsafe {
-            BCryptGenRandom(
-                ptr::null_mut(),
-                output.as_mut_ptr(),
-                length,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            ) == STATUS_SUCCESS
-        }
+        random_fill_with(&SystemRandomApi, output, u32::try_from(output.len()).ok())
     }
 }
 
+fn random_fill_with(api: &dyn BcryptRandomApi, output: &mut [u8], length: Option<u32>) -> bool {
+    let Some(length) = length else {
+        return false;
+    };
+    api.generate(output, length)
+}
+
 pub struct CngAeadProvider {
-    algorithm: *mut c_void,
+    algorithm: usize,
+    api: Rc<dyn CngApi>,
 }
 
 impl CngAeadProvider {
     pub fn new() -> Option<Self> {
-        let mut algorithm = ptr::null_mut();
-        if unsafe {
-            BCryptOpenAlgorithmProvider(&mut algorithm, BCRYPT_AES_ALGORITHM, ptr::null(), 0)
-        } != STATUS_SUCCESS
-        {
-            return None;
-        }
-        let mode_len = 32u32;
-        if unsafe {
-            BCryptSetProperty(
-                algorithm,
-                BCRYPT_CHAINING_MODE,
-                BCRYPT_CHAIN_MODE_GCM.cast(),
-                mode_len,
-                0,
-            )
-        } != STATUS_SUCCESS
-        {
-            unsafe {
-                BCryptCloseAlgorithmProvider(algorithm, 0);
-            }
-            return None;
-        }
-        Some(Self { algorithm })
+        Self::with_api(Rc::new(SystemCngApi))
     }
 
-    fn with_key(&self, key: &[u8; 32]) -> Option<*mut c_void> {
-        let mut handle = ptr::null_mut();
-        let status = unsafe {
-            BCryptGenerateSymmetricKey(
-                self.algorithm,
-                &mut handle,
-                ptr::null_mut(),
-                0,
-                key.as_ptr(),
-                key.len() as u32,
-                0,
-            )
-        };
-        (status == STATUS_SUCCESS).then_some(handle)
+    fn with_api(api: Rc<dyn CngApi>) -> Option<Self> {
+        let algorithm = api.open_algorithm();
+        if algorithm == 0 {
+            return None;
+        }
+        if !api.set_gcm(algorithm) {
+            api.close_algorithm(algorithm);
+            return None;
+        }
+        Some(Self { algorithm, api })
+    }
+
+    fn with_key(&self, key: &[u8; 32]) -> Option<usize> {
+        let handle = self.api.generate_key(self.algorithm, key);
+        (handle != 0).then_some(handle)
     }
 }
 
 impl Drop for CngAeadProvider {
     fn drop(&mut self) {
-        unsafe {
-            BCryptCloseAlgorithmProvider(self.algorithm, 0);
-        }
+        self.api.close_algorithm(self.algorithm);
     }
 }
 
@@ -1510,26 +2278,11 @@ impl AeadProvider for CngAeadProvider {
         let Some(key) = self.with_key(key) else {
             return false;
         };
-        let mut info = authenticated_mode_info(nonce, aad, tag);
-        let mut written = 0u32;
-        let status = unsafe {
-            BCryptEncrypt(
-                key,
-                plaintext.as_ptr(),
-                plaintext.len() as u32,
-                (&mut info as *mut BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO).cast(),
-                ptr::null_mut(),
-                0,
-                ciphertext.as_mut_ptr(),
-                ciphertext.len() as u32,
-                &mut written,
-                0,
-            )
-        };
-        unsafe {
-            BCryptDestroyKey(key);
-        }
-        status == STATUS_SUCCESS && written as usize == plaintext.len()
+        let (success, written) = self
+            .api
+            .encrypt(key, nonce, aad, plaintext, ciphertext, tag);
+        self.api.destroy_key(key);
+        success && written == plaintext.len()
     }
 
     fn open(
@@ -1547,27 +2300,11 @@ impl AeadProvider for CngAeadProvider {
         let Some(key) = self.with_key(key) else {
             return false;
         };
-        let mut tag_copy = *tag;
-        let mut info = authenticated_mode_info(nonce, aad, &mut tag_copy);
-        let mut written = 0u32;
-        let status = unsafe {
-            BCryptDecrypt(
-                key,
-                ciphertext.as_ptr(),
-                ciphertext.len() as u32,
-                (&mut info as *mut BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO).cast(),
-                ptr::null_mut(),
-                0,
-                plaintext.as_mut_ptr(),
-                plaintext.len() as u32,
-                &mut written,
-                0,
-            )
-        };
-        unsafe {
-            BCryptDestroyKey(key);
-        }
-        if status != STATUS_SUCCESS || written as usize != ciphertext.len() {
+        let (success, written) = self
+            .api
+            .decrypt(key, nonce, aad, ciphertext, tag, plaintext);
+        self.api.destroy_key(key);
+        if !success || written != ciphertext.len() {
             secure_zero(&mut plaintext[..ciphertext.len()]);
             return false;
         }
@@ -1607,12 +2344,20 @@ fn secure_zero(bytes: &mut [u8]) {
 }
 
 pub struct WinHidBackend {
+    api: Rc<dyn HidSystemApi>,
     held: Rc<RefCell<HashMap<String, usize>>>,
 }
 
 impl Default for WinHidBackend {
     fn default() -> Self {
+        Self::with_api(Rc::new(SystemHidApi))
+    }
+}
+
+impl WinHidBackend {
+    fn with_api(api: Rc<dyn HidSystemApi>) -> Self {
         Self {
+            api,
             held: Rc::new(RefCell::new(HashMap::new())),
         }
     }
@@ -1620,63 +2365,42 @@ impl Default for WinHidBackend {
 
 impl HidBackend for WinHidBackend {
     fn enumerate(&mut self) -> Result<Vec<HidInterface>, String> {
-        let set = unsafe {
-            SetupDiGetClassDevsW(
-                &GUID_DEVINTERFACE_HID,
-                ptr::null(),
-                ptr::null_mut(),
-                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
-            )
-        };
+        let (set, error) = self.api.open_set();
         if set == -1 {
-            return Err(win32_error("SetupDiGetClassDevsW"));
+            return Err(win32_error_text("SetupDiGetClassDevsW", error));
         }
 
-        let result = enumerate_interfaces(set, &self.held);
-        unsafe {
-            SetupDiDestroyDeviceInfoList(set);
-        }
+        let result = enumerate_interfaces(set, &self.held, self.api.as_ref());
+        self.api.close_set(set);
         result
     }
 
     fn open(&mut self, interface: &HidInterface) -> Result<Box<dyn HidChannel>, String> {
-        let path = wide_with_nul(&interface.path);
-        let handle = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                0,
-                ptr::null(),
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
-                ptr::null_mut(),
-            )
-        };
+        let (handle, error) = self.api.create_file(
+            &interface.path,
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            FILE_FLAG_OVERLAPPED,
+        );
         if handle == INVALID_HANDLE_VALUE {
-            return Err(hid_open_error(unsafe { GetLastError() }));
+            return Err(hid_open_error(error));
         }
 
-        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        let (event, error) = self.api.create_event();
         if event.is_null() {
-            let error =
-                win32_error_text("could not create a read event", unsafe { GetLastError() });
-            unsafe {
-                CloseHandle(handle);
-            }
-            return Err(error);
+            self.api.close_handle(handle);
+            return Err(win32_error_text("could not create a read event", error));
         }
-        let open_warnings = if unsafe { HidD_SetNumInputBuffers(handle, 512) } == 0 {
-            vec![win32_error_text(
-                "could not deepen the input report buffer",
-                unsafe { GetLastError() },
-            )]
-        } else {
-            Vec::new()
-        };
+        let (deepened, error) = self.api.set_input_buffers(handle, 512);
+        let open_warnings = (!deepened)
+            .then(|| win32_error_text("could not deepen the input report buffer", error))
+            .into_iter()
+            .collect();
         self.held
             .borrow_mut()
             .insert(interface.path.clone(), handle as usize);
         Ok(Box::new(WinHidChannel {
+            api: Rc::clone(&self.api),
             handle,
             event,
             overlapped: OVERLAPPED::default(),
@@ -1693,6 +2417,7 @@ impl HidBackend for WinHidBackend {
 fn enumerate_interfaces(
     set: HDEVINFO,
     held: &Rc<RefCell<HashMap<String, usize>>>,
+    api: &dyn HidSystemApi,
 ) -> Result<Vec<HidInterface>, String> {
     let mut found = Vec::new();
     let mut member = 0u32;
@@ -1701,31 +2426,12 @@ fn enumerate_interfaces(
             cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
             ..Default::default()
         };
-        if unsafe {
-            SetupDiEnumDeviceInterfaces(
-                set,
-                ptr::null(),
-                &GUID_DEVINTERFACE_HID,
-                member,
-                &mut interface,
-            )
-        } == 0
-        {
+        if !api.enumerate_interface(set, member, &mut interface) {
             break;
         }
         member += 1;
 
-        let mut needed = 0u32;
-        unsafe {
-            SetupDiGetDeviceInterfaceDetailW(
-                set,
-                &interface,
-                ptr::null_mut(),
-                0,
-                &mut needed,
-                ptr::null_mut(),
-            );
-        }
+        let needed = api.detail_size(set, &interface);
         if needed == 0 {
             continue;
         }
@@ -1741,17 +2447,7 @@ fn enumerate_interfaces(
         unsafe {
             (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
         }
-        if unsafe {
-            SetupDiGetDeviceInterfaceDetailW(
-                set,
-                &interface,
-                detail,
-                needed as u32,
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        } == 0
-        {
+        if !api.interface_detail(set, &interface, detail, needed as u32) {
             continue;
         }
         let detail_bytes = unsafe { std::slice::from_raw_parts(detail.cast::<u8>(), needed) };
@@ -1762,18 +2458,7 @@ fn enumerate_interfaces(
         let (probe, borrowed) = match held_handle {
             Some(handle) => (handle as HANDLE, true),
             None => {
-                let path = wide_with_nul(&path);
-                let handle = unsafe {
-                    CreateFileW(
-                        path.as_ptr(),
-                        0,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        ptr::null(),
-                        OPEN_EXISTING,
-                        0,
-                        ptr::null_mut(),
-                    )
-                };
+                let (handle, _) = api.create_file(&path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, 0);
                 (handle, false)
             }
         };
@@ -1781,11 +2466,9 @@ fn enumerate_interfaces(
             continue;
         }
 
-        let interface = inspect_probe(probe, path);
+        let interface = inspect_probe(probe, path, api);
         if !borrowed {
-            unsafe {
-                CloseHandle(probe);
-            }
+            api.close_handle(probe);
         }
         if let Some(interface) = interface {
             found.push(interface);
@@ -1826,42 +2509,30 @@ fn interface_detail_path(storage: &[u8]) -> Option<String> {
     None
 }
 
-fn inspect_probe(probe: HANDLE, path: String) -> Option<HidInterface> {
-    let mut attributes = HIDD_ATTRIBUTES {
-        Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
-        ..Default::default()
-    };
-    if unsafe { HidD_GetAttributes(probe, &mut attributes) } == 0 {
-        return None;
-    }
-
-    let mut preparsed: PHIDP_PREPARSED_DATA = 0;
-    if unsafe { HidD_GetPreparsedData(probe, &mut preparsed) } == 0 {
-        return None;
-    }
-    let mut caps = HIDP_CAPS::default();
-    let described = unsafe { HidP_GetCaps(preparsed, &mut caps) == HIDP_STATUS_SUCCESS };
-    unsafe {
-        HidD_FreePreparsedData(preparsed);
-    }
+fn inspect_probe(probe: HANDLE, path: String, api: &dyn HidSystemApi) -> Option<HidInterface> {
+    let (described, vendor_id, product_id) = api.attributes(probe);
     if !described {
         return None;
     }
 
-    let mut serial = [0u16; 256];
-    unsafe {
-        HidD_GetSerialNumberString(
-            probe,
-            serial.as_mut_ptr().cast(),
-            (serial.len() * std::mem::size_of::<u16>()) as u32,
-        );
+    let mut preparsed: PHIDP_PREPARSED_DATA = 0;
+    if !api.get_preparsed(probe, &mut preparsed) {
+        return None;
     }
+    let mut caps = HIDP_CAPS::default();
+    let described = api.get_caps(preparsed, &mut caps);
+    api.free_preparsed(preparsed);
+    if !described {
+        return None;
+    }
+
+    let serial = api.serial(probe);
     let serial = unsafe { wide_slice_to_string(serial.as_ptr(), serial.len()) };
     Some(HidInterface {
         path,
         serial,
-        vendor_id: attributes.VendorID,
-        product_id: attributes.ProductID,
+        vendor_id,
+        product_id,
         usage_page: caps.UsagePage,
         usage: caps.Usage,
         input_report_bytes: caps.InputReportByteLength,
@@ -1870,6 +2541,7 @@ fn inspect_probe(probe: HANDLE, path: String) -> Option<HidInterface> {
 }
 
 struct WinHidChannel {
+    api: Rc<dyn HidSystemApi>,
     handle: HANDLE,
     event: HANDLE,
     overlapped: OVERLAPPED,
@@ -1888,24 +2560,15 @@ impl WinHidChannel {
         }
         self.overlapped = OVERLAPPED::default();
         self.overlapped.hEvent = self.event;
-        unsafe {
-            ResetEvent(self.event);
-        }
-        let mut read = 0u32;
-        let ok = unsafe {
-            ReadFile(
-                self.handle,
-                self.buffer.as_mut_ptr(),
-                self.buffer.len() as u32,
-                &mut read,
-                &mut self.overlapped,
-            )
-        };
-        if ok != 0 || unsafe { GetLastError() } == ERROR_IO_PENDING {
+        self.api.reset_event(self.event);
+        let (ok, error) = self
+            .api
+            .read_file(self.handle, &mut self.buffer, &mut self.overlapped);
+        if ok || error == ERROR_IO_PENDING {
             self.read_pending = true;
             Ok(())
         } else {
-            Err(win32_error("ReadFile"))
+            Err(win32_error_text("ReadFile", error))
         }
     }
 }
@@ -1917,14 +2580,15 @@ impl HidChannel for WinHidChannel {
 
     fn poll_report(&mut self, timeout_ms: u32) -> Result<Option<Vec<u8>>, String> {
         self.begin_read()?;
-        if unsafe { WaitForSingleObject(self.event, timeout_ms) } != WAIT_OBJECT_0 {
+        if !self.api.wait_event(self.event, timeout_ms) {
             return Ok(None);
         }
-        let mut read = 0u32;
-        let ok = unsafe { GetOverlappedResult(self.handle, &self.overlapped, &mut read, 0) };
+        let (ok, read, error) =
+            self.api
+                .overlapped_result(self.handle, &mut self.overlapped, false);
         self.read_pending = false;
-        if ok == 0 {
-            return Err(win32_error("GetOverlappedResult"));
+        if !ok {
+            return Err(win32_error_text("GetOverlappedResult", error));
         }
         if read <= 1 {
             return Ok(Some(Vec::new()));
@@ -1941,45 +2605,37 @@ impl HidChannel for WinHidChannel {
 
     fn write_report(&mut self, report: &[u8], timeout_ms: u32) -> Result<(), String> {
         let wire = windows_wire_report(report, self.output_report_bytes)?;
-        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        let (event, event_error) = self.api.create_event();
         if event.is_null() {
-            return Err(win32_error("CreateEventW"));
+            return Err(win32_error_text("CreateEventW", event_error));
         }
         let mut overlapped = OVERLAPPED {
             hEvent: event,
             ..Default::default()
         };
-        let mut written = 0u32;
-        let mut ok = unsafe {
-            WriteFile(
-                self.handle,
-                wire.as_ptr(),
-                wire.len() as u32,
-                &mut written,
-                &mut overlapped,
-            )
-        };
-        if ok == 0 && unsafe { GetLastError() } == ERROR_IO_PENDING {
-            if unsafe { WaitForSingleObject(event, timeout_ms) } == WAIT_OBJECT_0 {
-                ok = unsafe { GetOverlappedResult(self.handle, &overlapped, &mut written, 0) };
+        let (mut ok, mut error, mut written) =
+            self.api.write_file(self.handle, &wire, &mut overlapped);
+        if !ok && error == ERROR_IO_PENDING {
+            if self.api.wait_event(event, timeout_ms) {
+                (ok, written, error) =
+                    self.api
+                        .overlapped_result(self.handle, &mut overlapped, false);
             } else {
-                unsafe {
-                    CancelIoEx(self.handle, &overlapped);
-                    GetOverlappedResult(self.handle, &overlapped, &mut written, 1);
-                }
-                ok = 0;
+                self.api.cancel_io(self.handle, &overlapped);
+                (_, written, error) =
+                    self.api
+                        .overlapped_result(self.handle, &mut overlapped, true);
+                ok = false;
             }
         }
-        let error = if ok == 0 {
-            Some(win32_error("WriteFile"))
+        let error = if !ok {
+            Some(win32_error_text("WriteFile", error))
         } else if written as usize != wire.len() {
             Some(format!("WriteFile wrote {written} of {} bytes", wire.len()))
         } else {
             None
         };
-        unsafe {
-            CloseHandle(event);
-        }
+        self.api.close_handle(event);
         error.map_or(Ok(()), Err)
     }
 
@@ -1990,15 +2646,13 @@ impl HidChannel for WinHidChannel {
 
 impl Drop for WinHidChannel {
     fn drop(&mut self) {
-        unsafe {
-            if self.read_pending {
-                CancelIoEx(self.handle, &self.overlapped);
-                let mut ignored = 0u32;
-                GetOverlappedResult(self.handle, &self.overlapped, &mut ignored, 1);
-            }
-            CloseHandle(self.event);
-            CloseHandle(self.handle);
+        if self.read_pending {
+            self.api.cancel_io(self.handle, &self.overlapped);
+            self.api
+                .overlapped_result(self.handle, &mut self.overlapped, true);
         }
+        self.api.close_handle(self.event);
+        self.api.close_handle(self.handle);
         let mut held = self.held.borrow_mut();
         if held.get(&self.path).copied() == Some(self.handle as usize) {
             held.remove(&self.path);
@@ -2032,29 +2686,24 @@ fn wide_with_nul(text: &str) -> Vec<u16> {
 }
 
 fn clipboard_owner_name() -> String {
-    let owner = unsafe { GetClipboardOwner() };
+    clipboard_owner_name_with(unsafe { GetClipboardOwner() }, &SystemCursorSystemApi)
+}
+
+fn clipboard_owner_name_with(owner: HWND, api: &dyn CursorSystemApi) -> String {
     if owner.is_null() {
         return "no program (the clipboard has no owner)".to_owned();
     }
-    let mut pid = 0u32;
-    unsafe {
-        GetWindowThreadProcessId(owner, &mut pid);
-    }
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let pid = api.window_process_id(owner);
+    let (process, _error) = api.open_process(pid);
     if process.is_null() {
         return format!("pid {pid}");
     }
-    let mut path = [0u16; 260];
-    let mut length = path.len() as u32;
-    let named =
-        unsafe { QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) } != 0;
-    unsafe {
-        CloseHandle(process);
-    }
+    let (named, path) = api.process_name(process);
+    api.close_handle(process);
     if !named {
         return format!("pid {pid}");
     }
-    let path = String::from_utf16_lossy(&path[..length as usize]);
+    let path = String::from_utf16_lossy(&path);
     path.rsplit('\\').next().unwrap_or(&path).to_owned()
 }
 
@@ -2064,11 +2713,6 @@ unsafe fn wide_slice_to_string(ptr: *const u16, capacity: usize) -> String {
         len += 1;
     }
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) })
-}
-
-fn win32_error(operation: &str) -> String {
-    let error = unsafe { GetLastError() };
-    win32_error_text(operation, error)
 }
 
 fn win32_error_text(operation: &str, error: u32) -> String {
@@ -2097,6 +2741,10 @@ fn hid_open_error(error: u32) -> String {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
     use super::*;
 
@@ -2191,6 +2839,995 @@ mod tests {
             let key = handle as usize;
             self.freed.push(key);
             self.blocks.remove(&key);
+        }
+    }
+
+    #[derive(Clone)]
+    struct SharedGlobalMemoryApi(Rc<RefCell<FakeGlobalMemoryApi>>);
+
+    impl GlobalMemoryApi for SharedGlobalMemoryApi {
+        fn size(&mut self, handle: HANDLE) -> usize {
+            self.0.borrow_mut().size(handle)
+        }
+
+        fn lock(&mut self, handle: HANDLE) -> *mut c_void {
+            self.0.borrow_mut().lock(handle)
+        }
+
+        fn unlock(&mut self, handle: HANDLE) {
+            self.0.borrow_mut().unlock(handle);
+        }
+
+        fn allocate(&mut self, bytes: usize) -> HGLOBAL {
+            self.0.borrow_mut().allocate(bytes)
+        }
+
+        fn free(&mut self, handle: HGLOBAL) {
+            self.0.borrow_mut().free(handle);
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeClipboardState {
+        png_format: u32,
+        available: HashMap<u32, bool>,
+        available_results: HashMap<u32, VecDeque<bool>>,
+        availability_queries: Vec<u32>,
+        data: HashMap<u32, HANDLE>,
+        sequence: u32,
+        owner: usize,
+        open_results: VecDeque<bool>,
+        set_results: VecDeque<bool>,
+        sleeps: Vec<u32>,
+        opens: Vec<(usize, usize)>,
+        closes: usize,
+        empties: usize,
+        set_calls: Vec<(u32, usize)>,
+        drop_items: Vec<FakeDropItem>,
+    }
+
+    struct FakeDropItem {
+        path: Vec<u16>,
+        length: Option<usize>,
+        written: Option<usize>,
+    }
+
+    impl FakeDropItem {
+        fn path(path: &str) -> Self {
+            Self {
+                path: path.encode_utf16().collect(),
+                length: None,
+                written: None,
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct FakeClipboardApi {
+        state: Rc<RefCell<FakeClipboardState>>,
+    }
+
+    impl ClipboardApi for FakeClipboardApi {
+        fn register_png_format(&self) -> u32 {
+            self.state.borrow().png_format
+        }
+
+        fn available(&self, format: u32) -> bool {
+            let mut state = self.state.borrow_mut();
+            state.availability_queries.push(format);
+            if let Some(value) = state
+                .available_results
+                .get_mut(&format)
+                .and_then(VecDeque::pop_front)
+            {
+                return value;
+            }
+            state.available.get(&format).copied().unwrap_or(false)
+        }
+
+        fn data(&self, format: u32) -> HANDLE {
+            self.state
+                .borrow()
+                .data
+                .get(&format)
+                .copied()
+                .unwrap_or(ptr::null_mut())
+        }
+
+        fn sequence_number(&self) -> u32 {
+            self.state.borrow().sequence
+        }
+
+        fn owner(&self) -> usize {
+            self.state.borrow().owner
+        }
+
+        fn open(&self, window: HWND) -> bool {
+            let mut state = self.state.borrow_mut();
+            let attempt = state.opens.len() + 1;
+            state.opens.push((window as usize, attempt));
+            state.open_results.pop_front().unwrap_or(true)
+        }
+
+        fn close(&self) {
+            self.state.borrow_mut().closes += 1;
+        }
+
+        fn sleep(&self, milliseconds: u32) {
+            self.state.borrow_mut().sleeps.push(milliseconds);
+        }
+
+        fn empty(&self) {
+            self.state.borrow_mut().empties += 1;
+        }
+
+        fn set_data(&self, format: u32, block: HANDLE) -> bool {
+            let mut state = self.state.borrow_mut();
+            state.set_calls.push((format, block as usize));
+            state.set_results.pop_front().unwrap_or(true)
+        }
+
+        fn drop_count(&self, _drop: HANDLE) -> u32 {
+            self.state.borrow().drop_items.len() as u32
+        }
+
+        fn drop_length(&self, _drop: HANDLE, index: u32) -> usize {
+            let state = self.state.borrow();
+            let item = &state.drop_items[index as usize];
+            item.length.unwrap_or(item.path.len())
+        }
+
+        fn drop_path(&self, _drop: HANDLE, index: u32, buffer: &mut [u16]) -> usize {
+            let state = self.state.borrow();
+            let item = &state.drop_items[index as usize];
+            let length = item.path.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&item.path[..length]);
+            item.written.unwrap_or(length)
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeBitmapState {
+        dimensions: (i32, i32),
+        dc: usize,
+        lines: i32,
+        pixel: u32,
+        deleted: Vec<usize>,
+        width: i32,
+        height: i32,
+    }
+
+    #[derive(Clone)]
+    struct FakeBitmapApi {
+        state: Rc<RefCell<FakeBitmapState>>,
+    }
+
+    impl BitmapApi for FakeBitmapApi {
+        fn dimensions(&self, _bitmap: HBITMAP) -> (i32, i32) {
+            self.state.borrow().dimensions
+        }
+
+        fn create_compatible_dc(&self) -> HDC {
+            self.state.borrow().dc as HDC
+        }
+
+        fn dibits(
+            &self,
+            _dc: HDC,
+            _bitmap: HBITMAP,
+            width: i32,
+            height: i32,
+            pixels: &mut [u8],
+            info: &mut BITMAPINFO,
+        ) -> i32 {
+            let mut state = self.state.borrow_mut();
+            state.width = width;
+            state.height = height;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = height;
+            pixels
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .for_each(|pixel| pixel.copy_from_slice(&state.pixel.to_ne_bytes()));
+            state.lines
+        }
+
+        fn delete_dc(&self, dc: HDC) {
+            self.state.borrow_mut().deleted.push(dc as usize);
+        }
+    }
+
+    struct EmptyClipboardRead;
+
+    impl ClipboardRead for EmptyClipboardRead {
+        fn read(&self, _png_format: u32, _want_files: bool) -> WinClipboardRead {
+            WinClipboardRead {
+                notes: Vec::new(),
+                sequence: 0,
+                owner: 0,
+                has_text: false,
+                has_image: false,
+                files: Vec::new(),
+                text: Vec::new(),
+                image: Vec::new(),
+            }
+        }
+    }
+
+    struct ImmediateClipboardReadSpawner;
+
+    impl ClipboardReadSpawner for ImmediateClipboardReadSpawner {
+        fn spawn(&self, task: Box<dyn FnOnce() + Send>) -> bool {
+            task();
+            true
+        }
+    }
+
+    struct RefusedClipboardReadSpawner;
+
+    impl ClipboardReadSpawner for RefusedClipboardReadSpawner {
+        fn spawn(&self, _task: Box<dyn FnOnce() + Send>) -> bool {
+            false
+        }
+    }
+
+    type DeferredClipboardReadTask = Rc<RefCell<Option<Box<dyn FnOnce() + Send>>>>;
+
+    struct DeferredClipboardReadSpawner {
+        task: DeferredClipboardReadTask,
+    }
+
+    impl ClipboardReadSpawner for DeferredClipboardReadSpawner {
+        fn spawn(&self, task: Box<dyn FnOnce() + Send>) -> bool {
+            *self.task.borrow_mut() = Some(task);
+            true
+        }
+    }
+
+    struct DroppedClipboardReadSpawner;
+
+    impl ClipboardReadSpawner for DroppedClipboardReadSpawner {
+        fn spawn(&self, _task: Box<dyn FnOnce() + Send>) -> bool {
+            true
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeMutexState {
+        results: VecDeque<(usize, u32)>,
+        created_names: Vec<Vec<u16>>,
+        released: Vec<usize>,
+        closed: Vec<usize>,
+    }
+
+    #[derive(Clone)]
+    struct FakeMutexApi {
+        state: Rc<RefCell<FakeMutexState>>,
+    }
+
+    impl MutexApi for FakeMutexApi {
+        fn create(&self, name: &[u16]) -> (HANDLE, u32) {
+            let mut state = self.state.borrow_mut();
+            state.created_names.push(name.to_vec());
+            let (handle, error) = state.results.pop_front().unwrap_or((0, 0));
+            (handle as HANDLE, error)
+        }
+
+        fn release(&self, handle: HANDLE) {
+            self.state.borrow_mut().released.push(handle as usize);
+        }
+
+        fn close(&self, handle: HANDLE) {
+            self.state.borrow_mut().closed.push(handle as usize);
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeCursorState {
+        input_desktop: usize,
+        closed_desktops: Vec<usize>,
+        foreground: usize,
+        window_pid: u32,
+        process_results: VecDeque<(usize, u32)>,
+        process_names: HashMap<usize, (bool, Vec<u16>)>,
+        closed_handles: Vec<usize>,
+        current_process: usize,
+        set_cursor_results: VecDeque<(bool, u32)>,
+        cursor_results: VecDeque<(bool, i32, i32)>,
+        monitor_result: (bool, Vec<MonitorSnapshot>),
+        primary_monitor: usize,
+        token_results: VecDeque<(usize, u32)>,
+        token_sizes: VecDeque<u32>,
+        token_integrities: VecDeque<(bool, Vec<u8>)>,
+        subauthority_counts: VecDeque<u8>,
+        subauthority_rids: VecDeque<u32>,
+        subauthority_count: u8,
+        subauthority_rid: u32,
+        null_count_pointer: bool,
+        null_subauthority_pointer: bool,
+        subauthority_queries: Vec<(usize, u32)>,
+        cursor_set_calls: Vec<(i32, i32)>,
+        cursor_position_calls: usize,
+    }
+
+    #[derive(Clone)]
+    struct FakeCursorSystemApi {
+        state: Rc<RefCell<FakeCursorState>>,
+    }
+
+    impl CursorSystemApi for FakeCursorSystemApi {
+        fn open_input_desktop(&self) -> HANDLE {
+            self.state.borrow().input_desktop as HANDLE
+        }
+
+        fn close_desktop(&self, desktop: HANDLE) {
+            self.state
+                .borrow_mut()
+                .closed_desktops
+                .push(desktop as usize);
+        }
+
+        fn foreground_window(&self) -> HWND {
+            self.state.borrow().foreground as HWND
+        }
+
+        fn window_process_id(&self, _window: HWND) -> u32 {
+            self.state.borrow().window_pid
+        }
+
+        fn open_process(&self, _pid: u32) -> (HANDLE, u32) {
+            let result = self
+                .state
+                .borrow_mut()
+                .process_results
+                .pop_front()
+                .unwrap_or((0, 0));
+            (result.0 as HANDLE, result.1)
+        }
+
+        fn process_name(&self, process: HANDLE) -> (bool, Vec<u16>) {
+            self.state
+                .borrow()
+                .process_names
+                .get(&(process as usize))
+                .cloned()
+                .unwrap_or((false, Vec::new()))
+        }
+
+        fn close_handle(&self, handle: HANDLE) {
+            self.state.borrow_mut().closed_handles.push(handle as usize);
+        }
+
+        fn current_process(&self) -> HANDLE {
+            self.state.borrow().current_process as HANDLE
+        }
+
+        fn set_cursor(&self, x: i32, y: i32) -> (bool, u32) {
+            let mut state = self.state.borrow_mut();
+            state.cursor_set_calls.push((x, y));
+            state.set_cursor_results.pop_front().unwrap_or((true, 0))
+        }
+
+        fn cursor_position(&self) -> (bool, i32, i32) {
+            let mut state = self.state.borrow_mut();
+            state.cursor_position_calls += 1;
+            state.cursor_results.pop_front().unwrap_or((false, 0, 0))
+        }
+
+        fn monitors(&self) -> (bool, Vec<MonitorSnapshot>) {
+            self.state.borrow().monitor_result.clone()
+        }
+
+        fn primary_monitor(&self) -> usize {
+            self.state.borrow().primary_monitor
+        }
+
+        fn open_process_token(&self, _process: HANDLE) -> (HANDLE, u32) {
+            let result = self
+                .state
+                .borrow_mut()
+                .token_results
+                .pop_front()
+                .unwrap_or((0, 0));
+            (result.0 as HANDLE, result.1)
+        }
+
+        fn token_buffer_size(&self, _token: HANDLE) -> u32 {
+            self.state.borrow_mut().token_sizes.pop_front().unwrap_or(0)
+        }
+
+        fn token_integrity(&self, _token: HANDLE, _needed: u32) -> (bool, Vec<u8>) {
+            self.state
+                .borrow_mut()
+                .token_integrities
+                .pop_front()
+                .unwrap_or((false, Vec::new()))
+        }
+
+        fn subauthority_count_pointer(&self, _sid: PSID) -> *mut u8 {
+            let mut state = self.state.borrow_mut();
+            if let Some(count) = state.subauthority_counts.pop_front() {
+                state.subauthority_count = count;
+            }
+            if state.null_count_pointer {
+                ptr::null_mut()
+            } else {
+                &mut state.subauthority_count
+            }
+        }
+
+        fn subauthority_pointer(&self, sid: PSID, index: u32) -> *mut u32 {
+            let mut state = self.state.borrow_mut();
+            state.subauthority_queries.push((sid as usize, index));
+            if let Some(rid) = state.subauthority_rids.pop_front() {
+                state.subauthority_rid = rid;
+            }
+            if state.null_subauthority_pointer {
+                ptr::null_mut()
+            } else {
+                &mut state.subauthority_rid
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeDpapiState {
+        protect_results: VecDeque<(i32, Option<Vec<u8>>)>,
+        unprotect_results: VecDeque<(i32, Option<Vec<u8>>)>,
+        lengths: Vec<(bool, u32)>,
+        outputs: Vec<Vec<u8>>,
+        freed: Vec<usize>,
+    }
+
+    #[derive(Clone)]
+    struct FakeDpapiApi {
+        state: Rc<RefCell<FakeDpapiState>>,
+    }
+
+    impl FakeDpapiApi {
+        fn output(&self, result: (i32, Option<Vec<u8>>)) -> (i32, CRYPT_INTEGER_BLOB) {
+            let (status, bytes) = result;
+            let Some(bytes) = bytes else {
+                return (status, CRYPT_INTEGER_BLOB::default());
+            };
+            let length = bytes.len() as u32;
+            let mut state = self.state.borrow_mut();
+            state.outputs.push(bytes);
+            let pointer = state
+                .outputs
+                .last_mut()
+                .expect("the output was just inserted")
+                .as_mut_ptr();
+            (
+                status,
+                CRYPT_INTEGER_BLOB {
+                    cbData: length,
+                    pbData: pointer,
+                },
+            )
+        }
+    }
+
+    impl DpapiApi for FakeDpapiApi {
+        fn protect(&self, input: &CRYPT_INTEGER_BLOB) -> (i32, CRYPT_INTEGER_BLOB) {
+            self.state.borrow_mut().lengths.push((true, input.cbData));
+            let result = self
+                .state
+                .borrow_mut()
+                .protect_results
+                .pop_front()
+                .unwrap_or((0, None));
+            self.output(result)
+        }
+
+        fn unprotect(&self, input: &CRYPT_INTEGER_BLOB) -> (i32, CRYPT_INTEGER_BLOB) {
+            self.state.borrow_mut().lengths.push((false, input.cbData));
+            let result = self
+                .state
+                .borrow_mut()
+                .unprotect_results
+                .pop_front()
+                .unwrap_or((0, None));
+            self.output(result)
+        }
+
+        fn free(&self, pointer: *mut c_void) {
+            self.state.borrow_mut().freed.push(pointer as usize);
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeRandomState {
+        results: VecDeque<bool>,
+        lengths: Vec<u32>,
+    }
+
+    #[derive(Clone)]
+    struct FakeRandomApi {
+        state: Rc<RefCell<FakeRandomState>>,
+    }
+
+    impl BcryptRandomApi for FakeRandomApi {
+        fn generate(&self, output: &mut [u8], length: u32) -> bool {
+            output.fill(0x5a);
+            let mut state = self.state.borrow_mut();
+            state.lengths.push(length);
+            state.results.pop_front().unwrap_or(true)
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeCngState {
+        opened: VecDeque<usize>,
+        set_results: VecDeque<bool>,
+        set_calls: Vec<usize>,
+        closed: Vec<usize>,
+        generated: VecDeque<usize>,
+        generated_keys: Vec<[u8; 32]>,
+        destroyed: Vec<usize>,
+        encrypt_results: VecDeque<(bool, usize)>,
+        decrypt_results: VecDeque<(bool, usize)>,
+        encrypt_calls: Vec<(usize, Vec<u8>, Vec<u8>)>,
+        decrypt_calls: Vec<(usize, [u8; 16], Vec<u8>)>,
+    }
+
+    #[derive(Clone)]
+    struct FakeCngApi {
+        state: Rc<RefCell<FakeCngState>>,
+    }
+
+    impl CngApi for FakeCngApi {
+        fn open_algorithm(&self) -> usize {
+            self.state.borrow_mut().opened.pop_front().unwrap_or(0)
+        }
+
+        fn set_gcm(&self, algorithm: usize) -> bool {
+            let mut state = self.state.borrow_mut();
+            state.set_calls.push(algorithm);
+            state.set_results.pop_front().unwrap_or(true)
+        }
+
+        fn close_algorithm(&self, algorithm: usize) {
+            self.state.borrow_mut().closed.push(algorithm);
+        }
+
+        fn generate_key(&self, _algorithm: usize, key: &[u8; 32]) -> usize {
+            let mut state = self.state.borrow_mut();
+            state.generated_keys.push(*key);
+            state.generated.pop_front().unwrap_or(0)
+        }
+
+        fn destroy_key(&self, key: usize) {
+            self.state.borrow_mut().destroyed.push(key);
+        }
+
+        fn encrypt(
+            &self,
+            key: usize,
+            _nonce: &[u8; 12],
+            aad: &[u8],
+            plaintext: &[u8],
+            ciphertext: &mut [u8],
+            tag: &mut [u8; 16],
+        ) -> (bool, usize) {
+            ciphertext.fill(0xab);
+            tag.fill(0xcd);
+            let mut state = self.state.borrow_mut();
+            state
+                .encrypt_calls
+                .push((key, aad.to_vec(), plaintext.to_vec()));
+            state
+                .encrypt_results
+                .pop_front()
+                .unwrap_or((true, plaintext.len()))
+        }
+
+        fn decrypt(
+            &self,
+            key: usize,
+            _nonce: &[u8; 12],
+            _aad: &[u8],
+            ciphertext: &[u8],
+            tag: &[u8; 16],
+            plaintext: &mut [u8],
+        ) -> (bool, usize) {
+            plaintext.fill(0xee);
+            let mut state = self.state.borrow_mut();
+            state.decrypt_calls.push((key, *tag, ciphertext.to_vec()));
+            state
+                .decrypt_results
+                .pop_front()
+                .unwrap_or((true, ciphertext.len()))
+        }
+    }
+
+    struct FakeHidRead {
+        ok: bool,
+        error: u32,
+        bytes: Vec<u8>,
+        reported: Option<u32>,
+        completion: Option<(bool, u32, u32)>,
+    }
+
+    struct FakeHidWrite {
+        result: (bool, u32, u32),
+        completion: Option<(bool, u32, u32)>,
+    }
+
+    #[derive(Default)]
+    struct FakeHidState {
+        sets: VecDeque<(HDEVINFO, u32)>,
+        closed_sets: Vec<HDEVINFO>,
+        enumerations: VecDeque<bool>,
+        detail_sizes: VecDeque<u32>,
+        interface_details: VecDeque<(bool, Option<Vec<u16>>)>,
+        create_files: VecDeque<(usize, u32)>,
+        create_file_calls: Vec<(String, u32, u32, u32)>,
+        closed_handles: Vec<usize>,
+        attributes: VecDeque<(bool, u16, u16)>,
+        preparsed: VecDeque<bool>,
+        caps: VecDeque<(bool, HIDP_CAPS)>,
+        freed_preparsed: Vec<usize>,
+        serials: VecDeque<Vec<u16>>,
+        input_buffers: VecDeque<(bool, u32)>,
+        events: VecDeque<(usize, u32)>,
+        reset_results: VecDeque<bool>,
+        reads: VecDeque<FakeHidRead>,
+        writes: VecDeque<FakeHidWrite>,
+        completions: VecDeque<(bool, u32, u32)>,
+        wait_results: VecDeque<bool>,
+        reset_events: Vec<usize>,
+        wait_calls: Vec<(usize, u32)>,
+        canceled: Vec<(usize, usize)>,
+        write_calls: Vec<(usize, Vec<u8>)>,
+        close_calls_ordered: Vec<usize>,
+    }
+
+    #[derive(Clone)]
+    struct FakeHidSystemApi {
+        state: Rc<RefCell<FakeHidState>>,
+    }
+
+    impl HidSystemApi for FakeHidSystemApi {
+        fn open_set(&self) -> (HDEVINFO, u32) {
+            self.state.borrow_mut().sets.pop_front().unwrap_or((-1, 0))
+        }
+
+        fn close_set(&self, set: HDEVINFO) {
+            self.state.borrow_mut().closed_sets.push(set);
+        }
+
+        fn enumerate_interface(
+            &self,
+            _set: HDEVINFO,
+            _member: u32,
+            _interface: *mut SP_DEVICE_INTERFACE_DATA,
+        ) -> bool {
+            self.state
+                .borrow_mut()
+                .enumerations
+                .pop_front()
+                .unwrap_or(false)
+        }
+
+        fn detail_size(&self, _set: HDEVINFO, _interface: &SP_DEVICE_INTERFACE_DATA) -> u32 {
+            self.state
+                .borrow_mut()
+                .detail_sizes
+                .pop_front()
+                .unwrap_or(0)
+        }
+
+        fn interface_detail(
+            &self,
+            _set: HDEVINFO,
+            _interface: &SP_DEVICE_INTERFACE_DATA,
+            detail: *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W,
+            needed: u32,
+        ) -> bool {
+            let (ok, words) = self
+                .state
+                .borrow_mut()
+                .interface_details
+                .pop_front()
+                .unwrap_or((false, None));
+            if ok && let Some(words) = words {
+                let offset = std::mem::offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath);
+                let bytes = needed as usize;
+                let detail = detail.cast::<u8>();
+                for (index, word) in words.into_iter().enumerate() {
+                    let at = offset + index * std::mem::size_of::<u16>();
+                    if at + std::mem::size_of::<u16>() <= bytes {
+                        unsafe {
+                            ptr::write_unaligned(detail.add(at).cast::<u16>(), word);
+                        }
+                    }
+                }
+            }
+            ok
+        }
+
+        fn create_file(&self, path: &str, access: u32, share: u32, flags: u32) -> (HANDLE, u32) {
+            let mut state = self.state.borrow_mut();
+            state
+                .create_file_calls
+                .push((path.to_owned(), access, share, flags));
+            let (handle, error) = state
+                .create_files
+                .pop_front()
+                .unwrap_or((INVALID_HANDLE_VALUE as usize, 0));
+            (handle as HANDLE, error)
+        }
+
+        fn close_handle(&self, handle: HANDLE) {
+            let mut state = self.state.borrow_mut();
+            state.closed_handles.push(handle as usize);
+            state.close_calls_ordered.push(handle as usize);
+        }
+
+        fn attributes(&self, _handle: HANDLE) -> (bool, u16, u16) {
+            self.state
+                .borrow_mut()
+                .attributes
+                .pop_front()
+                .unwrap_or((false, 0, 0))
+        }
+
+        fn get_preparsed(&self, _handle: HANDLE, output: *mut PHIDP_PREPARSED_DATA) -> bool {
+            let ok = self
+                .state
+                .borrow_mut()
+                .preparsed
+                .pop_front()
+                .unwrap_or(false);
+            unsafe {
+                *output = if ok { 0x55 as PHIDP_PREPARSED_DATA } else { 0 };
+            }
+            ok
+        }
+
+        fn get_caps(&self, _preparsed: PHIDP_PREPARSED_DATA, output: *mut HIDP_CAPS) -> bool {
+            let (ok, caps) = self
+                .state
+                .borrow_mut()
+                .caps
+                .pop_front()
+                .unwrap_or((false, HIDP_CAPS::default()));
+            unsafe {
+                *output = caps;
+            }
+            ok
+        }
+
+        fn free_preparsed(&self, preparsed: PHIDP_PREPARSED_DATA) {
+            self.state
+                .borrow_mut()
+                .freed_preparsed
+                .push(preparsed as usize);
+        }
+
+        fn serial(&self, _handle: HANDLE) -> Vec<u16> {
+            self.state
+                .borrow_mut()
+                .serials
+                .pop_front()
+                .unwrap_or_default()
+        }
+
+        fn set_input_buffers(&self, _handle: HANDLE, _count: u32) -> (bool, u32) {
+            self.state
+                .borrow_mut()
+                .input_buffers
+                .pop_front()
+                .unwrap_or((true, 0))
+        }
+
+        fn create_event(&self) -> (HANDLE, u32) {
+            let (event, error) = self.state.borrow_mut().events.pop_front().unwrap_or((0, 0));
+            (event as HANDLE, error)
+        }
+
+        fn reset_event(&self, event: HANDLE) -> bool {
+            let mut state = self.state.borrow_mut();
+            state.reset_events.push(event as usize);
+            state.reset_results.pop_front().unwrap_or(true)
+        }
+
+        fn read_file(
+            &self,
+            _handle: HANDLE,
+            buffer: &mut [u8],
+            _overlapped: *mut OVERLAPPED,
+        ) -> (bool, u32) {
+            let mut state = self.state.borrow_mut();
+            let Some(read) = state.reads.pop_front() else {
+                return (false, 0);
+            };
+            let copied = read.bytes.len().min(buffer.len());
+            buffer[..copied].copy_from_slice(&read.bytes[..copied]);
+            if read.ok || read.error == ERROR_IO_PENDING {
+                state.completions.push_back(read.completion.unwrap_or((
+                    true,
+                    read.reported.unwrap_or(read.bytes.len() as u32),
+                    0,
+                )));
+            }
+            (read.ok, read.error)
+        }
+
+        fn wait_event(&self, event: HANDLE, timeout_ms: u32) -> bool {
+            let mut state = self.state.borrow_mut();
+            state.wait_calls.push((event as usize, timeout_ms));
+            state.wait_results.pop_front().unwrap_or(false)
+        }
+
+        fn overlapped_result(
+            &self,
+            _handle: HANDLE,
+            _overlapped: &mut OVERLAPPED,
+            _wait: bool,
+        ) -> (bool, u32, u32) {
+            self.state
+                .borrow_mut()
+                .completions
+                .pop_front()
+                .unwrap_or((false, 0, 6))
+        }
+
+        fn cancel_io(&self, handle: HANDLE, overlapped: &OVERLAPPED) {
+            self.state
+                .borrow_mut()
+                .canceled
+                .push((handle as usize, overlapped as *const OVERLAPPED as usize));
+        }
+
+        fn write_file(
+            &self,
+            handle: HANDLE,
+            bytes: &[u8],
+            _overlapped: &mut OVERLAPPED,
+        ) -> (bool, u32, u32) {
+            let mut state = self.state.borrow_mut();
+            state.write_calls.push((handle as usize, bytes.to_vec()));
+            let Some(write) = state.writes.pop_front() else {
+                return (false, 0, 0);
+            };
+            if !write.result.0 && write.result.1 == ERROR_IO_PENDING {
+                state.completions.push_back(write.completion.unwrap_or((
+                    true,
+                    bytes.len() as u32,
+                    0,
+                )));
+            }
+            write.result
+        }
+    }
+
+    type FakeClipboardParts = (
+        WinClipboard,
+        Rc<RefCell<FakeClipboardState>>,
+        Rc<RefCell<FakeGlobalMemoryApi>>,
+        Rc<RefCell<Vec<String>>>,
+    );
+
+    fn fake_clipboard(configure: impl FnOnce(&mut FakeClipboardState)) -> FakeClipboardParts {
+        let mut state = FakeClipboardState {
+            png_format: 0xC001,
+            ..FakeClipboardState::default()
+        };
+        configure(&mut state);
+        let clipboard_state = Rc::new(RefCell::new(state));
+        let clipboard_api = Rc::new(FakeClipboardApi {
+            state: Rc::clone(&clipboard_state),
+        });
+        let memory_state = Rc::new(RefCell::new(FakeGlobalMemoryApi::default()));
+        let memory: Rc<RefCell<Box<dyn GlobalMemoryApi>>> = Rc::new(RefCell::new(Box::new(
+            SharedGlobalMemoryApi(Rc::clone(&memory_state)),
+        )));
+        let messages = Rc::new(RefCell::new(Vec::new()));
+        let logged = Rc::clone(&messages);
+        let clipboard = WinClipboard::with_platform(
+            ptr::null_mut(),
+            clipboard_api,
+            memory,
+            Arc::new(EmptyClipboardRead),
+            Rc::new(ImmediateClipboardReadSpawner),
+            move |message| logged.borrow_mut().push(message.to_owned()),
+        );
+        (clipboard, clipboard_state, memory_state, messages)
+    }
+
+    fn fake_hid_interface(path: &str) -> HidInterface {
+        HidInterface {
+            path: path.to_owned(),
+            serial: "serial".to_owned(),
+            vendor_id: 0x1209,
+            product_id: 0xD35C,
+            usage_page: 0xFF00,
+            usage: 0x20,
+            input_report_bytes: 65,
+            output_report_bytes: 65,
+        }
+    }
+
+    fn hid_detail_words(path: &str, nul: bool) -> Vec<u16> {
+        path.encode_utf16().chain(nul.then_some(0)).collect()
+    }
+
+    fn hid_detail_size(words: usize) -> u32 {
+        (std::mem::offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath)
+            + words * std::mem::size_of::<u16>()) as u32
+    }
+
+    fn fake_hid_caps() -> HIDP_CAPS {
+        HIDP_CAPS {
+            UsagePage: 0xFF00,
+            Usage: 0x20,
+            InputReportByteLength: 65,
+            OutputReportByteLength: 65,
+            ..HIDP_CAPS::default()
+        }
+    }
+
+    fn open_fake_hid_channel(
+        configure: impl FnOnce(&mut FakeHidState),
+    ) -> (
+        WinHidBackend,
+        Box<dyn HidChannel>,
+        Rc<RefCell<FakeHidState>>,
+    ) {
+        let mut state = FakeHidState {
+            create_files: VecDeque::from([(100, 0)]),
+            events: VecDeque::from([(10, 0)]),
+            ..FakeHidState::default()
+        };
+        configure(&mut state);
+        let state = Rc::new(RefCell::new(state));
+        let mut backend = WinHidBackend::with_api(Rc::new(FakeHidSystemApi {
+            state: Rc::clone(&state),
+        }));
+        let channel = backend
+            .open(&fake_hid_interface(r"\?\hid#channel"))
+            .expect("the fake channel opens");
+        (backend, channel, state)
+    }
+
+    fn tiny_dib(pixel: [u8; 4]) -> Vec<u8> {
+        let mut dib = vec![0u8; 44];
+        dib[0..4].copy_from_slice(&40u32.to_ne_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_ne_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_ne_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_ne_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_ne_bytes());
+        dib[16..20].copy_from_slice(&BI_RGB.to_ne_bytes());
+        dib[40..44].copy_from_slice(&pixel);
+        dib
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        crate::clipboard_image::dib_to_png(&tiny_dib([0x10, 0x20, 0x30, 0xff]))
+            .expect("the fixture DIB is valid")
+    }
+
+    fn temporary_path(label: &str) -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        std::env::temp_dir().join(format!(
+            "deskhop-windows-adapters-{}-{}-{label}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn token_storage(sid: usize) -> Vec<u8> {
+        let mut label: TOKEN_MANDATORY_LABEL = unsafe { std::mem::zeroed() };
+        label.Label.Sid = sid as PSID;
+        unsafe {
+            std::slice::from_raw_parts(
+                (&label as *const TOKEN_MANDATORY_LABEL).cast::<u8>(),
+                std::mem::size_of::<TOKEN_MANDATORY_LABEL>(),
+            )
+            .to_vec()
         }
     }
 
@@ -2368,6 +4005,1520 @@ mod tests {
     }
 
     #[test]
+    fn text_writes_retry_the_clipboard_and_transfer_the_owned_wide_block() {
+        let (mut clipboard, clipboard_state, memory, messages) = fake_clipboard(|state| {
+            state.open_results.extend([false, true]);
+            state.sequence = 42;
+        });
+
+        let result = clipboard.write_text(b"hi");
+
+        assert_eq!(result, ClipboardWriteResult::accepted(42));
+        let state = clipboard_state.borrow();
+        assert_eq!(state.opens.len(), 2);
+        assert_eq!(state.sleeps, vec![10]);
+        assert_eq!(state.empties, 1);
+        assert_eq!(state.closes, 1);
+        assert_eq!(state.set_calls.len(), 1);
+        assert_eq!(state.set_calls[0].0, FORMAT_TEXT);
+        let block = state.set_calls[0].1;
+        assert_eq!(
+            memory.borrow().bytes(block as HANDLE),
+            Some(&[b'h', 0, b'i', 0, 0, 0][..])
+        );
+        assert!(memory.borrow().freed.is_empty());
+        assert_eq!(
+            messages.borrow().as_slice(),
+            &["the clipboard took 2 attempts to open".to_owned()]
+        );
+    }
+
+    #[test]
+    fn failed_text_writes_release_their_block_and_report_the_failure_stage() {
+        let (mut allocation_failed, _, allocation_memory, allocation_messages) =
+            fake_clipboard(|_| {});
+        allocation_memory.borrow_mut().fail_allocation = true;
+        assert_eq!(
+            allocation_failed.write_text(b"abc"),
+            ClipboardWriteResult::rejected()
+        );
+        assert!(allocation_memory.borrow().freed.is_empty());
+        assert_eq!(
+            allocation_messages.borrow().as_slice(),
+            &[
+                "a payload of 3 bytes would not convert to wide text; nothing was written"
+                    .to_owned()
+            ]
+        );
+
+        let (mut clipboard_blocked, blocked_state, blocked_memory, blocked_messages) =
+            fake_clipboard(|state| {
+                state.open_results.extend([false; 5]);
+            });
+        assert_eq!(
+            clipboard_blocked.write_text(b"abc"),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(blocked_state.borrow().opens.len(), 5);
+        assert_eq!(blocked_state.borrow().sleeps, vec![10, 20, 40, 80]);
+        assert_eq!(blocked_memory.borrow().freed, vec![1]);
+        assert_eq!(
+            blocked_messages.borrow().as_slice(),
+            &[
+                "another program held the clipboard open through 5 attempts".to_owned(),
+                "the content arrived but the clipboard would not open; it was not written"
+                    .to_owned(),
+            ]
+        );
+
+        let (mut clipboard_refused, refused_state, refused_memory, refused_messages) =
+            fake_clipboard(|state| {
+                state.set_results.push_back(false);
+            });
+        assert_eq!(
+            clipboard_refused.write_text(b"abc"),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(refused_state.borrow().empties, 1);
+        assert_eq!(refused_state.borrow().closes, 1);
+        assert_eq!(refused_memory.borrow().freed, vec![1]);
+        assert_eq!(
+            refused_messages.borrow().as_slice(),
+            &["the clipboard refused an arriving payload; it is now empty".to_owned()]
+        );
+    }
+
+    #[test]
+    fn image_writes_publish_complete_or_partial_sets_and_release_refused_blocks() {
+        let png = tiny_png();
+
+        let (mut complete, complete_state, complete_memory, complete_messages) =
+            fake_clipboard(|state| state.sequence = 77);
+        assert_eq!(
+            complete.write_image(&png, Some(77)),
+            ClipboardWriteResult::accepted(77)
+        );
+        assert_eq!(
+            complete_state
+                .borrow()
+                .set_calls
+                .iter()
+                .map(|call| call.0)
+                .collect::<Vec<_>>(),
+            vec![0xC001, FORMAT_DIBV5, FORMAT_DIB]
+        );
+        assert_eq!(complete_memory.borrow().allocation_sizes.len(), 3);
+        assert!(complete_memory.borrow().freed.is_empty());
+        assert_eq!(complete_state.borrow().closes, 1);
+        assert!(
+            complete_messages
+                .borrow()
+                .last()
+                .is_some_and(|message| message.contains("CF_DIBV5=yes CF_DIB=yes"))
+        );
+
+        let (mut partial, partial_state, partial_memory, _) = fake_clipboard(|state| {
+            state.sequence = 88;
+            state.set_results.extend([true, false, true]);
+        });
+        assert_eq!(
+            partial.write_image(&png, Some(88)),
+            ClipboardWriteResult::partial(88)
+        );
+        assert_eq!(partial_memory.borrow().freed, vec![2]);
+        assert_eq!(partial_state.borrow().closes, 1);
+
+        let (mut refused, refused_state, refused_memory, refused_messages) =
+            fake_clipboard(|state| state.set_results.push_back(false));
+        assert_eq!(
+            refused.write_image(&png, None),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(refused_state.borrow().set_calls.len(), 1);
+        assert_eq!(refused_memory.borrow().freed, vec![1, 2, 3]);
+        assert_eq!(
+            refused_messages.borrow().last().map(String::as_str),
+            Some("the clipboard refused an arriving image; it is now empty")
+        );
+
+        let (mut stale, stale_state, stale_memory, stale_messages) =
+            fake_clipboard(|state| state.sequence = 9);
+        assert_eq!(
+            stale.write_image(&png, Some(8)),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(stale_state.borrow().closes, 1);
+        assert!(stale_state.borrow().set_calls.is_empty());
+        assert_eq!(stale_memory.borrow().freed, vec![1, 2, 3]);
+        assert_eq!(
+            stale_messages.borrow().last().map(String::as_str),
+            Some("a prefetched image was discarded because a newer Windows copy exists")
+        );
+
+        let (mut malformed, malformed_state, malformed_memory, malformed_messages) =
+            fake_clipboard(|_| {});
+        assert_eq!(
+            malformed.write_image(b"not a png", None),
+            ClipboardWriteResult::rejected()
+        );
+        assert!(malformed_state.borrow().opens.is_empty());
+        assert_eq!(malformed_memory.borrow().allocation_sizes, vec![9]);
+        assert_eq!(malformed_memory.borrow().freed, vec![1]);
+        assert_eq!(
+            malformed_messages.borrow().as_slice(),
+            &[
+                "an arriving image could not build PNG, CF_DIBV5, and CF_DIB; nothing was written"
+                    .to_owned()
+            ]
+        );
+
+        let (mut no_png_format, no_png_state, no_png_memory, _) =
+            fake_clipboard(|state| state.png_format = 0);
+        assert_eq!(
+            no_png_format.write_image(&png, None),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(no_png_memory.borrow().allocation_sizes.len(), 2);
+        assert_eq!(no_png_memory.borrow().freed, vec![1, 2]);
+        assert!(no_png_state.borrow().opens.is_empty());
+    }
+
+    #[test]
+    fn bundles_publish_available_formats_and_fall_back_to_either_usable_part() {
+        let png = tiny_png();
+
+        let (mut complete, complete_state, complete_memory, complete_messages) =
+            fake_clipboard(|state| state.sequence = 61);
+        assert_eq!(
+            complete.write_bundle(b"hello", &png),
+            ClipboardWriteResult::accepted(61)
+        );
+        assert_eq!(
+            complete_state
+                .borrow()
+                .set_calls
+                .iter()
+                .map(|call| call.0)
+                .collect::<Vec<_>>(),
+            vec![FORMAT_TEXT, 0xC001, FORMAT_DIBV5, FORMAT_DIB]
+        );
+        assert_eq!(complete_memory.borrow().allocation_sizes.len(), 4);
+        assert!(complete_memory.borrow().freed.is_empty());
+        assert_eq!(
+            complete_messages.borrow().last().map(String::as_str),
+            Some("published arriving bundle: CF_UNICODETEXT=yes PNG=yes CF_DIBV5=yes CF_DIB=yes")
+        );
+
+        let (mut partial, partial_state, partial_memory, _) = fake_clipboard(|state| {
+            state.sequence = 62;
+            state.set_results.extend([false, true, false, true]);
+        });
+        assert_eq!(
+            partial.write_bundle(b"hello", &png),
+            ClipboardWriteResult::accepted(62)
+        );
+        assert_eq!(partial_memory.borrow().freed, vec![1, 3]);
+        assert_eq!(partial_state.borrow().set_calls.len(), 4);
+
+        let (mut nothing, nothing_state, nothing_memory, _) = fake_clipboard(|state| {
+            state.sequence = 63;
+            state.set_results.extend([false; 4]);
+        });
+        assert_eq!(
+            nothing.write_bundle(b"hello", &png),
+            ClipboardWriteResult::partial(63)
+        );
+        assert_eq!(nothing_memory.borrow().freed, vec![1, 2, 3, 4]);
+        assert_eq!(nothing_state.borrow().closes, 1);
+
+        let (mut blocked, blocked_state, blocked_memory, blocked_messages) =
+            fake_clipboard(|state| state.open_results.extend([false; 5]));
+        assert_eq!(
+            blocked.write_bundle(b"hello", &png),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(blocked_state.borrow().opens.len(), 5);
+        assert_eq!(blocked_memory.borrow().freed, vec![1, 2, 3, 4]);
+        assert_eq!(
+            blocked_messages.borrow().last().map(String::as_str),
+            Some("a bundle arrived but the clipboard would not open; it was not written")
+        );
+
+        let (mut text_only, text_state, text_memory, text_messages) =
+            fake_clipboard(|state| state.sequence = 64);
+        assert_eq!(
+            text_only.write_bundle(b"hello", b"not a png"),
+            ClipboardWriteResult::accepted(64)
+        );
+        assert_eq!(text_memory.borrow().freed, vec![1, 2]);
+        assert_eq!(
+            text_state
+                .borrow()
+                .set_calls
+                .iter()
+                .map(|call| call.0)
+                .collect::<Vec<_>>(),
+            vec![FORMAT_TEXT]
+        );
+        assert_eq!(
+            text_messages.borrow().first().map(String::as_str),
+            Some(
+                "an arriving bundle's picture could not build PNG, CF_DIBV5, and CF_DIB; its text is written alone"
+            )
+        );
+
+        let (mut image_only, image_state, image_memory, image_messages) =
+            fake_clipboard(|state| state.sequence = 65);
+        assert_eq!(
+            image_only.write_bundle(&[], &png),
+            ClipboardWriteResult::accepted(65)
+        );
+        assert_eq!(image_memory.borrow().freed, vec![1, 2, 3]);
+        assert_eq!(image_state.borrow().set_calls.len(), 3);
+        assert_eq!(
+            image_messages.borrow().first().map(String::as_str),
+            Some(
+                "an arriving bundle's text would not convert to wide text; its picture is written alone"
+            )
+        );
+
+        let (mut no_registered_png, no_png_state, no_png_memory, _) = fake_clipboard(|state| {
+            state.png_format = 0;
+            state.sequence = 66;
+        });
+        assert_eq!(
+            no_registered_png.write_bundle(b"hello", &png),
+            ClipboardWriteResult::accepted(66)
+        );
+        assert_eq!(no_png_memory.borrow().freed, vec![1, 2, 3]);
+        assert_eq!(
+            no_png_state
+                .borrow()
+                .set_calls
+                .iter()
+                .map(|call| call.0)
+                .collect::<Vec<_>>(),
+            vec![FORMAT_TEXT]
+        );
+    }
+
+    #[test]
+    fn file_writes_validate_allocation_open_and_clipboard_refusal() {
+        let paths = [
+            PathBuf::from(r"C:\drop\one.txt"),
+            PathBuf::from(r"C:\drop\two.txt"),
+        ];
+
+        let (mut empty, empty_state, _, _) = fake_clipboard(|_| {});
+        assert_eq!(empty.write_files(&[]), ClipboardWriteResult::rejected());
+        assert!(empty_state.borrow().opens.is_empty());
+
+        let (mut allocation_failed, _, allocation_memory, allocation_messages) =
+            fake_clipboard(|_| {});
+        allocation_memory.borrow_mut().fail_allocation = true;
+        assert_eq!(
+            allocation_failed.write_files(&paths),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(
+            allocation_messages.borrow().as_slice(),
+            &["a file list could not be allocated".to_owned()]
+        );
+
+        let (mut blocked, blocked_state, blocked_memory, blocked_messages) =
+            fake_clipboard(|state| state.open_results.extend([false; 5]));
+        assert_eq!(
+            blocked.write_files(&paths),
+            ClipboardWriteResult::rejected()
+        );
+        assert_eq!(blocked_state.borrow().opens.len(), 5);
+        assert_eq!(blocked_memory.borrow().freed, vec![1]);
+        assert_eq!(
+            blocked_messages.borrow().as_slice(),
+            &[
+                "another program held the clipboard open through 5 attempts".to_owned(),
+                "the clipboard would not open for 2 arriving file(s); they are on disk but cannot be pasted"
+                    .to_owned(),
+            ]
+        );
+
+        let (mut refused, refused_state, refused_memory, refused_messages) =
+            fake_clipboard(|state| {
+                state.sequence = 73;
+                state.set_results.push_back(false);
+            });
+        assert_eq!(
+            refused.write_files(&paths),
+            ClipboardWriteResult::partial(73)
+        );
+        assert_eq!(refused_state.borrow().set_calls[0].0, FORMAT_HDROP);
+        assert_eq!(refused_memory.borrow().freed, vec![1]);
+        assert_eq!(refused_state.borrow().closes, 1);
+        assert_eq!(
+            refused_messages.borrow().as_slice(),
+            &["the clipboard refused a list of 2 arriving file(s)".to_owned()]
+        );
+
+        let (mut accepted, accepted_state, accepted_memory, accepted_messages) =
+            fake_clipboard(|state| state.sequence = 74);
+        assert_eq!(
+            accepted.write_files(&paths),
+            ClipboardWriteResult::accepted(74)
+        );
+        assert_eq!(accepted_state.borrow().set_calls.len(), 1);
+        assert!(accepted_memory.borrow().freed.is_empty());
+        assert_eq!(
+            accepted_messages.borrow().as_slice(),
+            &["2 file(s) written and put on the clipboard".to_owned()]
+        );
+    }
+
+    #[test]
+    fn lazy_file_providers_report_growth_shrink_and_errors_without_partial_payloads() {
+        let (clipboard, _, _, messages) = fake_clipboard(|_| {});
+        let file = |name: &str, size: u64| WinClipboardFile {
+            path: PathBuf::from(name),
+            entry: crate::clip::FileEntry {
+                name: name.to_owned(),
+                size,
+            },
+        };
+        let read = |file: WinClipboardFile| WinClipboardRead {
+            notes: Vec::new(),
+            sequence: 1,
+            owner: 2,
+            has_text: false,
+            has_image: false,
+            files: vec![file],
+            text: Vec::new(),
+            image: Vec::new(),
+        };
+
+        let mut grew = clipboard.finish_read_with(read(file("grew.bin", 3)), |_, _, output| {
+            output.extend_from_slice(b"abc");
+            FileReadResult {
+                outcome: FileReadOutcome::Read,
+                size_now: 4,
+                error: None,
+            }
+        });
+        let mut payload = b"stale".to_vec();
+        assert!(grew.read_files.as_mut().expect("files are lazy")(
+            &mut payload
+        ));
+        assert_eq!(payload, b"abc");
+
+        let mut unchanged =
+            clipboard.finish_read_with(read(file("same.bin", 3)), |_, _, output| {
+                output.extend_from_slice(b"xyz");
+                FileReadResult {
+                    outcome: FileReadOutcome::Read,
+                    size_now: 3,
+                    error: None,
+                }
+            });
+        payload.clear();
+        assert!(unchanged.read_files.as_mut().expect("files are lazy")(
+            &mut payload
+        ));
+        assert_eq!(payload, b"xyz");
+
+        for (name, outcome, error, expected) in [
+            (
+                "shrank.bin",
+                FileReadOutcome::Shrank,
+                None,
+                "shrank.bin is 2 bytes now and 9 were offered; it shrank since the copy, so the transfer was abandoned",
+            ),
+            (
+                "open.bin",
+                FileReadOutcome::OpenFailed,
+                Some(5),
+                "open.bin: open failed, error 5",
+            ),
+            (
+                "read.bin",
+                FileReadOutcome::ReadFailed,
+                Some(6),
+                "read.bin: read failed, error 6",
+            ),
+        ] {
+            let mut copy =
+                clipboard.finish_read_with(read(file(name, 9)), move |_, _, _| FileReadResult {
+                    outcome,
+                    size_now: 2,
+                    error,
+                });
+            payload.clear();
+            assert!(!copy.read_files.as_mut().expect("files are lazy")(
+                &mut payload
+            ));
+            assert!(payload.is_empty());
+            assert_eq!(messages.borrow().last().map(String::as_str), Some(expected));
+        }
+
+        assert_eq!(
+            messages.borrow().first().map(String::as_str),
+            Some("grew.bin grew by 1 bytes since the copy; the offered length was sent")
+        );
+    }
+
+    #[test]
+    fn snapshots_keep_generation_notes_and_text_consistent_with_the_locked_formats() {
+        let bitmap_state = Rc::new(RefCell::new(FakeBitmapState::default()));
+        let bitmap = FakeBitmapApi {
+            state: bitmap_state,
+        };
+
+        let (_, empty_state, empty_memory, _) = fake_clipboard(|_| {});
+        let empty_api = FakeClipboardApi {
+            state: Rc::clone(&empty_state),
+        };
+        let empty = read_clipboard_snapshot_with(
+            &empty_api,
+            &mut *empty_memory.borrow_mut(),
+            &bitmap,
+            0xC001,
+            true,
+        );
+        assert!(empty_state.borrow().opens.is_empty());
+        assert!(!empty.has_text && !empty.has_image && empty.files.is_empty());
+
+        let (_, blocked_state, blocked_memory, _) = fake_clipboard(|state| {
+            state.available.insert(FORMAT_TEXT, true);
+            state.open_results.extend([false; 5]);
+        });
+        let blocked_api = FakeClipboardApi {
+            state: Rc::clone(&blocked_state),
+        };
+        let blocked = read_clipboard_snapshot_with(
+            &blocked_api,
+            &mut *blocked_memory.borrow_mut(),
+            &bitmap,
+            0xC001,
+            true,
+        );
+        assert_eq!(
+            blocked.notes,
+            vec!["another program held the clipboard open through 5 attempts".to_owned()]
+        );
+        assert!(!blocked.has_text);
+        assert_eq!(blocked_state.borrow().closes, 0);
+
+        let (_, vanished_state, vanished_memory, _) = fake_clipboard(|state| {
+            state
+                .available_results
+                .entry(FORMAT_TEXT)
+                .or_default()
+                .extend([true, false]);
+            state.sequence = 11;
+            state.owner = 12;
+        });
+        let vanished_api = FakeClipboardApi {
+            state: Rc::clone(&vanished_state),
+        };
+        let vanished = read_clipboard_snapshot_with(
+            &vanished_api,
+            &mut *vanished_memory.borrow_mut(),
+            &bitmap,
+            0xC001,
+            true,
+        );
+        assert_eq!((vanished.sequence, vanished.owner), (11, 12));
+        assert!(!vanished.has_text && !vanished.has_image && vanished.files.is_empty());
+        assert_eq!(vanished_state.borrow().closes, 1);
+
+        let (_, text_state, text_memory, _) = fake_clipboard(|state| {
+            state.available.insert(FORMAT_TEXT, true);
+            state.open_results.extend([false, true]);
+            state.sequence = 21;
+            state.owner = 22;
+        });
+        let text_handle = text_memory.borrow_mut().insert(&[b'h', 0, b'i', 0, 0, 0]);
+        text_state
+            .borrow_mut()
+            .data
+            .insert(FORMAT_TEXT, text_handle);
+        let text_api = FakeClipboardApi {
+            state: Rc::clone(&text_state),
+        };
+        let text = read_clipboard_snapshot_with(
+            &text_api,
+            &mut *text_memory.borrow_mut(),
+            &bitmap,
+            0xC001,
+            true,
+        );
+        assert_eq!(text.text, b"hi");
+        assert!(text.has_text);
+        assert!(!text.has_image);
+        assert_eq!(
+            text.notes,
+            vec!["the clipboard took 2 attempts to open".to_owned()]
+        );
+        assert_eq!(text_state.borrow().opens.len(), 2);
+        assert_eq!(text_state.borrow().sleeps, vec![10]);
+        assert_eq!(text_state.borrow().closes, 1);
+    }
+
+    #[test]
+    fn snapshots_read_registered_png_exactly_and_record_its_source() {
+        let png = tiny_png();
+        let (_, state, memory, _) = fake_clipboard(|state| {
+            state.available.insert(0xC001, true);
+            state.sequence = 31;
+            state.owner = 32;
+        });
+        let handle = memory.borrow_mut().insert(&png);
+        state.borrow_mut().data.insert(0xC001, handle);
+        let api = FakeClipboardApi {
+            state: Rc::clone(&state),
+        };
+        let bitmap_state = Rc::new(RefCell::new(FakeBitmapState::default()));
+        let bitmap = FakeBitmapApi {
+            state: bitmap_state,
+        };
+
+        let read =
+            read_clipboard_snapshot_with(&api, &mut *memory.borrow_mut(), &bitmap, 0xC001, false);
+
+        assert_eq!(read.image, png);
+        assert!(read.has_image);
+        assert!(!read.has_text);
+        assert_eq!(
+            read.notes,
+            vec!["captured image from registered PNG".to_owned()]
+        );
+        assert_eq!((read.sequence, read.owner), (31, 32));
+        assert_eq!(state.borrow().closes, 1);
+    }
+
+    #[test]
+    fn snapshots_filter_non_files_and_keep_lazy_provider_boundaries() {
+        let root = temporary_path("snapshot-files");
+        std::fs::create_dir_all(&root).expect("the temporary directory is created");
+        let kept = root.join("kept.txt");
+        let missing = root.join("missing.txt");
+        std::fs::write(&kept, b"abc").expect("the temporary file is written");
+
+        let mut drop_items = vec![
+            FakeDropItem {
+                path: Vec::new(),
+                length: Some(0),
+                written: None,
+            },
+            FakeDropItem {
+                path: "unreadable".encode_utf16().collect(),
+                length: None,
+                written: Some(0),
+            },
+            FakeDropItem::path(&missing.to_string_lossy()),
+            FakeDropItem::path(&root.to_string_lossy()),
+            FakeDropItem::path(&kept.to_string_lossy()),
+        ];
+        assert!(drop_items[0].path.is_empty());
+        let mut state = FakeClipboardState {
+            png_format: 0xC001,
+            ..FakeClipboardState::default()
+        };
+        state.available.insert(FORMAT_HDROP, true);
+        state.data.insert(FORMAT_HDROP, 1 as HANDLE);
+        state.drop_items = std::mem::take(&mut drop_items);
+        let state = Rc::new(RefCell::new(state));
+        let api = FakeClipboardApi {
+            state: Rc::clone(&state),
+        };
+        let memory = Rc::new(RefCell::new(FakeGlobalMemoryApi::default()));
+        let bitmap_state = Rc::new(RefCell::new(FakeBitmapState::default()));
+        let bitmap = FakeBitmapApi {
+            state: bitmap_state,
+        };
+        let (clipboard, _, _, messages) = fake_clipboard(|_| {});
+
+        let read =
+            read_clipboard_snapshot_with(&api, &mut *memory.borrow_mut(), &bitmap, 0xC001, true);
+
+        assert_eq!(read.files.len(), 1);
+        assert_eq!(read.files[0].entry.name, "kept.txt");
+        assert_eq!(read.files[0].entry.size, 3);
+        assert!(read.text.is_empty() && read.image.is_empty());
+        assert!(
+            read.notes
+                .iter()
+                .any(|note| note.starts_with("4 copied item(s) were not ordinary files"))
+        );
+
+        let mut copy = clipboard.finish_read(read);
+        std::fs::write(&kept, b"abcdef").expect("the file grows before lazy read");
+        let mut payload = b"stale".to_vec();
+        assert!(copy.read_files.as_mut().expect("the provider is lazy")(
+            &mut payload
+        ));
+        assert_eq!(payload, b"abc");
+        assert_eq!(
+            messages.borrow().last().map(String::as_str),
+            Some("kept.txt grew by 3 bytes since the copy; the offered length was sent")
+        );
+
+        std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
+    }
+
+    #[test]
+    fn an_image_file_list_prefers_the_native_image_when_every_file_is_an_image() {
+        let root = temporary_path("snapshot-image-file");
+        std::fs::create_dir_all(&root).expect("the temporary directory is created");
+        let image_path = root.join("picture.png");
+        let png = tiny_png();
+        std::fs::write(&image_path, &png).expect("the temporary image is written");
+
+        let (_, state, memory, _) = fake_clipboard(|state| {
+            state.available.insert(FORMAT_HDROP, true);
+            state.available.insert(0xC001, true);
+            state.data.insert(FORMAT_HDROP, 1 as HANDLE);
+            state
+                .drop_items
+                .push(FakeDropItem::path(&image_path.to_string_lossy()));
+        });
+        let png_handle = memory.borrow_mut().insert(&png);
+        state.borrow_mut().data.insert(0xC001, png_handle);
+        let api = FakeClipboardApi {
+            state: Rc::clone(&state),
+        };
+        let bitmap_state = Rc::new(RefCell::new(FakeBitmapState::default()));
+        let bitmap = FakeBitmapApi {
+            state: bitmap_state,
+        };
+
+        let read =
+            read_clipboard_snapshot_with(&api, &mut *memory.borrow_mut(), &bitmap, 0xC001, true);
+
+        assert_eq!(read.files.len(), 1);
+        assert_eq!(read.image, png);
+        assert_eq!(
+            read.notes,
+            vec!["captured image from registered PNG".to_owned()]
+        );
+
+        std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
+    }
+
+    #[test]
+    fn native_image_formats_convert_png_dib_and_bitmap_and_reject_unusable_gdi_results() {
+        let png = tiny_png();
+        let dib = tiny_dib([0x10, 0x20, 0x30, 0xff]);
+        let (_, state, memory, _) = fake_clipboard(|_| {});
+        let png_handle = memory.borrow_mut().insert(&png);
+        let dib_handle = memory.borrow_mut().insert(&dib);
+        {
+            let mut state = state.borrow_mut();
+            state.data.insert(0xC001, png_handle);
+            state.data.insert(FORMAT_DIBV5, dib_handle);
+            state.data.insert(FORMAT_DIB, dib_handle);
+            state.data.insert(FORMAT_BITMAP, 9 as HANDLE);
+        }
+        let api = FakeClipboardApi {
+            state: Rc::clone(&state),
+        };
+        let bitmap_state = Rc::new(RefCell::new(FakeBitmapState {
+            dimensions: (1, 1),
+            dc: 7,
+            lines: 1,
+            pixel: 0xff30_2010,
+            ..FakeBitmapState::default()
+        }));
+        let bitmap = FakeBitmapApi {
+            state: Rc::clone(&bitmap_state),
+        };
+
+        assert_eq!(
+            read_clipboard_image_with(
+                &api,
+                &mut *memory.borrow_mut(),
+                &bitmap,
+                0xC001,
+                ImageFormat::Png
+            ),
+            Some((png.clone(), "registered PNG"))
+        );
+        let registered = read_clipboard_image_with(
+            &api,
+            &mut *memory.borrow_mut(),
+            &bitmap,
+            0xC001,
+            ImageFormat::DibV5,
+        )
+        .expect("CF_DIBV5 converts");
+        assert_eq!(registered.1, "CF_DIBV5");
+        assert!(!registered.0.is_empty());
+        let dib_png = read_clipboard_image_with(
+            &api,
+            &mut *memory.borrow_mut(),
+            &bitmap,
+            0xC001,
+            ImageFormat::Dib,
+        )
+        .expect("CF_DIB converts");
+        assert_eq!(dib_png.1, "CF_DIB");
+        let bitmap_png = read_clipboard_image_with(
+            &api,
+            &mut *memory.borrow_mut(),
+            &bitmap,
+            0xC001,
+            ImageFormat::Bitmap,
+        )
+        .expect("CF_BITMAP converts");
+        assert_eq!(bitmap_png.1, "CF_BITMAP");
+        assert!(!bitmap_png.0.is_empty());
+        assert_eq!(bitmap_state.borrow().deleted, vec![7]);
+        assert_eq!(bitmap_state.borrow().width, 1);
+        assert_eq!(bitmap_state.borrow().height, 1);
+        assert_eq!(
+            read_clipboard_image_with(
+                &api,
+                &mut *memory.borrow_mut(),
+                &bitmap,
+                0xC001,
+                ImageFormat::None
+            ),
+            None
+        );
+
+        let missing = FakeBitmapApi {
+            state: Rc::new(RefCell::new(FakeBitmapState::default())),
+        };
+        assert!(bitmap_to_png_with(ptr::null_mut(), &missing).is_none());
+        assert!(bitmap_to_png_with(9 as HBITMAP, &missing).is_none());
+        missing.state.borrow_mut().dimensions = (1, 1);
+        assert!(bitmap_to_png_with(9 as HBITMAP, &missing).is_none());
+        missing.state.borrow_mut().dc = 7;
+        assert!(bitmap_to_png_with(9 as HBITMAP, &missing).is_none());
+        missing.state.borrow_mut().lines = 1;
+        missing.state.borrow_mut().pixel = 0;
+        missing.state.borrow_mut().dimensions = (i32::MAX, i32::MAX);
+        assert!(bitmap_to_png_with(9 as HBITMAP, &missing).is_none());
+    }
+
+    #[test]
+    fn asynchronous_reads_cover_pending_completion_disconnect_and_spawn_fallback() {
+        let (mut clipboard, _, _, messages) = fake_clipboard(|_| {});
+        let task = Rc::new(RefCell::new(None));
+        clipboard.spawner = Rc::new(DeferredClipboardReadSpawner {
+            task: Rc::clone(&task),
+        });
+
+        assert!(clipboard.begin_read(true).is_none());
+        assert!(clipboard.take_read().is_none());
+        task.borrow_mut().take().expect("the task was deferred")();
+        let completed = clipboard.take_read().expect("the deferred read completed");
+        assert_eq!(completed.sequence, 0);
+        assert!(clipboard.take_read().is_none());
+
+        let (mut disconnected, _, _, disconnected_messages) = fake_clipboard(|_| {});
+        disconnected.spawner = Rc::new(DroppedClipboardReadSpawner);
+        assert!(disconnected.begin_read(false).is_none());
+        assert!(disconnected.take_read().is_some());
+        assert_eq!(
+            disconnected_messages.borrow().as_slice(),
+            &["a clipboard read thread ended without returning a snapshot".to_owned()]
+        );
+
+        let (mut refused, _, _, refused_messages) = fake_clipboard(|_| {});
+        refused.spawner = Rc::new(RefusedClipboardReadSpawner);
+        let inline = refused
+            .begin_read(false)
+            .expect("the read falls back inline");
+        assert_eq!(inline.sequence, 0);
+        assert_eq!(
+            refused_messages.borrow().as_slice(),
+            &["a clipboard read thread could not start; reading inline".to_owned()]
+        );
+        assert!(messages.borrow().is_empty());
+
+        let (sender, receiver) = mpsc::channel();
+        assert!(ThreadClipboardReadSpawner.spawn(Box::new(move || {
+            sender.send(7).expect("the receiver is waiting");
+        })));
+        assert_eq!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("the spawned thread ran"),
+            7
+        );
+    }
+
+    #[test]
+    fn system_clipboard_bitmap_and_snapshot_adapters_use_the_inbox_libraries() {
+        use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleBitmap, DeleteObject};
+
+        let clipboard = SystemClipboardApi;
+        assert_ne!(clipboard.register_png_format(), 0);
+        let _ = clipboard.available(FORMAT_TEXT);
+        let _ = clipboard.data(FORMAT_TEXT);
+        let _ = clipboard.sequence_number();
+        let _ = clipboard.owner();
+        if clipboard.open(ptr::null_mut()) {
+            clipboard.empty();
+            let _ = clipboard.set_data(FORMAT_TEXT, ptr::null_mut());
+            clipboard.close();
+        }
+        clipboard.sleep(0);
+        let _ = clipboard.set_data(FORMAT_TEXT, ptr::null_mut());
+        clipboard.close();
+        let drop = 1 as HANDLE;
+        let _ = clipboard.drop_count(drop);
+        let _ = clipboard.drop_length(drop, 0);
+        let mut path = [0u16; 1];
+        let _ = clipboard.drop_path(drop, 0, &mut path);
+
+        let bitmap_api = SystemBitmapApi;
+        assert_eq!(bitmap_api.dimensions(ptr::null_mut()), (0, 0));
+        let dc = bitmap_api.create_compatible_dc();
+        assert!(!dc.is_null());
+        let bitmap = unsafe { CreateCompatibleBitmap(dc, 1, 1) };
+        assert!(!bitmap.is_null());
+        assert_eq!(bitmap_api.dimensions(bitmap), (1, 1));
+        let mut pixels = [0u8; 4];
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..BITMAPINFOHEADER::default()
+            },
+            ..BITMAPINFO::default()
+        };
+        assert_eq!(
+            bitmap_api.dibits(dc, bitmap, 1, 1, &mut pixels, &mut info),
+            1
+        );
+        assert_eq!(
+            bitmap_api.dibits(
+                ptr::null_mut(),
+                ptr::null_mut(),
+                1,
+                1,
+                &mut pixels,
+                &mut info
+            ),
+            0
+        );
+        unsafe {
+            DeleteObject(bitmap.cast());
+        }
+        bitmap_api.delete_dc(dc);
+
+        let read = SystemClipboardRead.read(0, false);
+        assert_eq!(read.files.len(), 0);
+    }
+
+    #[test]
+    fn named_mutex_handles_failure_existing_ownership_and_idempotent_release() {
+        let state = Rc::new(RefCell::new(FakeMutexState {
+            results: VecDeque::from([(0, 5), (11, ERROR_ALREADY_EXISTS), (12, 0)]),
+            ..FakeMutexState::default()
+        }));
+        let api = Rc::new(FakeMutexApi {
+            state: Rc::clone(&state),
+        });
+        let mut lock = NamedMutexLock::with_api(api);
+
+        assert_eq!(
+            lock.try_acquire("failed"),
+            Err("CreateMutexW failed with Win32 error 5".to_owned())
+        );
+        assert_eq!(lock.try_acquire("existing"), Ok(false));
+        assert_eq!(state.borrow().closed, vec![11]);
+        assert_eq!(lock.try_acquire("owned"), Ok(true));
+        assert_eq!(lock.try_acquire("ignored"), Ok(false));
+        assert_eq!(state.borrow().created_names.len(), 3);
+        assert_eq!(state.borrow().created_names[2], wide_with_nul("owned"));
+
+        lock.release();
+        lock.release();
+        assert_eq!(state.borrow().released, vec![12]);
+        assert_eq!(state.borrow().closed, vec![11, 12]);
+    }
+
+    #[test]
+    fn system_mutex_adapter_clears_stale_errors_and_reports_a_real_duplicate() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "Local\\deskhop-rust-adapter-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let name = wide_with_nul(&name);
+        let api = SystemMutexApi;
+
+        unsafe {
+            SetLastError(ERROR_ALREADY_EXISTS);
+        }
+        let (first, first_error) = api.create(&name);
+        assert!(!first.is_null());
+        assert_ne!(first_error, ERROR_ALREADY_EXISTS);
+        let (duplicate, duplicate_error) = api.create(&name);
+        assert!(!duplicate.is_null());
+        assert_eq!(duplicate_error, ERROR_ALREADY_EXISTS);
+
+        api.close(duplicate);
+        api.release(first);
+        api.close(first);
+
+        let default = NamedMutexLock::default();
+        assert!(default.handle.is_null());
+        assert!(!default.owned);
+    }
+
+    #[test]
+    fn cursor_platform_covers_secure_desktops_clamping_and_monitor_fallbacks() {
+        let state = Rc::new(RefCell::new(FakeCursorState {
+            cursor_results: VecDeque::from([
+                (false, 0, 0),
+                (true, 10, 20),
+                (true, 1, 1),
+                (false, 0, 0),
+                (true, 3, 4),
+            ]),
+            set_cursor_results: VecDeque::from([(false, 5), (true, 0), (true, 0), (true, 0)]),
+            ..FakeCursorState::default()
+        }));
+        let mut platform = WindowsCursorPlatform::with_api(Rc::new(FakeCursorSystemApi {
+            state: Rc::clone(&state),
+        }));
+
+        assert!(platform.secure_desktop_active());
+        state.borrow_mut().input_desktop = 7;
+        assert!(!platform.secure_desktop_active());
+        assert_eq!(state.borrow().closed_desktops, vec![7]);
+        assert_eq!(platform.cursor_position(), None);
+        assert_eq!(platform.cursor_position(), Some((10, 20)));
+
+        let mut detail = String::new();
+        assert!(!platform.set_cursor_and_verify(2, 2, &mut detail));
+        assert_eq!(detail, "was refused (error 5)");
+        assert!(!platform.set_cursor_and_verify(2, 2, &mut detail));
+        assert_eq!(
+            detail,
+            "was clamped or did not reach the requested position"
+        );
+        assert!(!platform.set_cursor_and_verify(3, 4, &mut detail));
+        assert_eq!(
+            detail,
+            "was clamped or did not reach the requested position"
+        );
+        assert!(platform.set_cursor_and_verify(3, 4, &mut detail));
+        assert_eq!(
+            state.borrow().cursor_set_calls,
+            vec![(2, 2), (2, 2), (3, 4), (3, 4)]
+        );
+
+        let mut rects = vec![DhDisplayRect {
+            x: 9,
+            y: 9,
+            width: 9,
+            height: 9,
+        }];
+        let mut primary = 9usize;
+        state.borrow_mut().monitor_result = (false, Vec::new());
+        assert!(!platform.display_snapshot(&mut rects, &mut primary));
+        state.borrow_mut().monitor_result = (true, Vec::new());
+        assert!(!platform.display_snapshot(&mut rects, &mut primary));
+
+        let first = DhDisplayRect {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let second = DhDisplayRect {
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+        state.borrow_mut().monitor_result = (
+            true,
+            vec![
+                MonitorSnapshot {
+                    handle: 11,
+                    rect: first,
+                },
+                MonitorSnapshot {
+                    handle: 22,
+                    rect: second,
+                },
+            ],
+        );
+        state.borrow_mut().primary_monitor = 22;
+        assert!(platform.display_snapshot(&mut rects, &mut primary));
+        assert_eq!(primary, 1);
+        assert_eq!(rects, vec![first, second]);
+
+        state.borrow_mut().primary_monitor = 99;
+        assert!(platform.display_snapshot(&mut rects, &mut primary));
+        assert_eq!(primary, 0);
+    }
+
+    #[test]
+    fn foreground_integrity_reports_unreadable_zero_and_ordered_integrity_results() {
+        let state = Rc::new(RefCell::new(FakeCursorState::default()));
+        let mut platform = WindowsCursorPlatform::with_api(Rc::new(FakeCursorSystemApi {
+            state: Rc::clone(&state),
+        }));
+        let mut detail = "unchanged".to_owned();
+        assert!(!platform.foreground_is_higher_integrity(&mut detail));
+        assert_eq!(detail, "unchanged");
+
+        state.borrow_mut().foreground = 1;
+        state.borrow_mut().window_pid = 22;
+        state.borrow_mut().process_results.push_back((0, 5));
+        assert!(platform.foreground_is_higher_integrity(&mut detail));
+        assert_eq!(detail, "pid=22 not readable (error 5)");
+
+        let higher_state = Rc::new(RefCell::new(FakeCursorState {
+            foreground: 1,
+            window_pid: 22,
+            process_results: VecDeque::from([(10, 0)]),
+            current_process: 20,
+            token_results: VecDeque::from([(100, 0), (200, 0)]),
+            token_sizes: VecDeque::from([1, 1]),
+            token_integrities: VecDeque::from([
+                (true, token_storage(31)),
+                (true, token_storage(32)),
+            ]),
+            subauthority_counts: VecDeque::from([2, 2]),
+            subauthority_rids: VecDeque::from([0x3000, 0x2000]),
+            ..FakeCursorState::default()
+        }));
+        higher_state.borrow_mut().process_names.insert(
+            10,
+            (true, r"C:\Windows\higher.exe".encode_utf16().collect()),
+        );
+        let mut higher = WindowsCursorPlatform::with_api(Rc::new(FakeCursorSystemApi {
+            state: Rc::clone(&higher_state),
+        }));
+        assert!(higher.foreground_is_higher_integrity(&mut detail));
+        assert_eq!(detail, "pid=22 higher.exe integrity=0x3000 own=0x2000");
+        assert_eq!(higher_state.borrow().closed_handles, vec![100, 10, 200]);
+        assert_eq!(
+            higher_state.borrow().subauthority_queries,
+            vec![(31, 1), (32, 1)]
+        );
+
+        let lower_state = Rc::new(RefCell::new(FakeCursorState {
+            foreground: 1,
+            window_pid: 23,
+            process_results: VecDeque::from([(11, 0)]),
+            current_process: 21,
+            token_results: VecDeque::from([(101, 0), (201, 0)]),
+            token_sizes: VecDeque::from([1, 1]),
+            token_integrities: VecDeque::from([
+                (true, token_storage(33)),
+                (true, token_storage(34)),
+            ]),
+            subauthority_counts: VecDeque::from([3, 3]),
+            subauthority_rids: VecDeque::from([0x1000, 0x2000]),
+            ..FakeCursorState::default()
+        }));
+        let mut lower = WindowsCursorPlatform::with_api(Rc::new(FakeCursorSystemApi {
+            state: Rc::clone(&lower_state),
+        }));
+        assert!(!lower.foreground_is_higher_integrity(&mut detail));
+        assert_eq!(detail, "pid=23 integrity=0x1000 own=0x2000");
+
+        let zero_state = Rc::new(RefCell::new(FakeCursorState {
+            foreground: 1,
+            window_pid: 24,
+            process_results: VecDeque::from([(12, 0)]),
+            current_process: 22,
+            token_results: VecDeque::from([(0, 5)]),
+            ..FakeCursorState::default()
+        }));
+        let mut zero = WindowsCursorPlatform::with_api(Rc::new(FakeCursorSystemApi {
+            state: Rc::clone(&zero_state),
+        }));
+        assert!(zero.foreground_is_higher_integrity(&mut detail));
+        assert_eq!(detail, "pid=24 integrity=0x0 own=0x0");
+    }
+
+    #[test]
+    fn token_integrity_rejects_every_missing_or_malformed_storage_stage() {
+        let run = |configure: fn(&mut FakeCursorState)| {
+            let state = Rc::new(RefCell::new(FakeCursorState::default()));
+            configure(&mut state.borrow_mut());
+            let api = FakeCursorSystemApi {
+                state: Rc::clone(&state),
+            };
+            (process_integrity_with(&api, 1 as HANDLE), state)
+        };
+
+        let (value, state) = run(|state| state.token_results.push_back((0, 5)));
+        assert_eq!(value, 0);
+        assert!(state.borrow().closed_handles.is_empty());
+
+        let (value, state) = run(|state| {
+            state.token_results.push_back((10, 0));
+            state.token_sizes.push_back(0);
+        });
+        assert_eq!(value, 0);
+        assert_eq!(state.borrow().closed_handles, vec![10]);
+
+        let (value, state) = run(|state| {
+            state.token_results.push_back((11, 0));
+            state.token_sizes.push_back(1);
+            state.token_integrities.push_back((false, Vec::new()));
+        });
+        assert_eq!(value, 0);
+        assert_eq!(state.borrow().closed_handles, vec![11]);
+
+        let (value, _) = run(|state| {
+            state.token_results.push_back((12, 0));
+            state.token_sizes.push_back(1);
+            state.token_integrities.push_back((true, vec![0; 1]));
+        });
+        assert_eq!(value, 0);
+
+        let (value, _) = run(|state| {
+            state.token_results.push_back((13, 0));
+            state.token_sizes.push_back(1);
+            state.token_integrities.push_back((true, token_storage(0)));
+        });
+        assert_eq!(value, 0);
+
+        let (value, _) = run(|state| {
+            state.token_results.push_back((14, 0));
+            state.token_sizes.push_back(1);
+            state.token_integrities.push_back((true, token_storage(40)));
+            state.null_count_pointer = true;
+        });
+        assert_eq!(value, 0);
+
+        let (value, _) = run(|state| {
+            state.token_results.push_back((15, 0));
+            state.token_sizes.push_back(1);
+            state.token_integrities.push_back((true, token_storage(41)));
+            state.subauthority_counts.push_back(0);
+        });
+        assert_eq!(value, 0);
+
+        let (value, _) = run(|state| {
+            state.token_results.push_back((16, 0));
+            state.token_sizes.push_back(1);
+            state.token_integrities.push_back((true, token_storage(42)));
+            state.subauthority_counts.push_back(2);
+            state.null_subauthority_pointer = true;
+        });
+        assert_eq!(value, 0);
+
+        let (value, state) = run(|state| {
+            state.token_results.push_back((17, 0));
+            state.token_sizes.push_back(1);
+            state.token_integrities.push_back((true, token_storage(43)));
+            state.subauthority_counts.push_back(4);
+            state.subauthority_rids.push_back(0x4000);
+        });
+        assert_eq!(value, 0x4000);
+        assert_eq!(state.borrow().subauthority_queries, vec![(43, 3)]);
+    }
+
+    #[test]
+    fn system_cursor_adapter_executes_real_desktop_process_cursor_topology_and_sid_paths() {
+        let api = SystemCursorSystemApi;
+        let desktop = api.open_input_desktop();
+        api.close_desktop(desktop);
+        let foreground = api.foreground_window();
+        let _ = api.window_process_id(foreground);
+
+        let (process, _) = api.open_process(unsafe { GetCurrentProcessId() });
+        assert!(!process.is_null());
+        let (named, path) = api.process_name(process);
+        assert!(named);
+        assert!(!path.is_empty());
+        api.close_handle(process);
+        let _ = api.process_name(ptr::null_mut());
+
+        let current = api.current_process();
+        let _ = process_integrity_with(&api, current);
+        let (failed_token, _) = api.open_process_token(ptr::null_mut());
+        assert!(failed_token.is_null());
+        let _ = api.token_buffer_size(ptr::null_mut());
+        let _ = api.token_integrity(ptr::null_mut(), 1);
+
+        let (token, _) = api.open_process_token(current);
+        assert!(!token.is_null());
+        let needed = api.token_buffer_size(token);
+        assert_ne!(needed, 0);
+        let (read, storage) = api.token_integrity(token, needed);
+        assert!(read);
+        let label =
+            unsafe { ptr::read_unaligned(storage.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
+        let sid = label.Label.Sid;
+        let count = api.subauthority_count_pointer(sid);
+        assert!(!count.is_null());
+        let rid = api.subauthority_pointer(sid, u32::from(unsafe { *count } - 1));
+        assert!(!rid.is_null());
+        let _ = unsafe { *rid };
+        api.close_handle(token);
+
+        let (_, x, y) = api.cursor_position();
+        let _ = api.set_cursor(x, y);
+        let _ = api.cursor_position();
+        let (_, monitors) = api.monitors();
+        assert!(!monitors.is_empty());
+        let _ = api.primary_monitor();
+
+        let mut displays = DisplayList::default();
+        let mut rect = RECT {
+            left: -10,
+            top: 20,
+            right: 30,
+            bottom: 50,
+        };
+        let context = (&mut displays as *mut DisplayList) as LPARAM;
+        assert_eq!(
+            unsafe { collect_monitor(1 as HMONITOR, ptr::null_mut(), ptr::null_mut(), context) },
+            1
+        );
+        assert_eq!(
+            unsafe { collect_monitor(2 as HMONITOR, ptr::null_mut(), &mut rect, 0,) },
+            1
+        );
+        assert_eq!(
+            unsafe { collect_monitor(3 as HMONITOR, ptr::null_mut(), &mut rect, context,) },
+            1
+        );
+        assert_eq!(displays.monitors.len(), 1);
+        assert_eq!(
+            displays.monitors[0].1,
+            DhDisplayRect {
+                x: -10,
+                y: 20,
+                width: 40,
+                height: 30,
+            }
+        );
+    }
+
+    #[test]
+    fn dpapi_boundary_copies_protects_checks_results_zeroes_plaintext_and_frees_outputs() {
+        let state = Rc::new(RefCell::new(FakeDpapiState {
+            protect_results: VecDeque::from([
+                (1, Some(b"sealed".to_vec())),
+                (0, Some(b"ignored".to_vec())),
+                (1, None),
+            ]),
+            unprotect_results: VecDeque::from([
+                (1, Some(b"secret".to_vec())),
+                (0, Some(b"ignored".to_vec())),
+                (1, None),
+            ]),
+            ..FakeDpapiState::default()
+        }));
+        let api = FakeDpapiApi {
+            state: Rc::clone(&state),
+        };
+
+        assert_eq!(protect_data_with(&api, b"plain", None), None);
+        assert!(state.borrow().lengths.is_empty());
+        assert_eq!(
+            protect_data_with(&api, b"plain", Some(5)),
+            Some(b"sealed".to_vec())
+        );
+        assert_eq!(protect_data_with(&api, b"plain", Some(5)), None);
+        assert_eq!(protect_data_with(&api, b"plain", Some(5)), None);
+        assert_eq!(
+            state.borrow().lengths,
+            vec![(true, 5), (true, 5), (true, 5)]
+        );
+
+        assert_eq!(unprotect_data_with(&api, b"blob", None), None);
+        assert_eq!(
+            unprotect_data_with(&api, b"blob", Some(4)),
+            Some(b"secret".to_vec())
+        );
+        assert_eq!(unprotect_data_with(&api, b"blob", Some(4)), None);
+        assert_eq!(unprotect_data_with(&api, b"blob", Some(4)), None);
+        assert_eq!(
+            state.borrow().lengths,
+            vec![
+                (true, 5),
+                (true, 5),
+                (true, 5),
+                (false, 4),
+                (false, 4),
+                (false, 4),
+            ]
+        );
+        assert_eq!(state.borrow().outputs[2], vec![0; 6]);
+        assert_eq!(state.borrow().freed.len(), 2);
+    }
+
+    #[test]
+    fn dpapi_and_bcrypt_system_adapters_round_trip_real_windows_data() {
+        let mut protection = DpapiProtection;
+        let protected = protection
+            .protect(b"adapter secret")
+            .expect("DPAPI protects");
+        assert_ne!(protected, b"adapter secret");
+        assert_eq!(
+            protection.unprotect(&protected).as_deref(),
+            Some(&b"adapter secret"[..])
+        );
+        assert!(protection.unprotect(b"not a DPAPI blob").is_none());
+
+        let mut random = BcryptRandom;
+        let mut output = [0u8; 32];
+        assert!(random.fill(&mut output));
+        assert!(output.iter().any(|byte| *byte != 0));
+    }
+
+    #[test]
+    fn random_boundary_rejects_oversized_requests_and_propagates_provider_failures() {
+        let state = Rc::new(RefCell::new(FakeRandomState {
+            results: VecDeque::from([true, false]),
+            ..FakeRandomState::default()
+        }));
+        let api = FakeRandomApi {
+            state: Rc::clone(&state),
+        };
+        let mut output = [0u8; 4];
+
+        assert!(!random_fill_with(&api, &mut output, None));
+        assert!(state.borrow().lengths.is_empty());
+        assert!(random_fill_with(&api, &mut output, Some(4)));
+        assert_eq!(output, [0x5a; 4]);
+        assert!(!random_fill_with(&api, &mut output, Some(4)));
+        assert_eq!(state.borrow().lengths, vec![4, 4]);
+    }
+
+    #[test]
+    fn cng_constructor_and_seal_handle_open_mode_key_and_output_failures() {
+        let open_failed = Rc::new(RefCell::new(FakeCngState {
+            opened: VecDeque::from([0]),
+            set_results: VecDeque::from([true]),
+            ..FakeCngState::default()
+        }));
+        assert!(
+            CngAeadProvider::with_api(Rc::new(FakeCngApi {
+                state: Rc::clone(&open_failed),
+            }))
+            .is_none()
+        );
+        assert!(open_failed.borrow().set_calls.is_empty());
+
+        let mode_failed = Rc::new(RefCell::new(FakeCngState {
+            opened: VecDeque::from([10]),
+            set_results: VecDeque::from([false]),
+            ..FakeCngState::default()
+        }));
+        assert!(
+            CngAeadProvider::with_api(Rc::new(FakeCngApi {
+                state: Rc::clone(&mode_failed),
+            }))
+            .is_none()
+        );
+        assert_eq!(mode_failed.borrow().closed, vec![10]);
+
+        let state = Rc::new(RefCell::new(FakeCngState {
+            opened: VecDeque::from([12]),
+            set_results: VecDeque::from([true]),
+            generated: VecDeque::from([0, 20, 21, 22]),
+            encrypt_results: VecDeque::from([(false, 5), (true, 2), (true, 5)]),
+            ..FakeCngState::default()
+        }));
+        let mut provider = CngAeadProvider::with_api(Rc::new(FakeCngApi {
+            state: Rc::clone(&state),
+        }))
+        .expect("the fake algorithm opens");
+        let key = [7u8; 32];
+        let nonce = [8u8; 12];
+        let mut tag = [0u8; 16];
+
+        assert!(!provider.seal(&key, &nonce, b"aad", b"plain", &mut [0; 4], &mut tag));
+        assert!(state.borrow().generated_keys.is_empty());
+        assert!(!provider.seal(&key, &nonce, b"aad", b"plain", &mut [0; 5], &mut tag));
+        assert!(!provider.seal(&key, &nonce, b"aad", b"plain", &mut [0; 5], &mut tag));
+        assert!(!provider.seal(&key, &nonce, b"aad", b"plain", &mut [0; 5], &mut tag));
+
+        let mut ciphertext = [0u8; 5];
+        assert!(provider.seal(&key, &nonce, b"aad", b"plain", &mut ciphertext, &mut tag));
+        assert_eq!(&ciphertext[..5], &[0xab; 5]);
+        assert_eq!(tag, [0xcd; 16]);
+        assert_eq!(state.borrow().destroyed, vec![20, 21, 22]);
+        assert_eq!(
+            state.borrow().encrypt_calls.last(),
+            Some(&(22, b"aad".to_vec(), b"plain".to_vec()))
+        );
+        assert_eq!(state.borrow().generated_keys, vec![key; 4]);
+
+        drop(provider);
+        assert_eq!(state.borrow().closed, vec![12]);
+    }
+
+    #[test]
+    fn cng_open_rejects_short_outputs_and_zeroes_authentication_failures() {
+        let state = Rc::new(RefCell::new(FakeCngState {
+            opened: VecDeque::from([13]),
+            set_results: VecDeque::from([true]),
+            generated: VecDeque::from([0, 30, 31, 32]),
+            decrypt_results: VecDeque::from([(false, 6), (true, 2), (true, 6)]),
+            ..FakeCngState::default()
+        }));
+        let mut provider = CngAeadProvider::with_api(Rc::new(FakeCngApi {
+            state: Rc::clone(&state),
+        }))
+        .expect("the fake algorithm opens");
+        let key = [9u8; 32];
+        let nonce = [4u8; 12];
+        let tag = [5u8; 16];
+
+        assert!(!provider.open(&key, &nonce, b"aad", b"cipher", &tag, &mut [0; 5]));
+        assert!(state.borrow().generated_keys.is_empty());
+
+        let mut plaintext = [0xaa; 6];
+        assert!(!provider.open(&key, &nonce, b"aad", b"cipher", &tag, &mut plaintext));
+        assert_eq!(state.borrow().destroyed, Vec::<usize>::new());
+
+        assert!(!provider.open(&key, &nonce, b"aad", b"cipher", &tag, &mut plaintext));
+        assert_eq!(plaintext, [0; 6]);
+
+        assert!(!provider.open(&key, &nonce, b"aad", b"cipher", &tag, &mut plaintext));
+        assert_eq!(plaintext, [0; 6]);
+        assert_eq!(state.borrow().destroyed, vec![30, 31]);
+
+        assert!(provider.open(&key, &nonce, b"aad", b"cipher", &tag, &mut plaintext));
+        assert_eq!(plaintext, [0xee; 6]);
+        assert_eq!(state.borrow().destroyed, vec![30, 31, 32]);
+        assert_eq!(state.borrow().decrypt_calls.len(), 3);
+    }
+
+    #[test]
+    fn system_cng_round_trips_and_rejects_a_modified_tag_without_output() {
+        let mut provider = CngAeadProvider::new().expect("Windows CNG has AES-GCM");
+        let key = [0x11; 32];
+        let nonce = [0x22; 12];
+        let plaintext = b"sealed through CNG";
+        let mut ciphertext = vec![0u8; plaintext.len()];
+        let mut tag = [0u8; 16];
+        assert!(provider.seal(&key, &nonce, b"aad", plaintext, &mut ciphertext, &mut tag));
+        let mut recovered = vec![0u8; plaintext.len()];
+        assert!(provider.open(&key, &nonce, b"aad", &ciphertext, &tag, &mut recovered));
+        assert_eq!(recovered, plaintext);
+
+        tag[0] ^= 1;
+        recovered.fill(0xaa);
+        assert!(!provider.open(&key, &nonce, b"aad", &ciphertext, &tag, &mut recovered));
+        assert!(recovered.iter().all(|byte| *byte == 0));
+
+        let api = SystemCngApi;
+        assert!(!api.set_gcm(0));
+        api.close_algorithm(0);
+        assert_eq!(api.generate_key(0, &key), 0);
+        api.destroy_key(0);
+    }
+
+    #[test]
     fn snapshot_formats_are_queried_only_after_the_clipboard_is_open() {
         let events = RefCell::new(Vec::new());
         let (attempt, formats) = open_and_query_snapshot_formats(
@@ -2428,6 +5579,402 @@ mod tests {
     #[test]
     fn a_short_hid_output_report_is_refused_before_write() {
         assert!(windows_wire_report(&[0; 64], 64).is_err());
+    }
+
+    #[test]
+    fn hid_backend_reports_discovery_failures_and_describes_each_collection() {
+        let failed_state = Rc::new(RefCell::new(FakeHidState {
+            sets: VecDeque::from([(-1, 123)]),
+            ..FakeHidState::default()
+        }));
+        let mut failed = WinHidBackend::with_api(Rc::new(FakeHidSystemApi {
+            state: Rc::clone(&failed_state),
+        }));
+        assert_eq!(
+            failed.enumerate().unwrap_err(),
+            "SetupDiGetClassDevsW: win32 error 123"
+        );
+
+        let minimum = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+        let invalid_no_nul = hid_detail_words("unterminated", false);
+        let path = r"\?\hid#vid_1209&pid_d35c#channel";
+        let valid_words = hid_detail_words(path, true);
+        let valid_size = hid_detail_size(valid_words.len());
+        let state = Rc::new(RefCell::new(FakeHidState {
+            sets: VecDeque::from([(41, 0)]),
+            enumerations: VecDeque::from(vec![true; 9]),
+            detail_sizes: VecDeque::from([
+                0,
+                minimum - 1,
+                valid_size,
+                hid_detail_size(invalid_no_nul.len()),
+                valid_size,
+                valid_size,
+                valid_size,
+                valid_size,
+                valid_size,
+            ]),
+            interface_details: VecDeque::from([
+                (false, None),
+                (true, Some(invalid_no_nul)),
+                (true, Some(valid_words.clone())),
+                (true, Some(valid_words.clone())),
+                (true, Some(valid_words.clone())),
+                (true, Some(valid_words.clone())),
+                (true, Some(valid_words.clone())),
+                (true, Some(valid_words)),
+            ]),
+            create_files: VecDeque::from([
+                (INVALID_HANDLE_VALUE as usize, 2),
+                (105, 0),
+                (106, 0),
+                (107, 0),
+                (108, 0),
+            ]),
+            attributes: VecDeque::from([
+                (false, 0, 0),
+                (true, 0x1209, 0xD35C),
+                (true, 0x1209, 0xD35C),
+                (true, 0x1209, 0xD35C),
+            ]),
+            preparsed: VecDeque::from([false, true, true]),
+            caps: VecDeque::from([(false, HIDP_CAPS::default()), (true, fake_hid_caps())]),
+            serials: VecDeque::from([vec![
+                u16::from(b's'),
+                u16::from(b'e'),
+                u16::from(b'r'),
+                u16::from(b'i'),
+                u16::from(b'a'),
+                u16::from(b'l'),
+            ]]),
+            ..FakeHidState::default()
+        }));
+        let mut backend = WinHidBackend::with_api(Rc::new(FakeHidSystemApi {
+            state: Rc::clone(&state),
+        }));
+        let interfaces = backend.enumerate().expect("enumeration succeeds");
+
+        assert_eq!(interfaces, vec![fake_hid_interface(path)]);
+        assert_eq!(state.borrow().closed_sets, vec![41]);
+        assert_eq!(state.borrow().closed_handles, vec![105, 106, 107, 108]);
+        assert_eq!(state.borrow().freed_preparsed, vec![0x55, 0x55]);
+    }
+
+    #[test]
+    fn hid_backend_opens_exclusively_warns_and_reuses_a_held_handle() {
+        let state = Rc::new(RefCell::new(FakeHidState {
+            sets: VecDeque::from([(42, 0)]),
+            enumerations: VecDeque::from([true]),
+            detail_sizes: VecDeque::from([hid_detail_size(
+                hid_detail_words(r"\?\hid#channel", true).len(),
+            )]),
+            interface_details: VecDeque::from([(
+                true,
+                Some(hid_detail_words(r"\?\hid#channel", true)),
+            )]),
+            create_files: VecDeque::from([(100, 0)]),
+            events: VecDeque::from([(200, 0)]),
+            input_buffers: VecDeque::from([(false, 87)]),
+            attributes: VecDeque::from([(true, 0x1209, 0xD35C)]),
+            preparsed: VecDeque::from([true]),
+            caps: VecDeque::from([(true, fake_hid_caps())]),
+            serials: VecDeque::from([vec![u16::from(b's'), u16::from(b'e')]]),
+            ..FakeHidState::default()
+        }));
+        let mut backend = WinHidBackend::with_api(Rc::new(FakeHidSystemApi {
+            state: Rc::clone(&state),
+        }));
+        let mut channel = backend
+            .open(&fake_hid_interface(r"\?\hid#channel"))
+            .expect("the channel opens");
+
+        assert_eq!(channel.wait_handle(), Some(200));
+        assert_eq!(
+            channel.take_open_warnings(),
+            vec!["could not deepen the input report buffer: win32 error 87"]
+        );
+        assert!(channel.take_open_warnings().is_empty());
+        assert_eq!(
+            state.borrow().create_file_calls,
+            vec![(
+                r"\?\hid#channel".to_owned(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                FILE_FLAG_OVERLAPPED,
+            )]
+        );
+
+        let interfaces = backend
+            .enumerate()
+            .expect("held-channel discovery succeeds");
+        assert_eq!(interfaces.len(), 1);
+        assert_eq!(interfaces[0].serial, "se");
+        assert_eq!(state.borrow().create_file_calls.len(), 1);
+        assert!(state.borrow().closed_handles.is_empty());
+
+        drop(channel);
+        assert_eq!(state.borrow().close_calls_ordered, vec![200, 100]);
+        assert!(backend.held.borrow().is_empty());
+    }
+
+    #[test]
+    fn hid_open_preserves_removal_sharing_event_and_cleanup_failures() {
+        let state = Rc::new(RefCell::new(FakeHidState {
+            create_files: VecDeque::from([
+                (INVALID_HANDLE_VALUE as usize, ERROR_DEVICE_NOT_CONNECTED),
+                (
+                    INVALID_HANDLE_VALUE as usize,
+                    windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION,
+                ),
+                (10, 0),
+            ]),
+            events: VecDeque::from([(0, 77)]),
+            ..FakeHidState::default()
+        }));
+        let mut backend = WinHidBackend::with_api(Rc::new(FakeHidSystemApi {
+            state: Rc::clone(&state),
+        }));
+        let interface = fake_hid_interface(r"\?\hid#channel");
+
+        assert_eq!(
+            backend.open(&interface).err().unwrap(),
+            "open failed: the device is no longer there: win32 error 1167"
+        );
+        assert_eq!(
+            backend.open(&interface).err().unwrap(),
+            "exclusive open refused: win32 error 32"
+        );
+        assert_eq!(
+            backend.open(&interface).err().unwrap(),
+            "could not create a read event: win32 error 77"
+        );
+        assert_eq!(state.borrow().closed_handles, vec![10]);
+        assert!(backend.held.borrow().is_empty());
+    }
+
+    #[test]
+    fn hid_channel_reads_immediate_pending_short_oversized_failed_and_canceled_reports() {
+        let mut immediate = vec![0u8; 65];
+        immediate[0] = 0;
+        immediate[1..].copy_from_slice(&(1u8..=64).collect::<Vec<_>>());
+        let (_backend, mut channel, state) = open_fake_hid_channel(|state| {
+            state.reads = VecDeque::from([
+                FakeHidRead {
+                    ok: true,
+                    error: 0,
+                    bytes: immediate,
+                    reported: None,
+                    completion: Some((true, 65, 0)),
+                },
+                FakeHidRead {
+                    ok: false,
+                    error: ERROR_IO_PENDING,
+                    bytes: vec![0; 65],
+                    reported: Some(66),
+                    completion: Some((true, 66, 0)),
+                },
+                FakeHidRead {
+                    ok: false,
+                    error: ERROR_IO_PENDING,
+                    bytes: vec![0],
+                    reported: Some(1),
+                    completion: Some((true, 1, 0)),
+                },
+                FakeHidRead {
+                    ok: false,
+                    error: ERROR_IO_PENDING,
+                    bytes: vec![0; 65],
+                    reported: Some(66),
+                    completion: Some((true, 66, 0)),
+                },
+                FakeHidRead {
+                    ok: false,
+                    error: 5,
+                    bytes: vec![0; 65],
+                    reported: None,
+                    completion: None,
+                },
+                FakeHidRead {
+                    ok: false,
+                    error: ERROR_IO_PENDING,
+                    bytes: vec![0; 65],
+                    reported: Some(65),
+                    completion: Some((true, 65, 0)),
+                },
+            ]);
+            state.wait_results = VecDeque::from([true, false, false, true, true, true, false]);
+        });
+
+        assert_eq!(
+            channel
+                .poll_report(17)
+                .expect("the immediate report arrives"),
+            Some((1u8..=64).collect())
+        );
+        assert_eq!(channel.poll_report(17).expect("first wait times out"), None);
+        assert_eq!(channel.poll_report(17).expect("read stays pending"), None);
+        assert_eq!(
+            channel.poll_report(17).unwrap_err(),
+            "HID read returned 66 bytes into a 65-byte buffer"
+        );
+        assert_eq!(
+            channel.poll_report(17).expect("a report ID alone is empty"),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            channel.poll_report(17).unwrap_err(),
+            "HID read returned 66 bytes into a 65-byte buffer"
+        );
+        assert_eq!(
+            channel.poll_report(17).unwrap_err(),
+            "ReadFile: win32 error 5"
+        );
+        assert_eq!(
+            channel.poll_report(17).expect("the last wait times out"),
+            None
+        );
+        drop(channel);
+
+        let state = state.borrow();
+        assert_eq!(state.reset_events.len(), 6);
+        assert_eq!(state.canceled.len(), 1);
+        assert_eq!(state.canceled[0].0, 100);
+        assert_eq!(state.close_calls_ordered, vec![10, 100]);
+    }
+
+    #[test]
+    fn hid_channel_writes_immediate_pending_failed_short_and_timed_out_reports() {
+        let report: Vec<u8> = (0u8..64).collect();
+        let (_backend, mut channel, state) = open_fake_hid_channel(|state| {
+            state.events.extend([
+                (0, 77),
+                (400, 0),
+                (401, 0),
+                (402, 0),
+                (403, 0),
+                (404, 0),
+                (405, 0),
+            ]);
+            state.writes = VecDeque::from([
+                FakeHidWrite {
+                    result: (false, 5, 0),
+                    completion: None,
+                },
+                FakeHidWrite {
+                    result: (true, 0, 64),
+                    completion: None,
+                },
+                FakeHidWrite {
+                    result: (true, 0, 65),
+                    completion: None,
+                },
+                FakeHidWrite {
+                    result: (false, ERROR_IO_PENDING, 0),
+                    completion: Some((true, 65, 995)),
+                },
+                FakeHidWrite {
+                    result: (false, ERROR_IO_PENDING, 0),
+                    completion: Some((false, 0, 6)),
+                },
+                FakeHidWrite {
+                    result: (false, ERROR_IO_PENDING, 0),
+                    completion: Some((true, 65, 0)),
+                },
+            ]);
+            state.wait_results = VecDeque::from([false, true, true]);
+        });
+
+        assert_eq!(
+            channel.write_report(&report, 9).unwrap_err(),
+            "CreateEventW: win32 error 77"
+        );
+        assert_eq!(
+            channel.write_report(&report, 9).unwrap_err(),
+            "WriteFile: win32 error 5"
+        );
+        assert_eq!(
+            channel.write_report(&report, 9).unwrap_err(),
+            "WriteFile wrote 64 of 65 bytes"
+        );
+        channel
+            .write_report(&report, 9)
+            .expect("the immediate write succeeds");
+        assert_eq!(
+            channel.write_report(&report, 9).unwrap_err(),
+            "WriteFile: win32 error 995"
+        );
+        assert_eq!(
+            channel.write_report(&report, 9).unwrap_err(),
+            "WriteFile: win32 error 6"
+        );
+        channel
+            .write_report(&report, 9)
+            .expect("the pending write completes");
+        drop(channel);
+
+        let state = state.borrow();
+        assert_eq!(state.canceled.len(), 1);
+        assert_eq!(state.canceled[0].0, 100);
+        assert_eq!(
+            state.close_calls_ordered,
+            vec![400, 401, 402, 403, 404, 405, 10, 100]
+        );
+        assert_eq!(state.write_calls.len(), 6);
+        assert!(state.write_calls.iter().all(|(handle, wire)| {
+            *handle == 100 && wire.len() == 65 && wire[0] == 0 && wire[1..] == report
+        }));
+    }
+
+    #[test]
+    fn system_hid_adapter_executes_real_discovery_lookup_io_and_default_enumeration() {
+        let api = SystemHidApi;
+        let (set, _) = api.open_set();
+        if set != -1 {
+            let mut interface = SP_DEVICE_INTERFACE_DATA {
+                cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                ..Default::default()
+            };
+            api.enumerate_interface(set, 0, &mut interface);
+            let needed = api.detail_size(set, &interface);
+            if let Some(storage) = interface_detail_storage(needed as usize) {
+                let mut storage = storage;
+                let detail = storage
+                    .as_mut_ptr()
+                    .cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+                api.interface_detail(set, &interface, detail, needed);
+            }
+            api.close_set(set);
+        }
+
+        let invalid = INVALID_HANDLE_VALUE;
+        let (opened, _) = api.create_file(r"Z:\deskhop-no-such-hid", 0, 0, 0);
+        assert_eq!(opened, INVALID_HANDLE_VALUE);
+        assert!(!api.attributes(invalid).0);
+        let mut preparsed = 0;
+        assert!(!api.get_preparsed(invalid, &mut preparsed));
+        let mut caps = HIDP_CAPS::default();
+        assert!(!api.get_caps(0, &mut caps));
+        api.free_preparsed(0);
+        assert!(api.serial(invalid).is_empty());
+        assert!(!api.set_input_buffers(invalid, 512).0);
+
+        let (event, _) = api.create_event();
+        assert!(!event.is_null());
+        let _ = api.reset_event(event);
+        assert!(!api.wait_event(event, 0));
+        let mut overlapped = OVERLAPPED {
+            hEvent: event,
+            ..OVERLAPPED::default()
+        };
+        let mut buffer = [0u8; 65];
+        assert!(!api.read_file(invalid, &mut buffer, &mut overlapped).0);
+        assert!(!api.overlapped_result(invalid, &mut overlapped, false).0);
+        api.cancel_io(invalid, &overlapped);
+        assert!(!api.write_file(invalid, &[0; 65], &mut overlapped).0);
+        api.close_handle(event);
+
+        let mut backend = WinHidBackend::default();
+        let _ = backend.enumerate();
     }
 
     #[test]
