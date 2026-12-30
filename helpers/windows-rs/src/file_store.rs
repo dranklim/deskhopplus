@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::clip::FileDelivery;
 use crate::file_naming::unused_file_name;
@@ -22,6 +23,7 @@ pub struct Written {
 
 pub struct FileStore {
     root: PathBuf,
+    run_order: u64,
     sequence: u64,
     log: LogFn,
 }
@@ -30,6 +32,7 @@ impl FileStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            run_order: run_order(),
             sequence: 0,
             log: Box::new(|_| {}),
         }
@@ -38,6 +41,7 @@ impl FileStore {
     pub fn with_log(root: impl Into<PathBuf>, log: impl FnMut(&str) + 'static) -> Self {
         Self {
             root: root.into(),
+            run_order: run_order(),
             sequence: 0,
             log: Box::new(log),
         }
@@ -48,32 +52,48 @@ impl FileStore {
     }
 
     pub fn collect_garbage(&mut self) {
+        self.collect_garbage_with(|path, is_directory| {
+            if is_directory {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            }
+        });
+    }
+
+    fn collect_garbage_with(&mut self, mut remove: impl FnMut(&Path, bool) -> std::io::Result<()>) {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return;
         };
-        let mut removed = 0usize;
-        let mut failed = 0usize;
+        let mut sets = Vec::new();
+        let mut newest = None;
         for entry in entries.flatten() {
-            let path = entry.path();
-            let result = if path.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
-            if result.is_ok() {
+            let name = entry.file_name();
+            let order = numeric_set_order(&name);
+            if newest
+                .as_ref()
+                .is_none_or(|(_, newest_order)| order > *newest_order)
+            {
+                newest = Some((name.clone(), order));
+            }
+            sets.push((name, entry.path()));
+        }
+
+        let Some((newest_name, _)) = newest else {
+            return;
+        };
+        let mut removed = 0usize;
+        for (name, path) in sets {
+            if name == newest_name {
+                continue;
+            }
+            if remove(&path, path.is_dir()).is_ok() {
                 removed += 1;
-            } else {
-                failed += 1;
             }
         }
         if removed > 0 {
             (self.log)(&format!(
-                "{removed} item(s) left by a previous run were removed"
-            ));
-        }
-        if failed > 0 {
-            (self.log)(&format!(
-                "{failed} item(s) left by a previous run could not be removed"
+                "{removed} set(s) of files left by a previous run were removed; the newest was kept in case it is still on the clipboard"
             ));
         }
     }
@@ -83,18 +103,17 @@ impl FileStore {
             return None;
         }
 
-        let mut at = 0usize;
+        let mut total = 0u64;
         for file in &delivery.files {
-            let size = usize::try_from(file.size).ok()?;
-            let Some(next) = at.checked_add(size) else {
+            let Some(next) = total.checked_add(file.size) else {
                 (self.log)("the arriving files did not add up to the payload; nothing was written");
                 return None;
             };
-            if next > delivery.bytes.len() {
+            if next > delivery.bytes.len() as u64 {
                 (self.log)("the arriving files did not add up to the payload; nothing was written");
                 return None;
             }
-            at = next;
+            total = next;
         }
 
         let directory = self.make_directory()?;
@@ -102,7 +121,7 @@ impl FileStore {
         let mut used = BTreeSet::new();
         let mut at = 0usize;
         for file in &delivery.files {
-            let size = usize::try_from(file.size).ok()?;
+            let size = file.size as usize;
             let name = unused_file_name(&file.name, &mut used);
             if Path::new(&name).file_name() != Some(OsStr::new(&name)) {
                 (self.log)("an arriving file had no safe name; the whole set was discarded");
@@ -133,7 +152,9 @@ impl FileStore {
 
         loop {
             self.sequence = self.sequence.saturating_add(1);
-            let directory = self.root.join(format!("set-{}", self.sequence));
+            let directory = self
+                .root
+                .join(format!("{}-{}", self.run_order, self.sequence));
             match fs::create_dir(&directory) {
                 Ok(()) => return Some(directory),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -143,5 +164,42 @@ impl FileStore {
                 }
             }
         }
+    }
+}
+
+fn run_order() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+fn numeric_set_order(name: &OsStr) -> (u64, u64) {
+    let name = name.to_string_lossy();
+    let (primary, secondary) = name.split_once('-').unwrap_or((&name, ""));
+    (primary.parse().unwrap_or(0), secondary.parse().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_set_that_cannot_be_removed_is_left_untouched() {
+        let root = std::env::temp_dir().join(format!(
+            "deskhopplus-unremovable-set-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("1-1")).unwrap();
+        fs::create_dir_all(root.join("2-1")).unwrap();
+        let mut store = FileStore::new(&root);
+
+        store.collect_garbage_with(|_, _| Err(std::io::Error::other("synthetic removal failure")));
+
+        assert!(root.join("1-1").exists());
+        assert!(root.join("2-1").exists());
+        let _ = fs::remove_dir_all(root);
     }
 }

@@ -233,3 +233,26 @@ pub fn fw_verdict(
         FwVerdict::DidNotTake
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sending_push_at_the_end_of_its_image_offers_finish_instead_of_empty_data() {
+        let mut push = FwPush {
+            image: vec![1, 2, 3, 4],
+            phase: Phase::Sending,
+            sent: 4,
+            ..FwPush::default()
+        };
+
+        let frame = push.next_frame();
+
+        assert_eq!(frame.kind, FrameKind::Finish);
+        assert_eq!(frame.offset, 0);
+        assert_eq!(frame.length, 0);
+        assert_eq!(push.phase(), Phase::Finishing);
+        assert_eq!(push.next_frame().kind, FrameKind::None);
+    }
+}

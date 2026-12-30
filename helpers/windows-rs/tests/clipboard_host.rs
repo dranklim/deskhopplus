@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Derek Reynolds
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use deskhop_helper::clipboard_host::{ClipboardHost, NativeClipboard};
+use deskhop_helper::clipboard_host::{ClipboardHost, ClipboardWriteResult, NativeClipboard};
 use deskhop_helper::clipboard_logic::ClipboardCopy;
 
 #[derive(Default)]
 struct FakeClipboard {
     sequence: u32,
     owner: usize,
+    overwrite_after_write_capture: Option<u32>,
+    return_no_sequence: bool,
     next_copy: ClipboardCopy,
     writes: Vec<String>,
 }
@@ -27,27 +30,80 @@ impl NativeClipboard for FakeClipboard {
         std::mem::take(&mut self.next_copy)
     }
 
-    fn write_text(&mut self, utf8: &[u8]) -> bool {
+    fn write_text(&mut self, utf8: &[u8]) -> ClipboardWriteResult {
         self.writes
             .push(format!("text:{}", String::from_utf8_lossy(utf8)));
         self.sequence = self.sequence.wrapping_add(1);
-        true
+        let captured = self.sequence;
+        if let Some(sequence) = self.overwrite_after_write_capture.take() {
+            self.sequence = sequence;
+        }
+        if self.return_no_sequence {
+            ClipboardWriteResult::rejected()
+        } else {
+            ClipboardWriteResult::accepted(captured)
+        }
     }
 
-    fn write_image(&mut self, _png: &[u8], _expected_sequence: Option<u32>) -> bool {
+    fn write_image(
+        &mut self,
+        _png: &[u8],
+        _expected_sequence: Option<u32>,
+    ) -> ClipboardWriteResult {
         self.writes.push("image".to_owned());
-        true
+        self.sequence = self.sequence.wrapping_add(1);
+        if self.return_no_sequence {
+            ClipboardWriteResult::rejected()
+        } else {
+            ClipboardWriteResult::accepted(self.sequence)
+        }
     }
 
-    fn write_bundle(&mut self, _utf8: &[u8], _png: &[u8]) -> bool {
+    fn write_bundle(&mut self, _utf8: &[u8], _png: &[u8]) -> ClipboardWriteResult {
         self.writes.push("bundle".to_owned());
-        true
+        self.sequence = self.sequence.wrapping_add(1);
+        if self.return_no_sequence {
+            ClipboardWriteResult::rejected()
+        } else {
+            ClipboardWriteResult::accepted(self.sequence)
+        }
     }
 
-    fn write_files(&mut self, _paths: &[PathBuf]) -> bool {
+    fn write_files(&mut self, _paths: &[PathBuf]) -> ClipboardWriteResult {
         self.writes.push("files".to_owned());
-        true
+        self.sequence = self.sequence.wrapping_add(1);
+        if self.return_no_sequence {
+            ClipboardWriteResult::rejected()
+        } else {
+            ClipboardWriteResult::accepted(self.sequence)
+        }
     }
+}
+
+#[test]
+fn clipboard_host_records_the_sequence_read_while_it_held_the_clipboard() {
+    let mut clipboard = FakeClipboard {
+        sequence: 10,
+        owner: 7,
+        overwrite_after_write_capture: Some(12),
+        ..FakeClipboard::default()
+    };
+    clipboard.next_copy = ClipboardCopy {
+        sequence: 12,
+        owner: 9,
+        has_text: true,
+        text: b"local copy after the remote write".to_vec(),
+        ..ClipboardCopy::default()
+    };
+    let mut host = ClipboardHost::new(clipboard);
+
+    assert!(host.deliver_text(b"remote text".to_vec()));
+    assert_eq!(host.self_sequence(), 11);
+
+    let copied = host
+        .poll(true)
+        .expect("the local copy after the helper write must still cross");
+    assert_eq!(copied.text, b"local copy after the remote write");
 }
 
 #[test]
@@ -141,22 +197,30 @@ impl NativeClipboard for DelayedClipboard {
         self.pending.take()
     }
 
-    fn write_text(&mut self, utf8: &[u8]) -> bool {
+    fn write_text(&mut self, utf8: &[u8]) -> ClipboardWriteResult {
         self.writes
             .push(format!("text:{}", String::from_utf8_lossy(utf8)));
-        true
+        self.sequence = self.sequence.wrapping_add(1);
+        ClipboardWriteResult::accepted(self.sequence)
     }
 
-    fn write_image(&mut self, _png: &[u8], _expected_sequence: Option<u32>) -> bool {
-        true
+    fn write_image(
+        &mut self,
+        _png: &[u8],
+        _expected_sequence: Option<u32>,
+    ) -> ClipboardWriteResult {
+        self.sequence = self.sequence.wrapping_add(1);
+        ClipboardWriteResult::accepted(self.sequence)
     }
 
-    fn write_bundle(&mut self, _utf8: &[u8], _png: &[u8]) -> bool {
-        true
+    fn write_bundle(&mut self, _utf8: &[u8], _png: &[u8]) -> ClipboardWriteResult {
+        self.sequence = self.sequence.wrapping_add(1);
+        ClipboardWriteResult::accepted(self.sequence)
     }
 
-    fn write_files(&mut self, _paths: &[PathBuf]) -> bool {
-        true
+    fn write_files(&mut self, _paths: &[PathBuf]) -> ClipboardWriteResult {
+        self.sequence = self.sequence.wrapping_add(1);
+        ClipboardWriteResult::accepted(self.sequence)
     }
 }
 
@@ -193,6 +257,33 @@ fn clipboard_host_polls_a_background_read_without_blocking_snapshot_capture() {
         host.clipboard().writes,
         ["text:arriving while the source app is slow"]
     );
+}
+
+#[test]
+fn clipboard_host_reports_an_external_replacement_before_its_read_completes() {
+    let mut host = ClipboardHost::new(DelayedClipboard {
+        sequence: 21,
+        owner: 9,
+        owner_name: "slow-editor.exe".to_owned(),
+        starts: 0,
+        pending: None,
+        writes: Vec::new(),
+    });
+    host.clipboard_mut().sequence = 22;
+
+    assert!(host.poll(true).is_none());
+    assert!(host.take_local_replacement());
+    assert!(!host.take_local_replacement());
+
+    host.clipboard_mut().pending = Some(ClipboardCopy {
+        sequence: 22,
+        owner: 9,
+        has_text: true,
+        text: b"copied locally".to_vec(),
+        ..ClipboardCopy::default()
+    });
+    assert_eq!(host.poll(true).unwrap().text, b"copied locally");
+    assert!(!host.take_local_replacement());
 }
 
 #[test]
@@ -265,4 +356,228 @@ fn clipboard_host_reports_a_read_that_holds_the_session_for_more_than_five_secon
     assert!(host.poll_at(true, 6_000).is_some());
     assert_eq!(host.take_slow_read_end(), Some(5_900));
     assert_eq!(host.take_slow_read_end(), None);
+}
+
+#[test]
+fn clipboard_host_delivers_every_native_format_and_reports_sequences() {
+    let mut host = ClipboardHost::new(FakeClipboard::default());
+    assert_eq!(host.handled_sequence(), 0);
+    assert_eq!(host.current_sequence(), 0);
+    assert_eq!(host.clipboard().slow_read_owner(), "the clipboard owner");
+
+    assert!(host.deliver_image(vec![1, 2, 3], Some(9)));
+    assert!(host.deliver_bundle(b"caption".to_vec(), vec![4, 5]));
+    assert!(host.deliver_files(vec![PathBuf::from("report.txt")]));
+    assert_eq!(host.current_sequence(), 3);
+    assert_eq!(host.clipboard().writes, ["image", "bundle", "files"]);
+}
+
+#[test]
+fn a_write_without_a_captured_sequence_does_not_hide_the_next_external_copy() {
+    let mut clipboard = FakeClipboard {
+        sequence: 10,
+        owner: 7,
+        return_no_sequence: true,
+        ..FakeClipboard::default()
+    };
+    clipboard.next_copy = ClipboardCopy {
+        sequence: 11,
+        owner: 9,
+        has_text: true,
+        text: b"the next copy".to_vec(),
+        ..ClipboardCopy::default()
+    };
+    let mut host = ClipboardHost::new(clipboard);
+
+    assert!(!host.deliver_text(b"remote text".to_vec()));
+    assert_eq!(host.self_sequence(), 10);
+    let copied = host
+        .poll(true)
+        .expect("an uncaptured write must not suppress a copy");
+    assert_eq!(copied.text, b"the next copy");
+}
+
+struct DefaultTakeClipboard {
+    sequence: u32,
+}
+
+impl NativeClipboard for DefaultTakeClipboard {
+    fn sequence_number(&mut self) -> u32 {
+        self.sequence
+    }
+
+    fn owner_token(&mut self) -> usize {
+        7
+    }
+
+    fn read_snapshot(&mut self, _want_files: bool) -> ClipboardCopy {
+        ClipboardCopy::default()
+    }
+
+    fn begin_read(&mut self, _want_files: bool) -> Option<ClipboardCopy> {
+        None
+    }
+
+    fn write_text(&mut self, _utf8: &[u8]) -> ClipboardWriteResult {
+        ClipboardWriteResult::accepted(self.sequence)
+    }
+
+    fn write_image(
+        &mut self,
+        _png: &[u8],
+        _expected_sequence: Option<u32>,
+    ) -> ClipboardWriteResult {
+        ClipboardWriteResult::accepted(self.sequence)
+    }
+
+    fn write_bundle(&mut self, _utf8: &[u8], _png: &[u8]) -> ClipboardWriteResult {
+        ClipboardWriteResult::accepted(self.sequence)
+    }
+
+    fn write_files(&mut self, _paths: &[PathBuf]) -> ClipboardWriteResult {
+        ClipboardWriteResult::accepted(self.sequence)
+    }
+}
+
+#[test]
+fn a_background_read_that_has_not_finished_returns_without_blocking() {
+    let mut host = ClipboardHost::new(DefaultTakeClipboard { sequence: 1 });
+    host.clipboard_mut().sequence = 2;
+    assert!(host.poll_at(true, 10).is_none());
+    assert!(host.reading());
+    assert!(host.poll_at(true, 20).is_none());
+    assert_eq!(host.take_slow_read_end(), None);
+}
+
+struct BurstClipboard {
+    calls: VecDeque<u32>,
+    copies: VecDeque<ClipboardCopy>,
+    sequence: u32,
+}
+
+impl NativeClipboard for BurstClipboard {
+    fn sequence_number(&mut self) -> u32 {
+        self.calls.pop_front().unwrap_or(self.sequence)
+    }
+
+    fn owner_token(&mut self) -> usize {
+        17
+    }
+
+    fn read_snapshot(&mut self, _want_files: bool) -> ClipboardCopy {
+        ClipboardCopy::default()
+    }
+
+    fn begin_read(&mut self, _want_files: bool) -> Option<ClipboardCopy> {
+        self.copies.pop_front()
+    }
+
+    fn write_text(&mut self, _utf8: &[u8]) -> ClipboardWriteResult {
+        ClipboardWriteResult::accepted(self.sequence)
+    }
+
+    fn write_image(
+        &mut self,
+        _png: &[u8],
+        _expected_sequence: Option<u32>,
+    ) -> ClipboardWriteResult {
+        ClipboardWriteResult::accepted(self.sequence)
+    }
+
+    fn write_bundle(&mut self, _utf8: &[u8], _png: &[u8]) -> ClipboardWriteResult {
+        ClipboardWriteResult::accepted(self.sequence)
+    }
+
+    fn write_files(&mut self, _paths: &[PathBuf]) -> ClipboardWriteResult {
+        ClipboardWriteResult::accepted(self.sequence)
+    }
+}
+
+struct PartiallyWrittenClipboard {
+    sequence: u32,
+}
+
+impl NativeClipboard for PartiallyWrittenClipboard {
+    fn sequence_number(&mut self) -> u32 {
+        self.sequence
+    }
+
+    fn owner_token(&mut self) -> usize {
+        9
+    }
+
+    fn read_snapshot(&mut self, _want_files: bool) -> ClipboardCopy {
+        ClipboardCopy::default()
+    }
+
+    fn write_text(&mut self, _utf8: &[u8]) -> ClipboardWriteResult {
+        ClipboardWriteResult::rejected()
+    }
+
+    fn write_image(
+        &mut self,
+        _png: &[u8],
+        _expected_sequence: Option<u32>,
+    ) -> ClipboardWriteResult {
+        self.sequence += 1;
+        ClipboardWriteResult::partial(self.sequence)
+    }
+
+    fn write_bundle(&mut self, _utf8: &[u8], _png: &[u8]) -> ClipboardWriteResult {
+        ClipboardWriteResult::rejected()
+    }
+
+    fn write_files(&mut self, _paths: &[PathBuf]) -> ClipboardWriteResult {
+        self.sequence += 1;
+        ClipboardWriteResult::partial(self.sequence)
+    }
+}
+
+#[test]
+fn a_partial_native_write_keeps_its_sequence_without_reporting_success() {
+    let mut host = ClipboardHost::new(PartiallyWrittenClipboard { sequence: 10 });
+
+    assert!(!host.deliver_image(vec![1, 2], None));
+    assert_eq!(host.self_sequence(), 11);
+
+    assert!(!host.deliver_files(vec![PathBuf::from("partial.txt")]));
+    assert_eq!(host.self_sequence(), 12);
+}
+
+fn numbered_copy(sequence: u32) -> ClipboardCopy {
+    ClipboardCopy {
+        sequence,
+        owner: 17,
+        has_text: true,
+        text: vec![b'a' + sequence as u8],
+        ..ClipboardCopy::default()
+    }
+}
+
+#[test]
+fn several_copies_that_arrive_while_one_is_being_drained_are_delivered_in_order() {
+    let mut host = ClipboardHost::new(BurstClipboard {
+        calls: VecDeque::from([0, 2, 3, 4, 4]),
+        copies: VecDeque::from([numbered_copy(2), numbered_copy(3), numbered_copy(4)]),
+        sequence: 4,
+    });
+
+    assert_eq!(host.poll(true).unwrap().text, b"c");
+    assert_eq!(host.poll(true).unwrap().text, b"d");
+    assert_eq!(host.poll(true).unwrap().text, b"e");
+    assert!(host.poll(true).is_none());
+}
+
+#[test]
+fn a_copy_owned_by_the_helper_is_not_queued_while_the_clipboard_is_reading() {
+    let mut own = numbered_copy(2);
+    own.owner = 0;
+    own.text = b"own".to_vec();
+    let mut host = ClipboardHost::new(BurstClipboard {
+        calls: VecDeque::from([0, 2, 2]),
+        copies: VecDeque::from([own]),
+        sequence: 2,
+    });
+    assert!(host.poll(true).is_none());
+    assert!(!host.reading());
 }

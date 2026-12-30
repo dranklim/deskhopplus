@@ -143,8 +143,13 @@ fn a_remedy_is_announced_once_until_the_state_changes() {
 fn firmware_outcome_stays_in_the_tooltip_and_menu_until_the_next_push() {
     let mut model = TrayModel::default();
     model.show_firmware(512 * 1024, 1024 * 1024);
+    model.show_firmware(512 * 1024, 1024 * 1024);
     assert!(model.view().tooltip.contains("Sending firmware — 50%"));
 
+    model.show_firmware(0, 0);
+    assert!(!model.view().tooltip.contains("Sending firmware"));
+
+    model.show_firmware(512 * 1024, 1024 * 1024);
     model.note_firmware("Firmware updated: the board is running v1.27 (127)", false);
     assert!(
         model
@@ -167,4 +172,61 @@ fn firmware_outcome_stays_in_the_tooltip_and_menu_until_the_next_push() {
             .tooltip
             .contains("Firmware updated: the board is running v1.27 (127)")
     );
+}
+
+#[test]
+fn peer_questions_notifications_and_duration_boundaries_are_visible_to_the_user() {
+    let mut model = TrayModel::default();
+    model.show_state(HELPER_CONNECTED);
+    model.show_peer(true);
+    assert!(model.view().tooltip.contains("Other computer connected"));
+    assert!(model.menu().iter().any(|row| matches!(
+        row,
+        TrayMenuRow::Info {
+            id: deskhop_helper::tray_model::MENU_ID_PEER,
+            label
+        } if label == "Other computer connected"
+    )));
+
+    let mut single = offer();
+    single.files.truncate(1);
+    assert_eq!(
+        deskhop_helper::tray_model::summary(&single),
+        "photo.png \u{2014} 2.0 MB, about 2 minutes."
+    );
+    assert_eq!(deskhop_helper::tray_model::duration_text(0), "1 seconds");
+    assert_eq!(deskhop_helper::tray_model::duration_text(60), "a minute");
+    assert_eq!(deskhop_helper::tray_model::duration_text(61), "2 minutes");
+
+    model.ask_about_files(&offer());
+    model.withdraw_file_question(999);
+    assert!(model.view().question.is_some());
+    model.withdraw_file_question(41);
+    assert!(model.view().question.is_none());
+
+    model.tell_user("warning");
+    model.tell_news("news");
+    assert_eq!(
+        model.take_events(),
+        vec![
+            PresenceEvent::Balloon {
+                message: "Files from the other computer: 2 files \u{2014} 2.0 MB, about 2 minutes. Click this to accept, or use the DeskHopPlus icon to decline.".to_owned(),
+                warning: true,
+            },
+            PresenceEvent::Balloon {
+                message: "warning".to_owned(),
+                warning: true,
+            },
+            PresenceEvent::Balloon {
+                message: "news".to_owned(),
+                warning: false,
+            },
+        ]
+    );
+
+    model.show_firmware(1, 1024);
+    model.note_firmware("done", false);
+    model.show_firmware(0, 0);
+    assert_eq!(model.view().firmware_line, "done");
+    assert!(model.take_question().is_none());
 }

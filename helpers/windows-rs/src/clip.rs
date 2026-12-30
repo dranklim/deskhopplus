@@ -107,7 +107,7 @@ pub trait AeadProvider {
 }
 
 struct AeadCallbacks {
-    provider: Box<dyn AeadProvider>,
+    provider: Option<Box<dyn AeadProvider>>,
 }
 
 struct HeldOffer {
@@ -122,6 +122,7 @@ pub struct ClipService {
     xfer: Box<DhXfer>,
     _aead_callbacks: Box<AeadCallbacks>,
     aead: Box<DhSealAead>,
+    aead_available: bool,
     entropy: EntropySource,
     rx_buffer: Vec<u8>,
     tx_payload: Vec<u8>,
@@ -176,7 +177,35 @@ impl ClipService {
     where
         E: FnMut(&mut [u8]) + 'static,
     {
-        let mut callbacks = Box::new(AeadCallbacks { provider });
+        Self::with_callbacks(
+            AeadCallbacks {
+                provider: Some(provider),
+            },
+            true,
+            Box::new(entropy),
+            capacity,
+        )
+    }
+
+    pub fn without_aead<E>(entropy: E, capacity: usize) -> Self
+    where
+        E: FnMut(&mut [u8]) + 'static,
+    {
+        Self::with_callbacks(
+            AeadCallbacks { provider: None },
+            false,
+            Box::new(entropy),
+            capacity,
+        )
+    }
+
+    fn with_callbacks(
+        callbacks: AeadCallbacks,
+        aead_available: bool,
+        entropy: EntropySource,
+        capacity: usize,
+    ) -> Self {
+        let mut callbacks = Box::new(callbacks);
         let callback_context = (&mut *callbacks) as *mut AeadCallbacks as *mut c_void;
         let aead = Box::new(DhSealAead {
             ctx: callback_context,
@@ -203,7 +232,8 @@ impl ClipService {
             xfer,
             _aead_callbacks: callbacks,
             aead,
-            entropy: Box::new(entropy),
+            aead_available,
+            entropy,
             rx_buffer,
             tx_payload: Vec::new(),
             may_send: true,
@@ -253,6 +283,12 @@ impl ClipService {
         if bytes.is_empty() {
             return Vec::new();
         }
+        if !self.aead_available {
+            return vec![ClipOutput::Note(
+                "a copy was not offered: this machine has no AES-GCM provider, and a payload never goes out unsealed"
+                    .to_owned(),
+            )];
+        }
 
         self.have_pending = true;
         self.pending_is_files = false;
@@ -278,6 +314,12 @@ impl ClipService {
         }
         if files.is_empty() {
             return Vec::new();
+        }
+        if !self.aead_available {
+            return vec![ClipOutput::Note(
+                "a file copy was not offered: this machine has no AES-GCM provider, and a payload never goes out unsealed"
+                    .to_owned(),
+            )];
         }
 
         let Some(meta) = encode_file_list(&files) else {
@@ -412,22 +454,20 @@ impl ClipService {
             self.wanted_capacity = 0;
             return Vec::new();
         }
-        if unsafe { core::dh_rs_xfer_can_set_rx_buffer(self.xfer_const_ptr()) } {
-            let mut replacement = vec![0u8; bytes];
-            let changed = unsafe {
-                core::dh_xfer_set_rx_buffer(
-                    self.xfer_ptr(),
-                    replacement.as_mut_ptr(),
-                    replacement.len(),
-                )
-            };
-            if changed {
-                self.rx_buffer = replacement;
-                self.wanted_capacity = 0;
-                return vec![ClipOutput::Note(format!(
-                    "the clipboard size cap is now {megabytes} MB"
-                ))];
-            }
+        let xfer = self.xfer_ptr();
+        let replacement = replace_rx_buffer(
+            unsafe { core::dh_rs_xfer_can_set_rx_buffer(self.xfer_const_ptr()) },
+            bytes,
+            |replacement| unsafe {
+                core::dh_xfer_set_rx_buffer(xfer, replacement.as_mut_ptr(), replacement.len())
+            },
+        );
+        if let Some(replacement) = replacement {
+            self.rx_buffer = replacement;
+            self.wanted_capacity = 0;
+            return vec![ClipOutput::Note(format!(
+                "the clipboard size cap is now {megabytes} MB"
+            ))];
         }
         self.wanted_capacity = bytes;
         vec![ClipOutput::Note(format!(
@@ -709,25 +749,22 @@ impl ClipService {
             )));
         }
 
-        if self.wanted_capacity != 0
-            && unsafe { core::dh_rs_xfer_can_set_rx_buffer(self.xfer_const_ptr()) }
-        {
-            let mut replacement = vec![0u8; self.wanted_capacity];
-            let changed = unsafe {
-                core::dh_xfer_set_rx_buffer(
-                    self.xfer_ptr(),
-                    replacement.as_mut_ptr(),
-                    replacement.len(),
-                )
-            };
-            if changed {
-                let megabytes = self.wanted_capacity / (1024 * 1024);
-                self.rx_buffer = replacement;
-                self.wanted_capacity = 0;
-                outputs.push(ClipOutput::Note(format!(
-                    "the clipboard size cap that was waiting is now in force: {megabytes} MB"
-                )));
-            }
+        let xfer = self.xfer_ptr();
+        let replacement = replace_rx_buffer(
+            self.wanted_capacity != 0
+                && unsafe { core::dh_rs_xfer_can_set_rx_buffer(self.xfer_const_ptr()) },
+            self.wanted_capacity,
+            |replacement| unsafe {
+                core::dh_xfer_set_rx_buffer(xfer, replacement.as_mut_ptr(), replacement.len())
+            },
+        );
+        if let Some(replacement) = replacement {
+            let megabytes = self.wanted_capacity / (1024 * 1024);
+            self.rx_buffer = replacement;
+            self.wanted_capacity = 0;
+            outputs.push(ClipOutput::Note(format!(
+                "the clipboard size cap that was waiting is now in force: {megabytes} MB"
+            )));
         }
 
         if self.have_pending && self.seal_tx_live() {
@@ -1251,6 +1288,30 @@ impl ClipService {
                 core::dh_rs_xfer_rx_is_held(self.xfer_const_ptr())
                     && core::dh_rs_xfer_rx_offer_id(self.xfer_const_ptr()) == offer.id
             };
+        if lazy {
+            let protocol_error = outputs
+                .iter()
+                .any(|output| matches!(output, ClipOutput::ProtocolError(_)));
+            let duplicate = accepted_lazy && had_offer && previous_id == offer.id;
+            let disposition = if protocol_error {
+                "conflict"
+            } else if !accepted_lazy {
+                "rejected"
+            } else if duplicate {
+                "duplicate"
+            } else {
+                "new"
+            };
+            let duplicates = unsafe { core::dh_rs_xfer_rx_duplicate_offers(self.xfer_const_ptr()) };
+            if !duplicate || duplicates == 1 {
+                outputs.push(ClipOutput::Note(format!(
+                    "[clipboard-debug] lazy offer id={} bytes={} disposition={disposition} previous_id={}",
+                    offer.id,
+                    offer.total,
+                    if had_offer { previous_id } else { 0 }
+                )));
+            }
+        }
         if accepted_lazy && (!had_offer || previous_id != offer.id) {
             self.lazy_image_id = Some(offer.id);
             outputs.push(ClipOutput::LazyImage {
@@ -1333,10 +1394,9 @@ impl ClipService {
             return outputs;
         }
 
-        if !had_offer || previous_id != offer.id {
-            self.receiving_timed = false;
-            self.swept_since = 0;
-        }
+        let new_offer = !had_offer || previous_id != offer.id;
+        self.receiving_timed &= new_offer;
+        self.swept_since *= u32::from(!new_offer);
 
         if offer.total <= FILE_PROMPT_THRESHOLD {
             let count = unsafe {
@@ -1422,14 +1482,27 @@ impl ClipService {
         let after = unsafe { core::dh_rs_xfer_rx_received(self.xfer_const_ptr()) };
         if after == before {
             outputs.push(ClipOutput::Note(format!(
-                "chunk {} of transfer {} opened but the transfer machine refused it",
-                chunk.seq, chunk.id
+                "chunk {} of transfer {} opened but the transfer machine refused it ({})",
+                chunk.seq,
+                chunk.id,
+                self.progress_line()
             )));
         }
         outputs
     }
 
     fn stale_reply(&mut self, frame_kind: u8, body: &[u8]) -> Vec<ClipOutput> {
+        self.stale_reply_with(frame_kind, body, |seal_id, out, cap| unsafe {
+            core::dh_seal_encode_stale(seal_id, out, cap)
+        })
+    }
+
+    fn stale_reply_with(
+        &mut self,
+        frame_kind: u8,
+        body: &[u8],
+        encode_stale: impl FnOnce(u32, *mut u8, usize) -> i32,
+    ) -> Vec<ClipOutput> {
         let mut seal_id = 0;
         let found =
             unsafe { core::dh_seal_peek_id(frame_kind, body.as_ptr(), body.len(), &mut seal_id) };
@@ -1438,15 +1511,12 @@ impl ClipService {
                 "a sealed message would not decode".to_owned(),
             )];
         }
-        let mut encoded = [0u8; 4];
-        let written =
-            unsafe { core::dh_seal_encode_stale(seal_id, encoded.as_mut_ptr(), encoded.len()) };
-        if written < 0 {
+        let Some(body) = encode_stale_reply(|out, cap| encode_stale(seal_id, out, cap)) else {
             return vec![ClipOutput::Note("a SEAL_STALE would not encode".to_owned())];
-        }
+        };
         vec![ClipOutput::Send {
             kind: DH_MSG_SEAL_STALE,
-            body: encoded[..written as usize].to_vec(),
+            body,
         }]
     }
 
@@ -1521,9 +1591,11 @@ impl ClipService {
                             transfer_id: action.id,
                         });
                     }
-                    if !unsafe { core::dh_rs_xfer_is_sending(self.xfer_const_ptr()) } {
-                        self.outgoing_provider = None;
-                    }
+                    let still_sending =
+                        unsafe { core::dh_rs_xfer_is_sending(self.xfer_const_ptr()) };
+                    self.outgoing_provider = still_sending
+                        .then_some(self.outgoing_provider.take())
+                        .flatten();
                     outputs.push(ClipOutput::Note(format!(
                         "transfer {} was abandoned: {}",
                         action.id,
@@ -1876,7 +1948,7 @@ fn encode_file_list(files: &[FileEntry]) -> Option<Vec<u8>> {
     let written = unsafe {
         core::dh_file_list_encode(
             entries.as_ptr(),
-            u16::try_from(entries.len()).ok()?,
+            entries.len() as u16,
             out.as_mut_ptr().cast::<c_char>(),
             out.len(),
         )
@@ -1896,7 +1968,10 @@ fn decode_file_list(meta: &[u8]) -> Option<(Vec<FileEntry>, u64)> {
     if !ok {
         return None;
     }
+    owned_file_list(&decoded)
+}
 
+fn owned_file_list(decoded: &DhFileList) -> Option<(Vec<FileEntry>, u64)> {
     let mut files = Vec::with_capacity(decoded.count as usize);
     for entry in &decoded.entries[..decoded.count as usize] {
         if entry.name.is_null() {
@@ -1934,7 +2009,8 @@ unsafe extern "C" fn aead_seal(
     let tag = unsafe { &mut *(tag as *mut [u8; 16]) };
     let sealed = callbacks
         .provider
-        .seal(key, nonce, aad, &plaintext, ciphertext, tag);
+        .as_mut()
+        .is_some_and(|provider| provider.seal(key, nonce, aad, &plaintext, ciphertext, tag));
     plaintext.fill(0);
     sealed
 }
@@ -1959,7 +2035,8 @@ unsafe extern "C" fn aead_open(
     let plaintext = unsafe { std::slice::from_raw_parts_mut(plaintext, ciphertext_len) };
     let opened = callbacks
         .provider
-        .open(key, nonce, aad, ciphertext, tag, plaintext);
+        .as_mut()
+        .is_some_and(|provider| provider.open(key, nonce, aad, ciphertext, tag, plaintext));
     if !opened {
         plaintext.fill(0);
     }
@@ -1978,5 +2055,372 @@ unsafe fn bytes_or_empty<'a>(bytes: *const u8, len: usize) -> &'a [u8] {
         &[]
     } else {
         unsafe { std::slice::from_raw_parts(bytes, len) }
+    }
+}
+
+fn replace_rx_buffer(
+    can_replace: bool,
+    bytes: usize,
+    replace: impl FnOnce(&mut [u8]) -> bool,
+) -> Option<Vec<u8>> {
+    if !can_replace {
+        return None;
+    }
+    let mut replacement = vec![0u8; bytes];
+    replace(&mut replacement).then_some(replacement)
+}
+
+fn encode_stale_reply(encode: impl FnOnce(*mut u8, usize) -> i32) -> Option<Vec<u8>> {
+    let mut encoded = [0u8; 4];
+    let written = encode(encoded.as_mut_ptr(), encoded.len());
+    let written = usize::try_from(written).ok()?;
+    (written == encoded.len()).then(|| encoded.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RefusingAead;
+
+    impl AeadProvider for RefusingAead {
+        fn seal(
+            &mut self,
+            _key: &[u8; 32],
+            _nonce: &[u8; 12],
+            _aad: &[u8],
+            _plaintext: &[u8],
+            _ciphertext: &mut [u8],
+            _tag: &mut [u8; 16],
+        ) -> bool {
+            false
+        }
+
+        fn open(
+            &mut self,
+            _key: &[u8; 32],
+            _nonce: &[u8; 12],
+            _aad: &[u8],
+            _ciphertext: &[u8],
+            _tag: &[u8; 16],
+            _plaintext: &mut [u8],
+        ) -> bool {
+            false
+        }
+    }
+
+    fn test_service(mut byte: u8) -> ClipService {
+        ClipService::new(
+            Box::new(RefusingAead),
+            move |out| {
+                for value in out {
+                    *value = byte;
+                    byte = byte.wrapping_add(13);
+                }
+            },
+            64 * 1024,
+        )
+    }
+
+    fn sent_body(outputs: Vec<ClipOutput>, expected: u8) -> Vec<u8> {
+        let mut found = Vec::new();
+        for output in outputs {
+            if let ClipOutput::Send { kind, body } = output {
+                assert_eq!(kind, expected);
+                found = body;
+            }
+        }
+        assert!(!found.is_empty());
+        found
+    }
+
+    fn make_live(a: &mut ClipService, b: &mut ClipService) {
+        let offer = sent_body(a.local_copy(ClipKind::Text, b"activate"), DH_MSG_SEAL_OFFER);
+        let accept = sent_body(b.received(DH_MSG_SEAL_OFFER, &offer), DH_MSG_SEAL_ACCEPT);
+        let outputs = a.received(DH_MSG_SEAL_ACCEPT, &accept);
+        assert!(outputs.iter().any(|output| {
+            matches!(output, ClipOutput::Note(note) if note.contains("seal is live"))
+        }));
+    }
+
+    fn install_offer(service: &mut ClipService, kind: u8, meta: &[u8], total: u64) -> u32 {
+        let offer = DhClipOffer {
+            id: 17,
+            kind,
+            total,
+            meta: meta.as_ptr(),
+            meta_len: meta.len() as u16,
+        };
+        let mut actions = [DhXferAction::default(); DH_XFER_BATCH_MAX + 2];
+        let count = unsafe {
+            core::dh_xfer_handle_offer(
+                service.xfer_ptr(),
+                &offer,
+                actions.as_mut_ptr(),
+                actions.len(),
+            )
+        };
+        assert!(count > 0);
+        offer.id
+    }
+
+    #[test]
+    fn internal_transfer_guards_report_each_impossible_state_without_panicking() {
+        let mut service = test_service(1);
+        assert_eq!(service.progress_line(), "nothing in flight");
+        assert!(service.start_pending_if_sealed().is_empty());
+        assert_eq!(
+            service.sealed_offer(),
+            vec![ClipOutput::Note(
+                "an offer was asked for with no transfer in flight".to_owned()
+            )]
+        );
+        assert_eq!(
+            service.sealed_chunk(9),
+            vec![ClipOutput::Note(
+                "chunk 9 was asked for and there is no such chunk".to_owned()
+            )]
+        );
+        assert!(service.reoffer().is_empty());
+        assert_eq!(
+            service.stale_reply(DH_MSG_CLIP_OFFER, &[]),
+            vec![ClipOutput::Note(
+                "a sealed message would not decode".to_owned()
+            )]
+        );
+
+        let unknown = DhXferAction {
+            kind: 250,
+            ..DhXferAction::default()
+        };
+        assert_eq!(
+            service.render(&[unknown]),
+            vec![ClipOutput::Note(
+                "the transfer core produced action 250, which this helper does not carry"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(clip_kind(ClipKind::Files as u8), ClipKind::Files);
+        assert_eq!(fail_reason(2), "the payload could not be produced");
+        assert_eq!(fail_reason(250), "an unrecorded reason");
+        assert!(std::panic::catch_unwind(|| clip_kind(250)).is_err());
+        let mut aead = RefusingAead;
+        assert!(!aead.open(&[0; 32], &[0; 12], &[], &[], &[0; 16], &mut []));
+    }
+
+    #[test]
+    fn progress_covers_queued_streaming_and_both_directions() {
+        let mut service = test_service(1);
+        service.tx_payload = vec![1, 2, 3];
+        let mut actions = [DhXferAction::default(); DH_XFER_BATCH_MAX + 2];
+        let count = unsafe {
+            core::dh_xfer_offer(
+                service.xfer_ptr(),
+                ClipKind::Text as u8,
+                std::ptr::null(),
+                0,
+                service.tx_payload.as_ptr(),
+                service.tx_payload.len() as u64,
+                actions.as_mut_ptr(),
+                actions.len(),
+            )
+        };
+        assert_eq!(count, 1);
+        assert!(
+            service
+                .progress_line()
+                .contains("sending 0/1 chunks, never requested")
+        );
+
+        let mut start = [DhXferAction::default(); DH_XFER_BATCH_MAX + 2];
+        assert_eq!(
+            unsafe {
+                core::dh_xfer_handle_request(
+                    service.xfer_ptr(),
+                    actions[0].id,
+                    start.as_mut_ptr(),
+                    start.len(),
+                )
+            },
+            0
+        );
+        assert!(
+            service
+                .progress_line()
+                .starts_with("sending 0/1 chunks, produced")
+        );
+
+        let file_meta = b"bad";
+        install_offer(&mut service, ClipKind::Files as u8, file_meta, 1);
+        assert!(service.progress_line().contains("receiving 0/1 chunks"));
+    }
+
+    #[test]
+    fn tick_resumes_a_pending_copy_when_the_seal_became_live() {
+        let mut a = test_service(1);
+        let mut b = test_service(2);
+        make_live(&mut a, &mut b);
+        a.have_pending = true;
+        a.pending = vec![7, 8, 9];
+        a.pending_kind = ClipKind::Text;
+
+        let outputs = a.tick(0, None);
+
+        assert!(outputs.iter().any(|output| {
+            matches!(output, ClipOutput::Note(note) if note.contains("could not be sealed"))
+        }));
+        assert!(!a.have_pending);
+    }
+
+    #[test]
+    fn lazy_payload_guards_abort_when_no_payload_or_transfer_exists() {
+        let mut without_provider = test_service(1);
+        let mut actions = [DhXferAction::default(); DH_XFER_BATCH_MAX + 2];
+        let count = unsafe {
+            core::dh_xfer_offer(
+                without_provider.xfer_ptr(),
+                ClipKind::Files as u8,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                3,
+                actions.as_mut_ptr(),
+                actions.len(),
+            )
+        };
+        assert_eq!(count, 1);
+        let mut needed = [DhXferAction::default(); DH_XFER_BATCH_MAX + 2];
+        assert_eq!(
+            unsafe {
+                core::dh_xfer_handle_request(
+                    without_provider.xfer_ptr(),
+                    actions[0].id,
+                    needed.as_mut_ptr(),
+                    needed.len(),
+                )
+            },
+            1
+        );
+        let outputs = without_provider.provide_lazy_payload();
+        assert!(outputs.iter().any(|output| {
+            matches!(output, ClipOutput::Note(note) if note.contains("promised none"))
+        }));
+        assert!(outputs.iter().any(|output| {
+            matches!(output, ClipOutput::Send { kind, .. } if *kind == DH_MSG_CLIP_CANCEL)
+        }));
+
+        let mut without_transfer = test_service(2);
+        without_transfer.outgoing_provider = Some(Box::new(|bytes| {
+            bytes.push(1);
+            true
+        }));
+        let outputs = without_transfer.provide_lazy_payload();
+        assert!(outputs.iter().any(|output| {
+            matches!(
+                output,
+                ClipOutput::Note(note)
+                    if note.contains("1 bytes and 0 were offered")
+            )
+        }));
+    }
+
+    #[test]
+    fn invalid_delivered_file_metadata_is_never_published() {
+        let mut malformed = test_service(1);
+        let bad = b"not-a-list";
+        install_offer(&mut malformed, ClipKind::Files as u8, bad, 0);
+        assert_eq!(
+            malformed.deliver_files(0),
+            vec![ClipOutput::Note(
+                "a file payload arrived with no list to split it by; nothing was written"
+                    .to_owned()
+            )]
+        );
+
+        let mut mismatched = test_service(2);
+        let valid = br#"[{"name":"one.bin","size":3}]"#;
+        install_offer(&mut mismatched, ClipKind::Files as u8, valid, 3);
+        assert_eq!(
+            mismatched.deliver_files(4),
+            vec![ClipOutput::Note(
+                "a file payload of 4 bytes did not match the 3 its list named; nothing was written"
+                    .to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn decoded_file_lists_reject_a_null_name_pointer() {
+        let mut decoded = DhFileList {
+            count: 1,
+            ..DhFileList::default()
+        };
+        decoded.entries[0].name = std::ptr::null();
+        assert!(owned_file_list(&decoded).is_none());
+    }
+
+    #[test]
+    fn reoffer_requires_a_live_transfer_and_payload() {
+        let mut service = test_service(1);
+        let payload = [1u8, 2, 3];
+        let mut actions = [DhXferAction::default(); DH_XFER_BATCH_MAX + 2];
+        assert_eq!(
+            unsafe {
+                core::dh_xfer_offer(
+                    service.xfer_ptr(),
+                    ClipKind::Files as u8,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    payload.len() as u64,
+                    actions.as_mut_ptr(),
+                    actions.len(),
+                )
+            },
+            1
+        );
+
+        assert!(service.reoffer().is_empty());
+    }
+
+    #[test]
+    fn impossible_ffi_failures_are_reported_without_weakening_safety() {
+        assert_eq!(replace_rx_buffer(false, 4, |_| true), None);
+        assert_eq!(replace_rx_buffer(true, 4, |_| false), None);
+        assert_eq!(
+            replace_rx_buffer(true, 4, |replacement| {
+                replacement[0] = 7;
+                true
+            }),
+            Some(vec![7, 0, 0, 0])
+        );
+
+        assert_eq!(encode_stale_reply(|_, _| -1), None);
+        assert_eq!(encode_stale_reply(|_, _| 5), None);
+        assert_eq!(
+            encode_stale_reply(|out, cap| {
+                assert_eq!(cap, 4);
+                unsafe {
+                    std::slice::from_raw_parts_mut(out, cap)
+                        .copy_from_slice(&0x1122_3344u32.to_le_bytes());
+                }
+                4
+            }),
+            Some(0x1122_3344u32.to_le_bytes().to_vec())
+        );
+    }
+
+    #[test]
+    fn an_impossible_live_stale_reply_encode_failure_does_not_panic() {
+        let mut service = test_service(1);
+        let offer = sent_body(
+            service.local_copy(ClipKind::Text, b"activate"),
+            DH_MSG_SEAL_OFFER,
+        );
+
+        assert_eq!(
+            service.stale_reply_with(DH_MSG_CLIP_OFFER, &offer, |_, _, _| -1),
+            vec![ClipOutput::Note("a SEAL_STALE would not encode".to_owned())]
+        );
     }
 }

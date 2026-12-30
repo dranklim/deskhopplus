@@ -18,6 +18,7 @@ const DH_MSG_CLIP_OFFER: u8 = 0x30;
 const DH_MSG_CLIP_REQUEST: u8 = 0x31;
 const DH_MSG_SEAL_OFFER: u8 = 0x37;
 const DH_MSG_CLIP_CHUNK: u8 = 0x32;
+const DH_MSG_CLIP_CANCEL: u8 = 0x34;
 const DH_MSG_CLIP_RETRANSMIT: u8 = 0x35;
 const DH_MSG_CLIP_CREDIT: u8 = 0x36;
 const DH_MSG_SEAL_ACCEPT: u8 = 0x38;
@@ -104,6 +105,34 @@ impl AeadProvider for TestAead {
     }
 }
 
+struct FailingAead;
+
+impl AeadProvider for FailingAead {
+    fn seal(
+        &mut self,
+        _key: &[u8; 32],
+        _nonce: &[u8; 12],
+        _aad: &[u8],
+        _plaintext: &[u8],
+        _ciphertext: &mut [u8],
+        _tag: &mut [u8; 16],
+    ) -> bool {
+        false
+    }
+
+    fn open(
+        &mut self,
+        _key: &[u8; 32],
+        _nonce: &[u8; 12],
+        _aad: &[u8],
+        _ciphertext: &[u8],
+        _tag: &[u8; 16],
+        _plaintext: &mut [u8],
+    ) -> bool {
+        false
+    }
+}
+
 struct TestAeadContext {
     provider: TestAead,
 }
@@ -129,12 +158,12 @@ unsafe extern "C" fn test_aead_seal(
             std::slice::from_raw_parts(aad, aad_len)
         }
     };
-    let plaintext = unsafe { std::slice::from_raw_parts(plaintext, plaintext_len) };
+    let plaintext = unsafe { std::slice::from_raw_parts(plaintext, plaintext_len) }.to_vec();
     let ciphertext = unsafe { std::slice::from_raw_parts_mut(ciphertext, plaintext_len) };
     let tag = unsafe { &mut *(tag as *mut [u8; 16]) };
     context
         .provider
-        .seal(key, nonce, aad, plaintext, ciphertext, tag)
+        .seal(key, nonce, aad, &plaintext, ciphertext, tag)
 }
 
 unsafe extern "C" fn test_aead_open(
@@ -166,6 +195,286 @@ unsafe extern "C" fn test_entropy(context: *mut c_void, output: *mut u8, len: us
             .wrapping_add(context.counter);
     }
     true
+}
+
+#[test]
+fn unavailable_aead_disables_only_clipboard_transfers() {
+    let mut service = ClipService::without_aead(|_| {}, 64 * 1024);
+
+    assert_eq!(
+        service.local_copy(ClipKind::Text, b"secret"),
+        vec![ClipOutput::Note(
+            "a copy was not offered: this machine has no AES-GCM provider, and a payload never goes out unsealed"
+                .to_owned()
+        )]
+    );
+
+    let read = Rc::new(Cell::new(false));
+    let read_in_provider = Rc::clone(&read);
+    assert_eq!(
+        service.local_copy_files(
+            vec![FileEntry {
+                name: "secret.bin".to_owned(),
+                size: 6,
+            }],
+            move |bytes| {
+                read_in_provider.set(true);
+                bytes.extend_from_slice(b"secret");
+                true
+            },
+        ),
+        vec![ClipOutput::Note(
+            "a file copy was not offered: this machine has no AES-GCM provider, and a payload never goes out unsealed"
+                .to_owned()
+        )]
+    );
+    assert!(
+        !read.get(),
+        "a disabled clipboard must not read copied files"
+    );
+    assert!(!service.awaiting_send());
+}
+
+#[test]
+fn invalid_local_copies_are_reported_without_starting_a_transfer() {
+    let mut service = service(1);
+    assert!(service.local_copy(ClipKind::Text, &[]).is_empty());
+    assert!(service.local_copy_files(Vec::new(), |_| false).is_empty());
+
+    let oversized_name = vec![FileEntry {
+        name: "x".repeat(usize::from(u16::MAX) + 1),
+        size: 1,
+    }];
+    assert_eq!(
+        service.local_copy_files(oversized_name, |bytes| {
+            bytes.push(1);
+            true
+        }),
+        vec![ClipOutput::Note(
+            "1 file(s) were copied and their names would not fit one offer, so nothing was sent"
+                .to_owned()
+        )]
+    );
+
+    let overflowing = vec![
+        FileEntry {
+            name: "first.bin".to_owned(),
+            size: u64::MAX,
+        },
+        FileEntry {
+            name: "second.bin".to_owned(),
+            size: 1,
+        },
+    ];
+    assert_eq!(
+        service.local_copy_files(overflowing, |bytes| {
+            bytes.push(1);
+            true
+        }),
+        vec![ClipOutput::Note(
+            "the copied files add up to more than can be transferred".to_owned()
+        )]
+    );
+
+    let too_many = vec![
+        FileEntry {
+            name: "x".to_owned(),
+            size: 0,
+        };
+        core::DH_FILE_LIST_MAX + 1
+    ];
+    assert_eq!(
+        service.local_copy_files(too_many, |_| true),
+        vec![ClipOutput::Note(format!(
+            "{} file(s) were copied and their names would not fit one offer, so nothing was sent",
+            core::DH_FILE_LIST_MAX + 1
+        ))]
+    );
+
+    let too_wordy = vec![
+        FileEntry {
+            name: "x".repeat(200),
+            size: 0,
+        };
+        core::DH_FILE_LIST_MAX
+    ];
+    assert_eq!(
+        service.local_copy_files(too_wordy, |_| true),
+        vec![ClipOutput::Note(format!(
+            "{} file(s) were copied and their names would not fit one offer, so nothing was sent",
+            core::DH_FILE_LIST_MAX
+        ))]
+    );
+    assert!(!service.awaiting_send());
+}
+
+#[test]
+fn disabling_sending_rejects_file_copies_before_reading_them() {
+    let mut service = service(1);
+    let _ = service.policy_changed(DH_CLIP_MAY_RECEIVE);
+    let read = Rc::new(Cell::new(false));
+    let read_in_provider = Rc::clone(&read);
+
+    let outputs = service.local_copy_files(
+        vec![FileEntry {
+            name: "blocked.bin".to_owned(),
+            size: 1,
+        }],
+        move |bytes| {
+            read_in_provider.set(true);
+            bytes.push(1);
+            true
+        },
+    );
+
+    assert!(!read.get());
+    assert_eq!(
+        outputs,
+        vec![ClipOutput::Note(
+            "a file copy was not offered: the board has clipboard sending turned off in this direction"
+                .to_owned()
+        )]
+    );
+}
+
+#[test]
+fn file_decisions_ignore_absent_and_mismatched_offers() {
+    let mut idle = service(1);
+    assert!(idle.decline_files(1).is_empty());
+    assert!(idle.abort_receive().is_empty());
+
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries {
+        auto_user_arrival: true,
+        ..Deliveries::default()
+    };
+    let payload = vec![b'f'; ClipService::FILE_PROMPT_THRESHOLD as usize + 1];
+    let payload_for_provider = payload.clone();
+    let outputs = a.local_copy_files(
+        vec![FileEntry {
+            name: "held.bin".to_owned(),
+            size: payload.len() as u64,
+        }],
+        move |bytes| {
+            bytes.extend_from_slice(&payload_for_provider);
+            true
+        },
+    );
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    let id = b
+        .awaiting_decision()
+        .expect("the large file set was not held")
+        .id;
+
+    assert!(b.accept_files(id.wrapping_add(1)).is_empty());
+    assert!(b.decline_files(id.wrapping_add(1)).is_empty());
+    assert_eq!(b.awaiting_decision().map(|offer| offer.id), Some(id));
+}
+
+#[test]
+fn a_size_cap_can_match_apply_immediately_or_wait_for_an_arrival_to_finish() {
+    let mut idle = service(1);
+    assert!(idle.capacity_changed(2).is_empty());
+    assert_eq!(
+        idle.capacity_changed(1),
+        vec![ClipOutput::Note(
+            "the clipboard size cap is now 1 MB".to_owned()
+        )]
+    );
+
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries {
+        auto_user_arrival: true,
+        ..Deliveries::default()
+    };
+    let payload = vec![b'c'; 1_500_000];
+    let payload_for_provider = payload.clone();
+    let outputs = a.local_copy_files(
+        vec![FileEntry {
+            name: "large.bin".to_owned(),
+            size: payload.len() as u64,
+        }],
+        move |bytes| {
+            bytes.extend_from_slice(&payload_for_provider);
+            true
+        },
+    );
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert_eq!(
+        b.capacity_changed(1),
+        vec![ClipOutput::Note(
+            "the clipboard size cap changed to 1 MB and will take effect when nothing is arriving"
+                .to_owned()
+        )]
+    );
+    let id = b
+        .awaiting_decision()
+        .expect("the large file set was not held")
+        .id;
+    let _ = b.decline_files(id);
+    assert!(b.tick(0, None).iter().any(
+        |output| matches!(output, ClipOutput::Note(note) if note.contains("waiting is now in force: 1 MB"))
+    ));
+}
+
+#[test]
+fn an_over_cap_multi_file_message_is_told_to_the_user_on_the_next_tick() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+    assert!(b.user_is_here().is_empty());
+
+    let files = vec![
+        FileEntry {
+            name: "first.bin".to_owned(),
+            size: 1_500_000,
+        },
+        FileEntry {
+            name: "second.bin".to_owned(),
+            size: 1_000_000,
+        },
+    ];
+    let outputs = a.local_copy_files(files, |bytes| {
+        bytes.resize(2_500_000, 0);
+        true
+    });
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    let outputs = b.tick(0, None);
+    assert!(outputs.iter().any(|output| {
+        matches!(
+            output,
+            ClipOutput::TellUser(message)
+                if message.contains("2 files") && message.contains("larger than the 2 MB")
+        )
+    }));
 }
 
 #[test]
@@ -203,6 +512,309 @@ fn a_copy_never_leaves_unsealed_and_first_offers_a_seal() {
             .any(|part| part == b"secret text")),
         "the clipboard bytes must not be put on the wire before a seal is live"
     );
+}
+
+#[test]
+fn unusable_seal_entropy_reports_that_nothing_can_be_sent() {
+    let mut service = ClipService::new(Box::new(TestAead), |out| out.fill(0), 64 * 1024);
+
+    let outputs = service.local_copy(ClipKind::Text, b"cannot be offered");
+
+    assert!(
+        outputs
+            .iter()
+            .all(|output| !matches!(output, ClipOutput::Send { .. }))
+    );
+    assert!(outputs.iter().any(|output| {
+        matches!(
+            output,
+            ClipOutput::Note(note)
+                if note.contains("seal could not be offered") && note.contains("error -6")
+        )
+    }));
+    assert!(!service.awaiting_send());
+}
+
+#[test]
+fn malformed_seal_controls_are_reported_and_unknown_stale_ids_are_ignored() {
+    let mut service = service(1);
+    assert!(matches!(
+        service.received(DH_MSG_SEAL_OFFER, &[]).as_slice(),
+        [ClipOutput::Note(note)] if note.contains("seal offer could not be accepted")
+    ));
+    assert!(matches!(
+        service.received(DH_MSG_SEAL_ACCEPT, &[]).as_slice(),
+        [ClipOutput::Note(note)] if note.contains("seal accept could not be used")
+    ));
+    assert_eq!(
+        service.received(DH_MSG_SEAL_STALE, &[]),
+        vec![ClipOutput::Note("a SEAL_STALE would not decode".to_owned())]
+    );
+    assert!(
+        service
+            .received(DH_MSG_SEAL_STALE, &123u32.to_le_bytes())
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_live_seal_failure_abandons_offers_and_chunks_without_sending_cleartext() {
+    let mut a = ClipService::new(Box::new(FailingAead), |out| out.fill(7), 64 * 1024);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+    let outputs = a.local_copy(ClipKind::Text, b"provider refuses encryption");
+
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert!(delivered_to_b.bytes.is_empty());
+    assert!(
+        delivered_to_b
+            .frames
+            .iter()
+            .all(|(kind, _)| *kind != DH_MSG_CLIP_OFFER && *kind != DH_MSG_CLIP_CHUNK)
+    );
+    assert!(
+        delivered_to_a.notes.iter().any(|note| {
+            note.contains("offer could not be sealed") && note.contains("error -3")
+        })
+    );
+
+    let _ = a.received(DH_MSG_CLIP_REQUEST, &1u32.to_le_bytes());
+    let mut credit = [0u8; 6];
+    credit[..4].copy_from_slice(&1u32.to_le_bytes());
+    credit[4..].copy_from_slice(&1u16.to_le_bytes());
+    let outputs = a.received(DH_MSG_CLIP_CREDIT, &credit);
+    assert!(
+        outputs.iter().any(|output| {
+            matches!(
+                output,
+                ClipOutput::Note(note)
+                    if note.contains("chunk 0 could not be sealed") && note.contains("error -3")
+            )
+        }),
+        "{outputs:?}"
+    );
+}
+
+#[test]
+fn corrupt_authenticated_offers_and_chunks_are_reported_without_delivery() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+    let outputs = a.local_copy(ClipKind::Text, &vec![b'a'; 8_000]);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    assert_eq!(delivered_to_b.bytes.len(), 1);
+
+    let offer = delivered_to_a
+        .frames
+        .iter()
+        .find(|(kind, _)| *kind == DH_MSG_CLIP_OFFER)
+        .expect("no sealed offer")
+        .1
+        .clone();
+    let chunk = delivered_to_a
+        .frames
+        .iter()
+        .find(|(kind, _)| *kind == DH_MSG_CLIP_CHUNK)
+        .expect("no sealed chunk")
+        .1
+        .clone();
+    let mut corrupt_offer = offer;
+    *corrupt_offer.last_mut().expect("sealed offer tag") ^= 0x80;
+    let mut corrupt_chunk = chunk;
+    *corrupt_chunk.last_mut().expect("sealed chunk tag") ^= 0x80;
+
+    let offer_outputs = b.received(DH_MSG_CLIP_OFFER, &corrupt_offer);
+    assert!(offer_outputs.iter().any(|output| {
+        matches!(
+            output,
+            ClipOutput::Note(note)
+                if note.contains("offer could not be opened") && note.contains("error -3")
+        )
+    }));
+    let chunk_outputs = b.received(DH_MSG_CLIP_CHUNK, &corrupt_chunk);
+    assert!(chunk_outputs.iter().any(|output| {
+        matches!(
+            output,
+            ClipOutput::Note(note)
+                if note.contains("chunk could not be opened") && note.contains("error -3")
+        )
+    }));
+}
+
+#[test]
+fn a_disabled_receiver_cannot_decode_even_a_malformed_offer() {
+    let mut service = service(1);
+    let _ = service.policy_changed(DH_CLIP_MAY_SEND);
+
+    assert_eq!(
+        service.received(DH_MSG_CLIP_OFFER, &[]),
+        vec![ClipOutput::Note("an offer would not decode".to_owned())]
+    );
+}
+
+#[test]
+fn an_offer_for_a_forgotten_seal_requests_a_fresh_exchange() {
+    let mut sender = service(1);
+    let mut receiver = service(2);
+    let mut delivered_to_sender = Deliveries::default();
+    let mut delivered_to_receiver = Deliveries::default();
+    let warm = sender.local_copy(ClipKind::Text, b"warm");
+    settle(
+        &mut sender,
+        &mut receiver,
+        Side::A,
+        warm,
+        &mut delivered_to_sender,
+        &mut delivered_to_receiver,
+    );
+    let offer = delivered_to_sender
+        .frames
+        .iter()
+        .rev()
+        .find(|(kind, _)| *kind == DH_MSG_CLIP_OFFER)
+        .expect("no sealed offer")
+        .1
+        .clone();
+
+    let mut fresh = service(3);
+    let outputs = fresh.received(DH_MSG_CLIP_OFFER, &offer);
+
+    assert!(outputs.iter().any(|output| {
+        matches!(output, ClipOutput::Send { kind, body } if *kind == DH_MSG_SEAL_STALE && body == &offer[4..8])
+    }));
+}
+
+#[test]
+fn malformed_and_mismatched_file_offers_are_cancelled_before_acceptance() {
+    let mut receiver = service(1);
+    let mut peer = TestSealPeer::connect(&mut receiver);
+
+    for (meta, total, expected) in [
+        (
+            b"".as_slice(),
+            0,
+            "a file offer named files this helper will not write, so it was refused",
+        ),
+        (
+            b"not-a-list".as_slice(),
+            0,
+            "a file offer named files this helper will not write, so it was refused",
+        ),
+        (
+            br#"[{"name":"one.bin","size":3}]"#.as_slice(),
+            4,
+            "a file offer promised 4 bytes and listed 3, so it was refused",
+        ),
+        (
+            b"[{\"name\":\"\xff\",\"size\":0}]".as_slice(),
+            0,
+            "a file offer named files this helper will not write, so it was refused",
+        ),
+    ] {
+        let body = peer.offer(DhClipOffer {
+            id: 7,
+            kind: ClipKind::Files as u8,
+            total,
+            meta: meta.as_ptr(),
+            meta_len: meta.len() as u16,
+        });
+        let outputs = receiver.received(DH_MSG_CLIP_OFFER, &body);
+        assert!(outputs.iter().any(|output| {
+            matches!(
+                output,
+                ClipOutput::Send { kind, body }
+                    if *kind == DH_MSG_CLIP_CANCEL && body == &7u32.to_le_bytes()
+            )
+        }));
+        assert!(
+            outputs
+                .iter()
+                .any(|output| matches!(output, ClipOutput::Note(note) if note == expected))
+        );
+    }
+    assert!(receiver.awaiting_decision().is_none());
+}
+
+#[test]
+fn a_retried_small_file_offer_keeps_the_live_transfer_timer() {
+    let mut receiver = service(1);
+    let mut peer = TestSealPeer::connect(&mut receiver);
+    let total = 3u64;
+    let meta = br#"[{"name":"small.bin","size":3}]"#;
+    let body = peer.offer(DhClipOffer {
+        id: 12,
+        kind: ClipKind::Files as u8,
+        total,
+        meta: meta.as_ptr(),
+        meta_len: meta.len() as u16,
+    });
+
+    let first = receiver.received(DH_MSG_CLIP_OFFER, &body);
+    assert!(first.iter().any(|output| {
+        matches!(output, ClipOutput::Note(note) if note.contains("without asking"))
+    }));
+    let retry = receiver.received(DH_MSG_CLIP_OFFER, &body);
+    assert!(
+        retry.iter().all(
+            |output| !matches!(output, ClipOutput::Note(note) if note.contains("without asking"))
+        ),
+        "a duplicate small offer must not restart the transfer as a new offer"
+    );
+}
+
+#[test]
+fn a_retried_held_file_offer_does_not_replace_the_question() {
+    let mut receiver = service(1);
+    let mut peer = TestSealPeer::connect(&mut receiver);
+    let total = ClipService::FILE_PROMPT_THRESHOLD + 1;
+    let meta = format!(r#"[{{"name":"held.bin","size":{total}}}]"#);
+    let body = peer.offer(DhClipOffer {
+        id: 9,
+        kind: ClipKind::Files as u8,
+        total,
+        meta: meta.as_ptr(),
+        meta_len: meta.len() as u16,
+    });
+
+    let first = receiver.received(DH_MSG_CLIP_OFFER, &body);
+    let held = receiver
+        .awaiting_decision()
+        .cloned()
+        .expect("the file offer was not held");
+    assert!(first.iter().any(|output| {
+        matches!(output, ClipOutput::Note(note) if note.contains("held for acceptance"))
+    }));
+
+    assert!(receiver.received(DH_MSG_CLIP_OFFER, &body).is_empty());
+    assert_eq!(
+        receiver.awaiting_decision(),
+        Some(&FileOffer {
+            id: 9,
+            total,
+            files: vec![FileEntry {
+                name: "held.bin".to_owned(),
+                size: total,
+            }],
+        })
+    );
+    assert_eq!(held.total, total);
 }
 
 #[test]
@@ -435,6 +1047,199 @@ fn a_large_image_is_prefetched_only_after_the_paste_side_requests_it() {
     assert_eq!(delivered_to_b.lazy_images, vec![(1, payload.len() as u64)]);
     assert_eq!(delivered_to_b.bytes, vec![payload]);
     assert!(delivered_to_a.bytes.is_empty());
+}
+
+#[test]
+fn a_small_image_is_delivered_eagerly_without_a_lazy_prefetch() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+    let payload: Vec<u8> = (0..1_024).map(|index| (index % 251) as u8).collect();
+
+    let outputs = a.local_copy(ClipKind::Png, &payload);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert!(delivered_to_b.lazy_images.is_empty());
+    assert_eq!(delivered_to_b.bytes, vec![payload]);
+}
+
+#[test]
+fn a_lazy_offer_retry_does_not_reclaim_the_image_or_flood_duplicate_logs() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries {
+        manual_lazy_requests: true,
+        ..Deliveries::default()
+    };
+    let payload = vec![0x55; ClipService::EAGER_IMAGE_THRESHOLD as usize + 1];
+    let outputs = a.local_copy(ClipKind::Png, &payload);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    assert_eq!(delivered_to_b.lazy_images.len(), 1);
+
+    let armed = a.tick(0, None);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        armed,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    let retry = a.tick(ClipService::SWEEP_DELAY_MS, None);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        retry,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    let retry_again = a.tick(ClipService::SWEEP_DELAY_MS * 2, None);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        retry_again,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert_eq!(
+        delivered_to_b.lazy_images.len(),
+        1,
+        "an idempotent offer retry reclaimed the clipboard"
+    );
+    assert!(delivered_to_b.notes.iter().any(|note| {
+        note.contains("[clipboard-debug] lazy offer id=") && note.contains("disposition=duplicate")
+    }));
+}
+
+#[test]
+fn a_lazy_transfer_completes_after_a_duplicate_offer_retry() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries {
+        manual_lazy_requests: true,
+        ..Deliveries::default()
+    };
+    let payload = vec![0x35; ClipService::EAGER_IMAGE_THRESHOLD as usize + 1];
+    let outputs = a.local_copy(ClipKind::Png, &payload);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    let id = delivered_to_b.lazy_images[0].0;
+
+    let _ = a.tick(0, None);
+    let retry = a.tick(ClipService::SWEEP_DELAY_MS, None);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        retry,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    let request = b.request_lazy_image(id);
+    settle(
+        &mut a,
+        &mut b,
+        Side::B,
+        request,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert_eq!(delivered_to_b.bytes, vec![payload]);
+    assert!(delivered_to_b.notes.iter().any(|note| {
+        note.contains("transfer completed after 1 duplicate offer(s) were observed")
+    }));
+}
+
+#[test]
+fn replacing_a_lazy_image_cancels_its_receive_and_prevents_delivery() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries {
+        manual_lazy_requests: true,
+        ..Deliveries::default()
+    };
+    let payload = vec![0x55; ClipService::EAGER_IMAGE_THRESHOLD as usize + 1];
+    let outputs = a.local_copy(ClipKind::Png, &payload);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    let id = delivered_to_b.lazy_images[0].0;
+
+    assert!(b.lazy_image_was_replaced(id.wrapping_add(1)).is_empty());
+    let replaced = b.lazy_image_was_replaced(id);
+    settle(
+        &mut a,
+        &mut b,
+        Side::B,
+        replaced,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert!(b.request_lazy_image(id).is_empty());
+    assert!(delivered_to_b.bytes.is_empty());
+}
+
+#[test]
+fn ending_the_session_cancels_an_unrequested_lazy_image() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries {
+        manual_lazy_requests: true,
+        ..Deliveries::default()
+    };
+    let payload = vec![0x75; ClipService::EAGER_IMAGE_THRESHOLD as usize + 1];
+    let outputs = a.local_copy(ClipKind::Png, &payload);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    let id = delivered_to_b.lazy_images[0].0;
+
+    let outputs = b.session_ended();
+
+    assert!(outputs.iter().any(|output| {
+        matches!(output, ClipOutput::CancelLazyImage { transfer_id } if *transfer_id == id)
+    }));
+    assert!(delivered_to_b.bytes.is_empty());
 }
 
 #[test]
@@ -824,10 +1629,14 @@ fn stall_diagnostics_distinguish_unknown_clean_and_named_board_drops() {
     assert!(ClipService::drops_line(Some(&DhDeviceDrops::default())).contains("no drops"));
 
     let truncated = DhDeviceDrops {
+        reports: 2,
+        inbound: 1,
         truncated: 3,
         ..DhDeviceDrops::default()
     };
     let line = ClipService::drops_line(Some(&truncated));
+    assert!(line.contains("reports not taken 2"));
+    assert!(line.contains("from peer board 1"));
     assert!(line.contains("peer frames truncated 3"));
     assert!(!line.contains("orphan"));
 
@@ -1410,6 +2219,39 @@ fn a_copy_waiting_for_a_seal_survives_a_session_end() {
 }
 
 #[test]
+fn a_completed_session_end_discards_the_seal_and_requires_a_fresh_offer() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+    let warm = a.local_copy(ClipKind::Text, b"before the drop");
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        warm,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    assert_eq!(delivered_to_b.bytes.len(), 1);
+
+    let dropped = a.session_ended();
+    assert!(
+        dropped
+            .iter()
+            .all(|output| !matches!(output, ClipOutput::Send { .. })),
+        "a dead session emitted a frame: {dropped:?}"
+    );
+    let after = a.local_copy(ClipKind::Text, b"after the drop");
+    assert!(after.iter().any(|output| {
+        matches!(
+            output,
+            ClipOutput::Send { kind, .. } if *kind == DH_MSG_SEAL_OFFER
+        )
+    }));
+}
+
+#[test]
 fn a_stale_seal_is_replaced_without_losing_the_new_copy() {
     let mut a = service(1);
     let mut b = service(2);
@@ -1447,6 +2289,179 @@ fn a_stale_seal_is_replaced_without_losing_the_new_copy() {
             .iter()
             .any(|note| note.contains("offering a fresh one"))
     );
+}
+
+#[test]
+fn a_stale_seal_with_nothing_in_flight_is_acknowledged() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+    let outputs = a.local_copy(ClipKind::Text, b"warm the seal");
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    let offer = delivered_to_a
+        .frames
+        .iter()
+        .rev()
+        .find(|(kind, _)| *kind == DH_MSG_CLIP_OFFER)
+        .expect("no sealed offer")
+        .1
+        .clone();
+    let seal_id = &offer[4..8];
+
+    assert_eq!(
+        a.received(DH_MSG_SEAL_STALE, seal_id),
+        vec![ClipOutput::Note(
+            "the far helper lost the seal; nothing was waiting on it".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_stale_offer_before_the_first_copy_was_reoffered() {
+    let mut a = service(1);
+    let offer = a.local_copy(ClipKind::Text, b"still pending");
+    let exchange = offer
+        .iter()
+        .find_map(|output| match output {
+            ClipOutput::Send { kind, body } if *kind == DH_MSG_SEAL_OFFER => Some(body),
+            _ => None,
+        })
+        .expect("no initial seal offer");
+
+    let replacement = a.received(DH_MSG_SEAL_STALE, &exchange[..4]);
+
+    assert!(replacement.iter().any(|output| {
+        matches!(output, ClipOutput::Send { kind, .. } if *kind == DH_MSG_SEAL_OFFER)
+    }));
+    assert!(replacement.iter().any(
+        |output| matches!(output, ClipOutput::Note(note) if note.contains("offering a fresh one"))
+    ));
+}
+
+#[test]
+fn an_eager_transfer_is_reoffered_after_the_far_seal_forgets_it() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+    let warm = a.local_copy(ClipKind::Text, b"warm the seal");
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        warm,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    let mut drops = [(DH_MSG_CLIP_REQUEST, usize::MAX)];
+    let outputs = a.local_copy(ClipKind::Text, b"retain this payload");
+    settle_with_drops(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+        &mut drops,
+    );
+    let offer = delivered_to_a
+        .frames
+        .iter()
+        .rev()
+        .find(|(kind, _)| *kind == DH_MSG_CLIP_OFFER)
+        .expect("no sealed offer")
+        .1
+        .clone();
+    let stale = a.received(DH_MSG_SEAL_STALE, &offer[4..8]);
+    assert!(stale.iter().any(|output| {
+        matches!(output, ClipOutput::Send { kind, .. } if *kind == DH_MSG_SEAL_OFFER)
+    }));
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        stale,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert_eq!(
+        delivered_to_b.bytes.last().map(Vec::as_slice),
+        Some(b"retain this payload".as_slice())
+    );
+}
+
+#[test]
+fn a_lazy_file_offer_is_reoffered_after_the_far_seal_forgets_it() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries {
+        auto_user_arrival: true,
+        auto_file_decision: Some(true),
+        ..Deliveries::default()
+    };
+    let warm = a.local_copy(ClipKind::Text, b"warm the seal");
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        warm,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    let payload = vec![b'l'; ClipService::FILE_PROMPT_THRESHOLD as usize + 1024];
+    let payload_for_provider = payload.clone();
+    let mut drops = [(DH_MSG_CLIP_REQUEST, usize::MAX)];
+    let outputs = a.local_copy_files(
+        vec![FileEntry {
+            name: "lazy.bin".to_owned(),
+            size: payload.len() as u64,
+        }],
+        move |bytes| {
+            bytes.extend_from_slice(&payload_for_provider);
+            true
+        },
+    );
+    settle_with_drops(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+        &mut drops,
+    );
+    let offer = delivered_to_a
+        .frames
+        .iter()
+        .rev()
+        .find(|(kind, _)| *kind == DH_MSG_CLIP_OFFER)
+        .expect("no sealed file offer")
+        .1
+        .clone();
+    let stale = a.received(DH_MSG_SEAL_STALE, &offer[4..8]);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        stale,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert_eq!(delivered_to_b.files.len(), 1);
+    assert_eq!(delivered_to_b.files[0].bytes, payload);
 }
 
 #[test]
@@ -1595,8 +2610,8 @@ fn a_conflicting_authenticated_offer_reports_a_protocol_error() {
     let mut body_len = 0;
     let mut offer = DhClipOffer {
         id: 9,
-        kind: ClipKind::Text as u8,
-        total: 1,
+        kind: ClipKind::Png as u8,
+        total: ClipService::EAGER_IMAGE_THRESHOLD + 1,
         meta: std::ptr::null(),
         meta_len: 0,
     };
@@ -1613,9 +2628,21 @@ fn a_conflicting_authenticated_offer_reports_a_protocol_error() {
         },
         0
     );
-    let _ = service.received(DH_MSG_CLIP_OFFER, &body[..body_len]);
+    let first = service.received(DH_MSG_CLIP_OFFER, &body[..body_len]);
+    assert!(
+        first
+            .iter()
+            .any(|output| matches!(output, ClipOutput::LazyImage { transfer_id: 9, .. }))
+    );
+    let duplicate = service.received(DH_MSG_CLIP_OFFER, &body[..body_len]);
+    assert!(duplicate.iter().any(|output| {
+        matches!(
+            output,
+            ClipOutput::Note(note) if note.contains("disposition=duplicate")
+        )
+    }));
 
-    offer.total = 2;
+    offer.total += 1;
     assert_eq!(
         unsafe {
             core::dh_seal_encode_offer(
@@ -1635,6 +2662,55 @@ fn a_conflicting_authenticated_offer_reports_a_protocol_error() {
             .iter()
             .any(|output| matches!(output, ClipOutput::ProtocolError(_)))
     );
+    assert!(
+        outputs.iter().any(|output| {
+            matches!(
+                output,
+                ClipOutput::Note(note) if note.contains("disposition=conflict")
+            )
+        }),
+        "{outputs:?}"
+    );
+}
+
+#[test]
+fn an_over_cap_lazy_image_is_rejected_without_reclaiming_the_clipboard() {
+    let mut receiver = ClipService::new(
+        Box::new(TestAead),
+        |out| {
+            for (index, byte) in out.iter_mut().enumerate() {
+                *byte = (index as u8).wrapping_add(1);
+            }
+        },
+        64 * 1024,
+    );
+    let mut peer = TestSealPeer::connect(&mut receiver);
+    let body = peer.offer(DhClipOffer {
+        id: 11,
+        kind: ClipKind::Png as u8,
+        total: ClipService::EAGER_IMAGE_THRESHOLD + 1,
+        meta: std::ptr::null(),
+        meta_len: 0,
+    });
+
+    let outputs = receiver.received(DH_MSG_CLIP_OFFER, &body);
+
+    assert!(
+        outputs.iter().any(|output| {
+            matches!(
+                output,
+                ClipOutput::Note(note) if note.contains("disposition=rejected")
+            )
+        }),
+        "{outputs:?}"
+    );
+    assert!(outputs.iter().any(|output| {
+        matches!(output, ClipOutput::Send { kind, .. } if *kind == DH_MSG_CLIP_CANCEL)
+    }));
+    assert!(outputs.iter().all(|output| !matches!(
+        output,
+        ClipOutput::LazyImage { .. } | ClipOutput::ProtocolError(_)
+    )));
 }
 
 #[test]
@@ -1701,6 +2777,10 @@ fn clipboard_direction_policy_is_independent_in_each_direction() {
     let mut delivered_to_b = Deliveries::default();
     let _ = a.policy_changed(DH_CLIP_MAY_RECEIVE);
     let _ = b.policy_changed(DH_CLIP_MAY_SEND);
+    assert!(!a.may_send());
+    assert!(a.may_receive());
+    assert!(b.may_send());
+    assert!(!b.may_receive());
 
     let blocked = a.local_copy(ClipKind::Text, b"must not leave A");
     assert!(
@@ -1793,6 +2873,48 @@ fn disabling_sending_mid_transfer_abandons_the_payload() {
             .iter()
             .any(|note| note.contains("sending was turned off"))
     );
+}
+
+#[test]
+fn an_active_partial_receive_can_be_aborted_without_keeping_partial_data() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+    let warm = a.local_copy(ClipKind::Text, b"warm the seal");
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        warm,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    let payload = vec![b'p'; 16_000];
+    let mut drops = [(DH_MSG_CLIP_CHUNK, usize::MAX)];
+    let outputs = a.local_copy(ClipKind::Text, &payload);
+    settle_with_drops(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+        &mut drops,
+    );
+    assert_eq!(b.arriving(), Some((ClipKind::Text as u8, 0, 16_000)));
+
+    let outputs = b.abort_receive();
+
+    assert!(outputs.iter().any(
+        |output| matches!(output, ClipOutput::Note(note) if note.contains("arriving transfer was cancelled"))
+    ));
+    assert!(outputs.iter().any(|output| {
+        matches!(output, ClipOutput::Send { kind, .. } if *kind == DH_MSG_CLIP_CANCEL)
+    }));
+    assert_eq!(b.arriving(), None);
+    assert!(delivered_to_b.bytes.len() == 1);
 }
 
 #[test]
@@ -2151,6 +3273,16 @@ fn a_lost_delivery_receipt_is_probed_without_redelivery() {
         &mut delivered_to_a,
         &mut delivered_to_b,
     );
+    let waiting = a.tick(1, None);
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        waiting,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    assert!(a.awaiting_send());
     let probe = a.tick(ClipService::SWEEP_DELAY_MS, None);
     settle(
         &mut a,
@@ -2580,6 +3712,105 @@ fn copy_side_cancellation_withdraws_the_paste_side_question() {
 }
 
 #[test]
+fn aborting_a_held_receive_directly_delivers_nothing_and_clears_the_offer() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let bytes = vec![0x46; 1024 * 1024 + 1];
+    let outputs = a.local_copy_files(
+        vec![FileEntry {
+            name: "held.bin".to_owned(),
+            size: bytes.len() as u64,
+        }],
+        move |out| {
+            out.extend_from_slice(&bytes);
+            true
+        },
+    );
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        outputs,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    assert!(b.awaiting_decision().is_some());
+
+    let aborted = b.abort_receive();
+    settle(
+        &mut a,
+        &mut b,
+        Side::B,
+        aborted,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert!(delivered_to_b.files.is_empty());
+    assert!(b.awaiting_decision().is_none());
+}
+
+#[test]
+fn accepting_a_dead_offer_does_not_poison_the_next_file_transfer() {
+    let mut a = service(1);
+    let mut b = service(2);
+    let mut delivered_to_a = Deliveries::default();
+    let mut delivered_to_b = Deliveries::default();
+
+    let over_cap = a.local_copy_files(
+        vec![FileEntry {
+            name: "too-large.bin".to_owned(),
+            size: 3 * 1024 * 1024,
+        }],
+        |out| {
+            out.resize(3 * 1024 * 1024, 0);
+            true
+        },
+    );
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        over_cap,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+    assert!(b.accept_files(1).is_empty());
+
+    let healthy = a.local_copy_files(
+        vec![FileEntry {
+            name: "healthy.txt".to_owned(),
+            size: 5,
+        }],
+        |out| {
+            out.extend_from_slice(b"hello");
+            true
+        },
+    );
+    settle(
+        &mut a,
+        &mut b,
+        Side::A,
+        healthy,
+        &mut delivered_to_a,
+        &mut delivered_to_b,
+    );
+
+    assert_eq!(
+        delivered_to_b.files,
+        vec![FileDelivery {
+            files: vec![FileEntry {
+                name: "healthy.txt".to_owned(),
+                size: 5,
+            }],
+            bytes: b"hello".to_vec(),
+        }]
+    );
+}
+
+#[test]
 fn quiet_time_before_arrival_does_not_count_against_the_answer_window() {
     let mut a = service(1);
     let mut b = service(2);
@@ -2818,6 +4049,87 @@ fn an_unanswered_file_question_is_declined_after_its_hold_timeout() {
     assert!(delivered_to_b.withdrawn_offers.contains(&id));
     assert!(delivered_to_b.files.is_empty());
     assert!(!a.awaiting_send());
+}
+
+struct TestSealPeer {
+    sender: Box<DhSealTx>,
+    aead_context: TestAeadContext,
+}
+
+impl TestSealPeer {
+    fn connect(receiver: &mut ClipService) -> Self {
+        let mut sender = Box::new(DhSealTx::default());
+        let mut entropy = TestEntropy { counter: 0 };
+        let entropy_interface = DhSealEntropy {
+            ctx: (&mut entropy) as *mut TestEntropy as *mut c_void,
+            draw: Some(test_entropy),
+        };
+        unsafe {
+            core::dh_seal_tx_init((&mut *sender) as *mut DhSealTx as *mut c_void);
+        }
+
+        let mut exchange = [0u8; core::DH_SEAL_EXCHANGE_LEN];
+        let mut exchange_len = 0;
+        assert_eq!(
+            unsafe {
+                core::dh_seal_offer(
+                    (&mut *sender) as *mut DhSealTx as *mut c_void,
+                    &entropy_interface,
+                    exchange.as_mut_ptr(),
+                    exchange.len(),
+                    &mut exchange_len,
+                )
+            },
+            0
+        );
+        let accepted = receiver.received(DH_MSG_SEAL_OFFER, &exchange[..exchange_len]);
+        let acceptance = accepted
+            .iter()
+            .find_map(|output| match output {
+                ClipOutput::Send { kind, body } if *kind == DH_MSG_SEAL_ACCEPT => Some(body),
+                _ => None,
+            })
+            .expect("the receiver did not accept the test seal");
+        assert_eq!(
+            unsafe {
+                core::dh_seal_tx_accepted(
+                    (&mut *sender) as *mut DhSealTx as *mut c_void,
+                    acceptance.as_ptr(),
+                    acceptance.len(),
+                )
+            },
+            0
+        );
+        Self {
+            sender,
+            aead_context: TestAeadContext { provider: TestAead },
+        }
+    }
+
+    fn offer(&mut self, offer: DhClipOffer) -> Vec<u8> {
+        let aead = DhSealAead {
+            ctx: (&mut self.aead_context) as *mut TestAeadContext as *mut c_void,
+            seal: Some(test_aead_seal),
+            open: Some(test_aead_open),
+        };
+        let mut body = vec![0u8; core::DH_FRAME_MAX_PAYLOAD];
+        let mut body_len = 0;
+        assert_eq!(
+            unsafe {
+                core::dh_seal_encode_offer(
+                    (&mut *self.sender) as *mut DhSealTx as *mut c_void,
+                    &aead,
+                    &offer,
+                    body.as_mut_ptr(),
+                    body.len(),
+                    &mut body_len,
+                )
+            },
+            0
+        );
+        body.truncate(body_len);
+        body
+    }
 }
 
 fn service(seed: u8) -> ClipService {

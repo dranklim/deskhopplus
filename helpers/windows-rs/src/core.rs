@@ -149,6 +149,7 @@ pub const DH_FRAME_HEADER_SIZE: usize = 4;
 pub const DH_FRAME_MAX_SIZE: usize = DH_FRAME_HEADER_SIZE + DH_FRAME_MAX_PAYLOAD;
 pub const DH_MSG_HELLO: u8 = 0x01;
 pub const DH_MSG_DEVICE_HEARTBEAT: u8 = 0x06;
+pub const DH_MSG_DEVICE_DROPS: u8 = 0x10;
 pub const DH_MSG_PLACE: u8 = 0x20;
 pub const DH_MSG_POS_QUERY: u8 = 0x21;
 pub const DH_MSG_POS_RESPONSE: u8 = 0x22;
@@ -681,7 +682,10 @@ unsafe extern "C" {
 
     pub fn dh_helper_outputs_reset(outputs: *mut c_void);
     pub fn dh_pair_init(pair: *mut c_void);
+    pub fn dh_pair_set_identity(pair: *mut c_void, private_key: *const u8) -> bool;
     pub fn dh_pair_set_registration(pair: *mut c_void, key_id: *const u8, shared_secret: *const u8);
+    pub fn dh_pair_open_window(pair: *mut c_void, now_ms: u32);
+    pub fn dh_pair_tick(pair: *mut c_void, now_ms: u32);
     pub fn dh_session_init(session: *mut c_void, build_type: u8);
     pub fn dh_session_stage_nonce(session: *mut c_void, nonce: *const u8);
     pub fn dh_frame_encode(

@@ -23,7 +23,7 @@ use crate::cursor::{CursorOutput, CursorPlacement};
 use crate::file_store::FileStore;
 use crate::fw_push::FwVerdict;
 use crate::fw_update::{FirmwareUpdate, FirmwareUpdateEvent};
-use crate::hid_transport::{DeviceMode, HidEvent, HidTransport};
+use crate::hid_transport::{DeviceMode, HidEvent, HidTransport, INPUT_BUFFER_LIMIT};
 use crate::host_sleep::HostSleep;
 use crate::output_dispatch::{HelperEffects, OutputDispatch};
 use crate::session::{HelperSession, SessionOutput};
@@ -131,6 +131,7 @@ pub struct HelperRuntime<C: NativeClipboard, P: RuntimePlatform> {
     retry_at: Option<u32>,
     bulk_was_allowed: bool,
     prefetched_image: Option<PrefetchedImage>,
+    nested_percent_logged: Option<u64>,
 }
 
 impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
@@ -200,6 +201,7 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
             retry_at: None,
             bulk_was_allowed: false,
             prefetched_image: None,
+            nested_percent_logged: None,
         }
     }
 
@@ -257,6 +259,10 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
         &mut self.clipboard
     }
 
+    pub fn prefetched_image_id(&self) -> Option<u32> {
+        self.prefetched_image.map(|prefetched| prefetched.id)
+    }
+
     pub fn begin_config_request(&mut self, request: &ApiRequest) -> Result<u32, String> {
         if !self.session.can_send_bulk() {
             return Err("no session with the board".to_owned());
@@ -265,23 +271,7 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
             return Err("a config request is already in flight".to_owned());
         }
 
-        let action = config_api_parse(request);
-        let cookie = match action.kind {
-            ApiActionKind::Read => self.config_service.read(action.id, self.now_ms),
-            ApiActionKind::Write => {
-                self.config_service
-                    .write(action.id, &action.value, self.now_ms)
-            }
-            ApiActionKind::Save => self.config_service.save(self.now_ms),
-            ApiActionKind::Service => self.config_service.service(action.id, self.now_ms),
-            ApiActionKind::Trace => self
-                .config_service
-                .trace(action.id, action.half, self.now_ms),
-            _ => return Err("the request does not name a board operation".to_owned()),
-        };
-        if cookie == 0 {
-            return Err("the config request could not be sent".to_owned());
-        }
+        let cookie = start_config_request(&mut self.config_service, request, self.now_ms)?;
         self.drain_work();
         Ok(cookie)
     }
@@ -291,16 +281,10 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
     }
 
     pub fn start_firmware_update(&mut self, uf2: &[u8]) -> Result<(), String> {
-        if !self.session.can_send_bulk() {
-            return Err("the helper has no session with the board".to_owned());
-        }
-        if self.config_service.busy() {
-            return Err("a config request is already in flight".to_owned());
-        }
-
-        let events = self
-            .firmware
-            .start(uf2, self.now_ms, &mut self.config_service)?;
+        let session_live = self.session.can_send_bulk();
+        let events =
+            self.firmware
+                .start(uf2, self.now_ms, &mut self.config_service, session_live)?;
         self.apply_firmware_events(events);
         self.drain_work();
         Ok(())
@@ -316,7 +300,11 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
                 "the slow clipboard read ended after {milliseconds} ms"
             ));
         }
-        let Some(copy) = self.clipboard.poll_at(true, self.now_ms) else {
+        let copy = self.clipboard.poll_at(true, self.now_ms);
+        if self.clipboard.take_local_replacement() {
+            self.abandon_prefetched_image();
+        }
+        let Some(copy) = copy else {
             if let Some(milliseconds) = self.clipboard.slow_read_tick(self.now_ms) {
                 let owner = self.clipboard.clipboard().slow_read_owner();
                 self.platform.log(&format!(
@@ -325,12 +313,6 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
             }
             return;
         };
-        if let Some(prefetched) = self.prefetched_image.take() {
-            self.pending_clip.extend(
-                self.clipboard_service
-                    .lazy_image_was_replaced(prefetched.id),
-            );
-        }
         let mut effects = RuntimeClipboardEffects {
             service: &mut self.clipboard_service,
             pending: &mut self.pending_clip,
@@ -348,6 +330,16 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
                 "a clipboard read has waited {milliseconds} ms on {owner}, which owns the clipboard"
             ));
         }
+    }
+
+    fn abandon_prefetched_image(&mut self) {
+        let Some(prefetched) = self.prefetched_image.take() else {
+            return;
+        };
+        self.pending_clip.extend(
+            self.clipboard_service
+                .lazy_image_was_replaced(prefetched.id),
+        );
     }
 
     pub fn accept_files(&mut self, id: u32) {
@@ -375,7 +367,7 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
     }
 
     pub fn pump_hid(&mut self) {
-        let events = self.transport.pump_reads(64);
+        let events = self.transport.pump_reads(INPUT_BUFFER_LIMIT);
         self.pending_hid.extend(events);
         self.drain_work();
     }
@@ -396,6 +388,14 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
     }
 
     pub fn tick(&mut self, now_ms: u32) {
+        self.tick_with_modal_state(now_ms, false);
+    }
+
+    pub fn tick_in_nested_loop(&mut self, now_ms: u32) {
+        self.tick_with_modal_state(now_ms, true);
+    }
+
+    fn tick_with_modal_state(&mut self, now_ms: u32, nested: bool) {
         self.now_ms = now_ms;
         if self
             .retry_at
@@ -411,6 +411,10 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
             self.last_rescan = now_ms;
             let events = self.transport.rescan();
             self.pending_hid.extend(events);
+            if self.transport.has_device() {
+                self.platform
+                    .log("found by the idle rescan, with no device event to prompt it");
+            }
         }
 
         let outputs = self.session.tick(now_ms);
@@ -425,12 +429,15 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
         self.drain_work();
 
         self.poll_clipboard();
-        let outputs = self.clipboard_service.pump();
-        self.pending_clip.extend(outputs);
-        let outputs = self.clipboard_service.tick(now_ms, None);
+        if self.session.can_send_bulk() {
+            let outputs = self.clipboard_service.pump();
+            self.pending_clip.extend(outputs);
+        }
+        let drops = self.session.device_drops();
+        let outputs = self.clipboard_service.tick(now_ms, drops.as_ref());
         self.pending_clip.extend(outputs);
         self.drain_work();
-        self.update_progress();
+        self.update_progress(nested);
         self.last_tick = now_ms;
     }
 
@@ -438,10 +445,19 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
         self.last_tick
     }
 
-    fn update_progress(&mut self) {
+    fn update_progress(&mut self, nested: bool) {
         if let Some((_, received, total)) = self.clipboard_service.arriving() {
             self.platform.show_progress(received, total);
+            if nested {
+                let percent = received.saturating_mul(100) / total;
+                if self.nested_percent_logged != Some(percent) {
+                    self.nested_percent_logged = Some(percent);
+                    self.platform
+                        .log(&format!("in a nested message loop: received {percent}%"));
+                }
+            }
         } else {
+            self.nested_percent_logged = None;
             self.platform.show_progress(0, 0);
         }
         self.platform
@@ -619,15 +635,48 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
     fn apply_firmware_events(&mut self, events: Vec<FirmwareUpdateEvent>) {
         for event in events {
             match event {
+                FirmwareUpdateEvent::Started {
+                    total,
+                    crc32,
+                    version,
+                } => {
+                    self.platform.log(&format!(
+                        "firmware: {total} bytes, crc 0x{crc32:08x} \u{2014} sending"
+                    ));
+                    self.platform.show_firmware(0, total);
+                    let version = version
+                        .map(|version| format!("{} ", words::version_text(version)))
+                        .unwrap_or_default();
+                    self.platform.tell_news(&format!(
+                        "Sending firmware {version}to the board. The tray icon shows how far it has got."
+                    ));
+                }
+                FirmwareUpdateEvent::DataQueued { offset, total } => {
+                    self.platform.log(&format!("firmware: {offset} of {total}"));
+                }
                 FirmwareUpdateEvent::Progress { sent, total } => {
                     self.platform.show_firmware(sent, total);
                 }
                 FirmwareUpdateEvent::Written { .. } => {
+                    self.platform
+                        .log("firmware: written and verified; the board is restarting into it");
                     self.platform.show_firmware(0, 0);
                     self.platform.note_firmware(
                         "Firmware written \u{2014} waiting for the board to restart",
                         false,
                     );
+                }
+                FirmwareUpdateEvent::BoardWentDown => {
+                    self.platform
+                        .log("firmware: the board went down to restart into the new image");
+                }
+                FirmwareUpdateEvent::BoardReturned => {
+                    self.platform
+                        .log("firmware: the board is back; asking which version it is running");
+                }
+                FirmwareUpdateEvent::VersionRequested => {
+                    self.platform
+                        .log("firmware: asked the board which version it is running");
                 }
                 FirmwareUpdateEvent::Finished {
                     verdict,
@@ -637,23 +686,42 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
                     self.platform.show_firmware(0, 0);
                     let running = words::version_text(reported);
                     let (message, warning) = match verdict {
-                        FwVerdict::NotAnswered => (
-                            "The board is back, but it would not say which firmware it is running"
-                                .to_owned(),
-                            true,
-                        ),
-                        FwVerdict::UpdatedUnnamed => (
-                            format!(
-                                "Firmware updated: the board restarted into the new image, {running}"
-                            ),
-                            false,
-                        ),
-                        FwVerdict::Updated => (
-                            format!("Firmware updated: the board is running {running}"),
-                            false,
-                        ),
+                        FwVerdict::NotAnswered => {
+                            self.platform.log(
+                                "firmware: the board would not say which version it is running",
+                            );
+                            (
+                                "The board is back, but it would not say which firmware it is running"
+                                    .to_owned(),
+                                true,
+                            )
+                        }
+                        FwVerdict::UpdatedUnnamed => {
+                            self.platform.log(&format!(
+                                "firmware: the board is back on {running}; the image named no version"
+                            ));
+                            (
+                                format!(
+                                    "Firmware updated: the board restarted into the new image, {running}"
+                                ),
+                                false,
+                            )
+                        }
+                        FwVerdict::Updated => {
+                            self.platform.log(&format!(
+                                "firmware: the board is running {running}, as sent"
+                            ));
+                            (
+                                format!("Firmware updated: the board is running {running}"),
+                                false,
+                            )
+                        }
                         FwVerdict::DidNotTake => {
                             let expected = expected_version.unwrap_or(0);
+                            self.platform.log(&format!(
+                                "firmware: the board is running {running} but the image said {}",
+                                words::version_text(expected)
+                            ));
                             let tail = if reported > expected {
                                 " \u{2014} the other board is on the newer image and put it back; both boards have to be flashed to go back a version"
                             } else {
@@ -671,11 +739,14 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
                     self.platform.note_firmware(&message, warning);
                 }
                 FirmwareUpdateEvent::Failed(reason) => {
+                    self.platform.log(&format!("firmware: {reason}"));
                     self.platform.show_firmware(0, 0);
                     self.platform
                         .note_firmware(&format!("Firmware update failed: {reason}"), true);
                 }
                 FirmwareUpdateEvent::TimedOut => {
+                    self.platform
+                        .log("firmware: the board has not said which version it is running");
                     self.platform.show_firmware(0, 0);
                     self.platform.note_firmware(
                         "The board did not come back within 30 seconds of the push \u{2014} see the log",
@@ -691,16 +762,21 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
             match output {
                 CursorOutput::Log(message) => self.platform.log(&message),
                 CursorOutput::Respond { kind, body } => {
-                    let Some(frame) = self.session.emit(kind, &body) else {
-                        self.platform
-                            .log("a cursor reply could not be built; there is no session");
-                        continue;
-                    };
-                    if self.send_raw(&frame) {
-                        self.session.note_sent(self.now_ms);
-                    } else {
-                        self.session.note_send_refused();
-                    }
+                    let channel_count = self
+                        .session
+                        .negotiated()
+                        .map_or(1, |negotiated| negotiated.channel_count);
+                    let Self {
+                        session,
+                        transport,
+                        pending_hid,
+                        platform,
+                        now_ms,
+                        ..
+                    } = self;
+                    apply_cursor_reply(session, platform, *now_ms, kind, &body, |frame| {
+                        send_transport_frame(transport, pending_hid, channel_count, frame)
+                    });
                 }
             }
         }
@@ -711,9 +787,7 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
             .session
             .negotiated()
             .map_or(1, |negotiated| negotiated.channel_count);
-        let result = self.transport.send_frame(frame, count);
-        self.pending_hid.extend(self.transport.take_events());
-        match result {
+        match send_transport_frame(&mut self.transport, &mut self.pending_hid, count, frame) {
             Ok(()) => true,
             Err(error) => {
                 self.platform
@@ -722,6 +796,17 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperRuntime<C, P> {
             }
         }
     }
+}
+
+fn send_transport_frame(
+    transport: &mut HidTransport,
+    pending: &mut VecDeque<HidEvent>,
+    channel_count: u8,
+    frame: &[u8],
+) -> Result<(), String> {
+    let result = transport.send_frame(frame, channel_count);
+    pending.extend(transport.take_events());
+    result
 }
 
 impl<C: NativeClipboard, P: RuntimePlatform> HelperEffects for HelperRuntime<C, P> {
@@ -858,5 +943,185 @@ impl<C: NativeClipboard, P: RuntimePlatform> HelperEffects for HelperRuntime<C, 
 
     fn log(&mut self, message: &str) {
         self.platform.log(message);
+    }
+}
+
+fn start_config_request(
+    service: &mut ConfigService<'_>,
+    request: &ApiRequest,
+    now_ms: u32,
+) -> Result<u32, String> {
+    let action = config_api_parse(request);
+    let cookie = match action.kind {
+        ApiActionKind::Read => service.read(action.id, now_ms),
+        ApiActionKind::Write => service.write(action.id, &action.value, now_ms),
+        ApiActionKind::Save => service.save(now_ms),
+        ApiActionKind::Service => service.service(action.id, now_ms),
+        ApiActionKind::Trace => service.trace(action.id, action.half, now_ms),
+        _ => return Err("the request does not name a board operation".to_owned()),
+    };
+    if cookie == 0 {
+        return Err("the config request could not be sent".to_owned());
+    }
+    Ok(cookie)
+}
+
+fn emit_cursor_reply(
+    session: &mut HelperSession,
+    platform: &mut dyn RuntimePlatform,
+    kind: u8,
+    body: &[u8],
+) -> Option<Vec<u8>> {
+    let frame = session.emit(kind, body);
+    if frame.is_none() {
+        platform.log("a cursor reply could not be built; there is no session");
+    }
+    frame
+}
+
+fn apply_cursor_reply(
+    session: &mut HelperSession,
+    platform: &mut dyn RuntimePlatform,
+    now_ms: u32,
+    kind: u8,
+    body: &[u8],
+    send: impl FnOnce(&[u8]) -> Result<(), String>,
+) {
+    let Some(frame) = emit_cursor_reply(session, platform, kind, body) else {
+        return;
+    };
+    match send(&frame) {
+        Ok(()) => session.note_sent(now_ms),
+        Err(error) => {
+            session.note_send_refused();
+            platform.log(&format!("frame was not taken by the transport: {error}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulator::SimulatedPair;
+
+    #[derive(Default)]
+    struct TestPlatform {
+        logs: Vec<String>,
+    }
+
+    impl RuntimePlatform for TestPlatform {
+        fn store_board_key(&mut self, _key: &[u8]) -> bool {
+            true
+        }
+
+        fn show_state(&mut self, _state: u8) {}
+
+        fn ask_about_files(&mut self, _offer: &FileOffer) {}
+
+        fn withdraw_file_question(&mut self, _id: u32) {}
+
+        fn tell_user(&mut self, _message: &str) {}
+
+        fn tell_news(&mut self, _message: &str) {}
+
+        fn show_peer(&mut self, _connected: bool) {}
+
+        fn log(&mut self, message: &str) {
+            self.logs.push(message.to_owned());
+        }
+    }
+
+    #[test]
+    #[allow(clippy::needless_borrows_for_generic_args)]
+    fn cursor_replies_are_sent_only_while_the_session_is_live() {
+        let mut pair = SimulatedPair::new();
+        pair.acquire(0);
+        assert!(pair.session().can_send_bulk());
+        let mut platform = TestPlatform::default();
+        let sent = std::cell::Cell::new(0);
+        let mut send = |_: &[u8]| {
+            sent.set(sent.get() + 1);
+            Ok(())
+        };
+
+        apply_cursor_reply(
+            pair.session_mut(),
+            &mut platform,
+            1,
+            core::DH_MSG_POS_RESPONSE,
+            &[0],
+            &mut send,
+        );
+        assert_eq!(sent.get(), 1);
+
+        pair.session_mut().device_disappeared(2);
+        apply_cursor_reply(
+            pair.session_mut(),
+            &mut platform,
+            3,
+            core::DH_MSG_POS_RESPONSE,
+            &[0],
+            &mut send,
+        );
+
+        assert_eq!(sent.get(), 1);
+        assert_eq!(
+            platform.logs,
+            ["a cursor reply could not be built; there is no session"]
+        );
+    }
+
+    #[test]
+    fn a_config_request_that_the_board_channel_cannot_take_is_an_error() {
+        let send_now = Rc::new(RefCell::new(false));
+        let send_flag = Rc::clone(&send_now);
+        let done_count = Rc::new(RefCell::new(0));
+        let done_out = Rc::clone(&done_count);
+        let mut service = ConfigService::new(
+            move |_, _| *send_flag.borrow(),
+            |_| {},
+            move |_, _| {
+                *done_out.borrow_mut() += 1;
+            },
+        );
+
+        assert_eq!(
+            start_config_request(
+                &mut service,
+                &ApiRequest {
+                    method: "POST".to_owned(),
+                    target: "/api/field?id=7".to_owned(),
+                    body: String::new(),
+                },
+                10,
+            ),
+            Err("the config request could not be sent".to_owned())
+        );
+
+        *send_now.borrow_mut() = true;
+        assert_ne!(service.save(10), 0);
+        service.tick(510);
+        assert_eq!(*done_count.borrow(), 1);
+    }
+
+    #[test]
+    fn every_required_platform_callback_is_callable() {
+        let mut platform = TestPlatform::default();
+        assert!(RuntimePlatform::store_board_key(&mut platform, &[0x66; 32]));
+        RuntimePlatform::show_state(&mut platform, 1);
+        RuntimePlatform::ask_about_files(
+            &mut platform,
+            &FileOffer {
+                id: 1,
+                total: 0,
+                files: Vec::new(),
+            },
+        );
+        RuntimePlatform::withdraw_file_question(&mut platform, 1);
+        RuntimePlatform::tell_user(&mut platform, "user");
+        RuntimePlatform::tell_news(&mut platform, "news");
+        RuntimePlatform::show_peer(&mut platform, true);
+        RuntimePlatform::log(&mut platform, "log");
+        assert_eq!(platform.logs, ["log"]);
     }
 }

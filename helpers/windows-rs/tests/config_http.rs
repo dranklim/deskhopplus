@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Derek Reynolds
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -117,4 +117,83 @@ fn the_compiled_page_is_the_generated_helper_page() {
     assert!(CONFIG_PAGE.starts_with("<!DOCTYPE html>"));
     assert!(CONFIG_PAGE.ends_with("</html>"));
     assert_eq!(CONFIG_PAGE.len(), 58_232);
+}
+
+#[test]
+fn an_occupied_preferred_port_falls_back_to_loopback_and_start_is_idempotent() {
+    let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let preferred = occupied.local_addr().unwrap().port();
+    let mut http = ConfigHttp::new(
+        "<html></html>",
+        preferred,
+        || false,
+        |_| {},
+        |_, _| unreachable!(),
+    );
+
+    assert!(http.start());
+    assert_ne!(http.port(), preferred);
+    let bound = http.port();
+    assert!(http.start());
+    assert_eq!(http.port(), bound);
+}
+
+#[test]
+fn malformed_or_truncated_http_requests_close_without_reaching_the_board() {
+    let handled = Arc::new(AtomicUsize::new(0));
+    let handled_out = Arc::clone(&handled);
+    let mut http = ConfigHttp::new(
+        "<html></html>",
+        0,
+        || true,
+        |_| {},
+        move |_, _| {
+            handled_out.fetch_add(1, Ordering::Relaxed);
+        },
+    );
+    assert!(http.start());
+
+    for request in [
+        b"BAD\r\n\r\n".as_slice(),
+        b"GET / HTTP/1.1\r\n".as_slice(),
+        b"GET /\r\n\r\n".as_slice(),
+        b"\xff\xfe /\r\n\r\n".as_slice(),
+    ] {
+        let mut stream = TcpStream::connect(("127.0.0.1", http.port())).unwrap();
+        stream.write_all(request).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        assert!(answer.is_empty(), "a malformed request got: {answer:?}");
+    }
+    {
+        let mut stream = TcpStream::connect(("127.0.0.1", http.port())).unwrap();
+        let _ = stream.write_all(&vec![b'x'; 70_000]);
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        assert!(answer.is_empty());
+    }
+    assert_eq!(handled.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_handler_can_only_produce_one_reply_and_an_unstarted_server_stops_cleanly() {
+    let mut http = ConfigHttp::new(
+        "<html></html>",
+        0,
+        || true,
+        |_| {},
+        |_, reply| {
+            reply.send(r#"{"status":0,"value":[1]}"#);
+            reply.send(r#"{"status":0,"value":[2]}"#);
+        },
+    );
+    http.stop();
+    assert!(http.start());
+    let answer = ask(http.port(), "POST", "/api/field?id=1");
+    assert_eq!(body(&answer), r#"{"status":0,"value":[1]}"#);
+
+    let unstarted = ConfigHttp::new("<html></html>", 0, || true, |_| {}, |_, _| {});
+    drop(unstarted);
 }

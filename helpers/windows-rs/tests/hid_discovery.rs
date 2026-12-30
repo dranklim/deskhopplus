@@ -22,7 +22,11 @@ const CONFIG_USAGE: u16 = 0x30;
 #[derive(Default)]
 struct BackendState {
     interfaces: Vec<HidInterface>,
+    fail_enumerate: Option<String>,
     fail_open: HashMap<String, String>,
+    fail_read: HashMap<String, String>,
+    fail_write: HashMap<String, String>,
+    open_warnings: HashMap<String, Vec<String>>,
     opened: Vec<String>,
     writes: HashMap<String, Vec<Vec<u8>>>,
     reads: HashMap<String, VecDeque<Vec<u8>>>,
@@ -32,7 +36,11 @@ struct FakeBackend(Arc<Mutex<BackendState>>);
 
 impl HidBackend for FakeBackend {
     fn enumerate(&mut self) -> Result<Vec<HidInterface>, String> {
-        Ok(self.0.lock().unwrap().interfaces.clone())
+        let mut state = self.0.lock().unwrap();
+        if let Some(error) = state.fail_enumerate.take() {
+            return Err(error);
+        }
+        Ok(state.interfaces.clone())
     }
 
     fn open(&mut self, interface: &HidInterface) -> Result<Box<dyn HidChannel>, String> {
@@ -44,6 +52,10 @@ impl HidBackend for FakeBackend {
         Ok(Box::new(FakeChannel {
             path: interface.path.clone(),
             state: Arc::clone(&self.0),
+            open_warnings: state
+                .open_warnings
+                .remove(&interface.path)
+                .unwrap_or_default(),
         }))
     }
 }
@@ -51,28 +63,40 @@ impl HidBackend for FakeBackend {
 struct FakeChannel {
     path: String,
     state: Arc<Mutex<BackendState>>,
+    open_warnings: Vec<String>,
 }
 
 impl HidChannel for FakeChannel {
+    fn take_open_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.open_warnings)
+    }
+
     fn poll_report(&mut self, _timeout_ms: u32) -> Result<Option<Vec<u8>>, String> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
+        let mut state = self.state.lock().unwrap();
+        if let Some(error) = state.fail_read.remove(&self.path) {
+            return Err(error);
+        }
+        Ok(state
             .reads
             .get_mut(&self.path)
             .and_then(VecDeque::pop_front))
     }
 
     fn write_report(&mut self, report: &[u8], _timeout_ms: u32) -> Result<(), String> {
-        self.state
-            .lock()
-            .unwrap()
+        let mut state = self.state.lock().unwrap();
+        if let Some(error) = state.fail_write.remove(&self.path) {
+            return Err(error);
+        }
+        state
             .writes
             .entry(self.path.clone())
             .or_default()
             .push(report.to_vec());
         Ok(())
+    }
+
+    fn wait_handle(&self) -> Option<usize> {
+        Some(0xCAFE)
     }
 }
 
@@ -128,6 +152,18 @@ fn collection_identity_and_the_mode_hold_rule_match_the_shared_channel_contract(
         classify_collection(VENDOR, PRODUCT, PAGE, NORMAL_USAGE + 2),
         Collection::None
     );
+    assert_eq!(
+        classify_collection(VENDOR + 1, PRODUCT, PAGE, NORMAL_USAGE),
+        Collection::None
+    );
+    assert_eq!(
+        classify_collection(VENDOR, PRODUCT + 1, PAGE, NORMAL_USAGE),
+        Collection::None
+    );
+    assert_eq!(
+        classify_collection(VENDOR, PRODUCT, PAGE + 1, NORMAL_USAGE),
+        Collection::None
+    );
 
     assert_eq!(
         discover(DeviceMode::None, 0, 0, 1, false).mode,
@@ -154,6 +190,7 @@ fn channel_acquisition_is_all_or_none_and_recovers_on_a_later_rescan() {
     let (state, backend) = backend(vec![
         interface("normal-0", "board-a", NORMAL_USAGE),
         interface("normal-1", "board-a", NORMAL_USAGE + 1),
+        interface("unrelated", "board-a", NORMAL_USAGE + 2),
     ]);
     state
         .lock()
@@ -176,6 +213,27 @@ fn channel_acquisition_is_all_or_none_and_recovers_on_a_later_rescan() {
     assert!(acquired.contains(&HidEvent::ChannelsAcquired(2)));
     assert!(transport.holding_channels());
     assert_eq!(state.lock().unwrap().opened.len(), 2);
+}
+
+#[test]
+fn native_open_warnings_are_emitted_with_the_acquired_channel_set() {
+    let (state, backend) = backend(vec![
+        interface("normal-0", "board-a", NORMAL_USAGE),
+        interface("normal-1", "board-a", NORMAL_USAGE + 1),
+    ]);
+    state.lock().unwrap().open_warnings.insert(
+        "normal-0".to_owned(),
+        vec!["could not deepen the input report buffer: win32 error 87".to_owned()],
+    );
+    let mut transport = HidTransport::new(Box::new(backend));
+    transport.start();
+
+    let events = transport.acquire();
+
+    assert!(events.contains(&HidEvent::Log(
+        "could not deepen the input report buffer: win32 error 87".to_owned()
+    )));
+    assert!(events.contains(&HidEvent::ChannelsAcquired(2)));
 }
 
 #[test]
@@ -304,5 +362,118 @@ fn completed_reports_are_forwarded_exactly_once_on_their_channel() {
             .pump_reads(8)
             .iter()
             .any(|event| matches!(event, HidEvent::Received { .. }))
+    );
+}
+
+struct DefaultHandleChannel;
+
+impl HidChannel for DefaultHandleChannel {
+    fn poll_report(&mut self, _timeout_ms: u32) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
+
+    fn write_report(&mut self, _report: &[u8], _timeout_ms: u32) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn missing_identities_and_channels_fail_without_holding_any_device() {
+    assert_eq!(HidChannel::wait_handle(&DefaultHandleChannel), None);
+
+    let (state, empty_backend) = backend(Vec::new());
+    let mut empty = HidTransport::new(Box::new(empty_backend));
+    assert!(empty.start().is_empty());
+    assert!(empty.acquire().is_empty());
+    empty.stop();
+
+    state.lock().unwrap().fail_enumerate = Some("enumeration failed".to_owned());
+    assert_eq!(
+        empty.start(),
+        vec![HidEvent::Log(
+            "could not enumerate HID interfaces: enumeration failed".to_owned()
+        )]
+    );
+
+    let (_, backend) = backend(vec![interface("only-second", "board-a", NORMAL_USAGE + 1)]);
+    let mut incomplete = HidTransport::new(Box::new(backend));
+    let appeared = incomplete.start();
+    assert!(appeared.contains(&HidEvent::DeviceAppeared(DeviceMode::Normal)));
+    assert!(incomplete.has_device());
+    assert!(!incomplete.holding_channels());
+    let acquired = incomplete.acquire();
+    assert!(acquired.contains(&HidEvent::AcquisitionRefused { acquired: 0, of: 1 }));
+}
+
+#[test]
+fn send_read_write_and_report_size_failures_reach_the_runtime_as_events() {
+    let (state, simulated_backend) = backend(vec![
+        interface("normal-0", "board-a", NORMAL_USAGE),
+        interface("normal-1", "board-a", NORMAL_USAGE + 1),
+    ]);
+    let mut transport = HidTransport::new(Box::new(simulated_backend));
+    transport.start();
+    transport.acquire();
+    assert!(transport.acquire().is_empty());
+    assert_eq!(transport.wait_handles(), vec![0xCAFE, 0xCAFE]);
+    assert_eq!(
+        transport.send_frame(&[], 2).unwrap_err(),
+        "cannot send an empty frame"
+    );
+    assert_eq!(
+        transport
+            .send_frame(&[DH_MSG_HELLO, 0, 0, 0], 0)
+            .unwrap_err(),
+        "the complete channel set is not held"
+    );
+
+    state
+        .lock()
+        .unwrap()
+        .fail_write
+        .insert("normal-0".to_owned(), "write refused".to_owned());
+    assert_eq!(
+        transport
+            .send_frame(&[DH_MSG_HELLO, 0, 0, 0], 2)
+            .unwrap_err(),
+        "report write failed: write refused"
+    );
+    assert!(transport.take_events().iter().any(|event| {
+        matches!(event, HidEvent::TransportFailed(reason) if reason.contains("write refused"))
+    }));
+
+    state
+        .lock()
+        .unwrap()
+        .reads
+        .entry("normal-0".to_owned())
+        .or_default()
+        .push_back(Vec::new());
+    assert!(transport.pump_reads(8).is_empty());
+    state
+        .lock()
+        .unwrap()
+        .fail_read
+        .insert("normal-0".to_owned(), "read refused".to_owned());
+    assert_eq!(
+        transport.pump_reads(8),
+        vec![HidEvent::TransportFailed("read refused".to_owned())]
+    );
+
+    let (_, short_backend) = backend(vec![
+        HidInterface {
+            output_report_bytes: 64,
+            ..interface("short-0", "short", NORMAL_USAGE)
+        },
+        interface("short-1", "short", NORMAL_USAGE + 1),
+    ]);
+    let mut short = HidTransport::new(Box::new(short_backend));
+    short.start();
+    short.acquire();
+    assert!(
+        short
+            .send_frame(&[DH_MSG_HELLO, 0, 0, 0], 2)
+            .unwrap_err()
+            .contains("too small")
     );
 }

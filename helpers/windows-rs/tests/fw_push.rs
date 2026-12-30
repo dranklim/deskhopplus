@@ -171,3 +171,85 @@ fn progress_version_verdicts_and_retry_follow_the_push_state() {
     assert_eq!(push.phase(), Phase::Beginning);
     assert_eq!(push.sent(), 0);
 }
+
+#[test]
+fn an_empty_or_malformed_push_reports_failure_without_emitting_frames() {
+    let mut empty = FwPush::default();
+    assert!(!empty.answered(0, 0, 0));
+    empty.begin();
+    assert_eq!(empty.phase(), Phase::Failed);
+    assert_eq!(empty.failure(), "no image to push");
+    assert_eq!(
+        empty.next_frame(),
+        deskhop_helper::fw_push::Frame::default()
+    );
+
+    empty.fail("reset");
+    assert_eq!(
+        empty.load(&[0; 512]).unwrap_err(),
+        "block 0 is not a UF2 block"
+    );
+    assert_eq!(empty.phase(), Phase::Failed);
+}
+
+#[test]
+fn begin_and_finish_refusals_and_wrong_offsets_stop_at_the_reported_stage() {
+    let mut begin_offset = FwPush::default();
+    begin_offset.load(&whole_uf2()).unwrap();
+    begin_offset.begin();
+    let begin = begin_offset.next_frame();
+    assert!(!begin_offset.answered(begin.length, FW_IMAGE_PAGE, 0));
+    assert_eq!(begin_offset.phase(), Phase::Failed);
+    assert!(
+        begin_offset
+            .failure()
+            .contains("right after taking the size")
+    );
+
+    let mut begin_refusal = FwPush::default();
+    begin_refusal.load(&whole_uf2()).unwrap();
+    begin_refusal.begin();
+    let begin = begin_refusal.next_frame();
+    assert!(!begin_refusal.answered(begin.length, 0, 7));
+    assert!(begin_refusal.failure().contains("refused the begin"));
+
+    let mut finish_refusal = FwPush::default();
+    finish_refusal.load(&whole_uf2()).unwrap();
+    finish_refusal.begin();
+    let begin = finish_refusal.next_frame();
+    assert!(finish_refusal.answered(begin.length, 0, 0));
+    loop {
+        let frame = finish_refusal.next_frame();
+        if frame.kind == FrameKind::Finish {
+            break;
+        }
+        assert!(finish_refusal.answered(frame.length, frame.offset + frame.length, 0));
+    }
+    assert!(!finish_refusal.answered(0, FW_IMAGE_SIZE, 9));
+    assert!(finish_refusal.failure().contains("refused the finish"));
+}
+
+#[test]
+fn a_finish_is_offered_once_and_reboot_answers_have_no_more_work() {
+    let mut push = FwPush::default();
+    push.load(&whole_uf2()).unwrap();
+    push.begin();
+    let begin = push.next_frame();
+    assert!(push.answered(begin.length, 0, 0));
+    loop {
+        let frame = push.next_frame();
+        if frame.kind == FrameKind::Finish {
+            assert_eq!(frame.length, 0);
+            assert_eq!(frame.offset, 0);
+            assert_eq!(push.next_frame().kind, FrameKind::None);
+            assert!(push.answered(0, FW_IMAGE_SIZE, 0));
+            break;
+        }
+        assert!(push.answered(frame.length, frame.offset + frame.length, 0));
+    }
+
+    assert_eq!(push.phase(), Phase::Rebooting);
+    assert_eq!(push.percent(), 100);
+    assert!(push.answered(0, 0, 0));
+    assert_eq!(push.next_frame().kind, FrameKind::None);
+}

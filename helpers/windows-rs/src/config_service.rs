@@ -405,3 +405,37 @@ impl<'a> ConfigService<'a> {
         (self.done)(cookie, answer);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accept_send(_: u8, _: &[u8]) -> bool {
+        true
+    }
+
+    fn reject_send(_: u8, _: &[u8]) -> bool {
+        false
+    }
+
+    fn ignore_log(_: &str) {}
+
+    fn ignore_done(_: u32, _: Answer) {}
+
+    #[test]
+    fn request_cookies_wrap_from_the_maximum_without_using_zero() {
+        let mut service = ConfigService::new(accept_send, ignore_log, ignore_done);
+        service.next_cookie = u32::MAX;
+
+        assert_eq!(service.read(7, 100), u32::MAX);
+        service.session_ended();
+
+        assert_eq!(service.read(8, 200), 1);
+        assert_eq!(service.next_cookie, 2);
+        service.session_ended();
+        assert!(!service.busy());
+
+        let mut refused = ConfigService::new(reject_send, ignore_log, ignore_done);
+        assert_eq!(refused.read(9, 300), 0);
+    }
+}

@@ -213,16 +213,7 @@ pub fn act_on_copy(
                     bytes: &copy.image,
                 },
             ];
-            let Some(bundle) = pack(&parts) else {
-                effects.log("text and its picture would not pack; nothing was sent");
-                return;
-            };
-            effects.log(&format!(
-                "bundling {} bytes of text with its {}-byte picture",
-                copy.text.len(),
-                copy.image.len()
-            ));
-            effects.local_bundle(bundle);
+            deliver_bundle(pack(&parts), copy.text.len(), copy.image.len(), effects);
         }
         ClipboardSend::Image => effects.local_image(copy.image),
         ClipboardSend::Text => {
@@ -236,6 +227,22 @@ pub fn act_on_copy(
             effects.local_copy(copy.text);
         }
     }
+}
+
+fn deliver_bundle(
+    packed: Option<Vec<u8>>,
+    text_bytes: usize,
+    image_bytes: usize,
+    effects: &mut dyn ClipboardEffects,
+) {
+    let Some(bundle) = packed else {
+        effects.log("text and its picture would not pack; nothing was sent");
+        return;
+    };
+    effects.log(&format!(
+        "bundling {text_bytes} bytes of text with its {image_bytes}-byte picture"
+    ));
+    effects.local_bundle(bundle);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -258,5 +265,119 @@ pub fn select_image_format(png: bool, dibv5: bool, dib: bool, bitmap: bool) -> I
         ImageFormat::Bitmap
     } else {
         ImageFormat::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct TestEffects {
+        log: Option<String>,
+        kind: Option<&'static str>,
+        bytes: Vec<u8>,
+        files: Vec<FileEntry>,
+        bundle: Option<Vec<u8>>,
+    }
+
+    impl ClipboardEffects for TestEffects {
+        fn local_copy(&mut self, utf8: Vec<u8>) {
+            self.kind = Some("text");
+            self.bytes = utf8;
+        }
+
+        fn local_image(&mut self, png: Vec<u8>) {
+            self.kind = Some("image");
+            self.bytes = png;
+        }
+
+        fn local_bundle(&mut self, bundle: Vec<u8>) {
+            self.kind = Some("bundle");
+            self.bundle = Some(bundle);
+        }
+
+        fn local_files(&mut self, files: Vec<FileEntry>, mut provider: FilesProvider) {
+            let mut payload = Vec::new();
+            assert!(!provider(&mut payload));
+            self.kind = Some("files");
+            self.files = files;
+        }
+
+        fn log(&mut self, line: &str) {
+            self.log = Some(line.to_owned());
+        }
+    }
+
+    #[test]
+    fn copy_kinds_are_routed_to_their_matching_effects() {
+        let mut text = TestEffects::default();
+        act_on_copy(
+            ClipboardCopy {
+                has_text: true,
+                text: b"hello".to_vec(),
+                ..ClipboardCopy::default()
+            },
+            &mut text,
+            100,
+        );
+        assert_eq!(text.kind, Some("text"));
+        assert_eq!(text.bytes, b"hello");
+
+        let mut image = TestEffects::default();
+        act_on_copy(
+            ClipboardCopy {
+                has_image: true,
+                image: b"png".to_vec(),
+                ..ClipboardCopy::default()
+            },
+            &mut image,
+            100,
+        );
+        assert_eq!(image.kind, Some("image"));
+        assert_eq!(image.bytes, b"png");
+
+        let mut bundle = TestEffects::default();
+        act_on_copy(
+            ClipboardCopy {
+                has_text: true,
+                has_image: true,
+                text: b"hello".to_vec(),
+                image: b"png".to_vec(),
+                ..ClipboardCopy::default()
+            },
+            &mut bundle,
+            100,
+        );
+        assert_eq!(bundle.kind, Some("bundle"));
+        assert!(bundle.bundle.is_some());
+
+        let files = vec![FileEntry {
+            name: "report.txt".to_owned(),
+            size: 5,
+        }];
+        let mut copied = TestEffects::default();
+        act_on_copy(
+            ClipboardCopy {
+                files: files.clone(),
+                ..ClipboardCopy::default()
+            },
+            &mut copied,
+            100,
+        );
+        assert_eq!(copied.kind, Some("files"));
+        assert_eq!(copied.files, files);
+    }
+
+    #[test]
+    fn an_unpackable_bundle_is_reported_without_sending_partial_data() {
+        let mut effects = TestEffects::default();
+        deliver_bundle(None, 2, 4, &mut effects);
+
+        assert_eq!(
+            effects.log.as_deref(),
+            Some("text and its picture would not pack; nothing was sent")
+        );
+        assert!(effects.bundle.is_none());
     }
 }

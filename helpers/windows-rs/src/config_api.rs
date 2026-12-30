@@ -111,15 +111,15 @@ pub fn config_api_refusal(detail: &str) -> String {
 }
 
 fn parse_field(query: &str) -> ApiAction {
-    let id = match query_parameter(query, "id").and_then(parse_u8) {
-        Some(id) => id,
-        None => {
-            return ApiAction {
-                kind: ApiActionKind::BadRequest,
-                detail: "no field id".into(),
-                ..ApiAction::default()
-            };
-        }
+    let Some(id) = query_parameter(query, "id").filter(|id| !id.is_empty()) else {
+        return bad_request("no field id");
+    };
+    if !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return bad_request("the field id is not a number");
+    }
+    let id = match id.parse::<u8>() {
+        Ok(id) => id,
+        Err(_) => return bad_request("the field id does not fit in a byte"),
     };
 
     match query_parameter(query, "value") {
@@ -205,8 +205,5 @@ fn query_parameter<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn parse_u8(text: &str) -> Option<u8> {
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
     text.parse().ok()
 }

@@ -75,6 +75,9 @@ fn self_writes_prefetch_guards_and_slow_read_warnings_follow_clipboard_history()
     assert_eq!(reads.read_done(6401), Some("behind second read"));
     assert!(!reads.update(6401, true));
     assert_eq!(reads.handled(), 6401);
+    assert_eq!(ClipboardReads::<()>::default().handled(), 0);
+    assert_eq!(reads.read_done(0), None);
+    assert_eq!(reads.handled(), 6401);
 
     let mut slow = SlowRead::default();
     assert!(!slow.warn(1000));
@@ -84,6 +87,36 @@ fn self_writes_prefetch_guards_and_slow_read_warnings_follow_clipboard_history()
     assert_eq!(slow.waited(2001), 5297);
     assert!(!slow.warn(9000));
     assert!(slow.end());
+}
+
+#[test]
+fn copy_notes_empty_payloads_and_empty_copies_have_distinct_observable_outcomes() {
+    let mut noted = text_copy();
+    noted.notes.push("the clipboard was unavailable".to_owned());
+    let mut recorder = Recorder::default();
+    act_on_copy(noted, &mut recorder, 100);
+    assert_eq!(recorder.sent, "text");
+    assert_eq!(recorder.log, ["the clipboard was unavailable"]);
+
+    let mut empty = Recorder::default();
+    act_on_copy(ClipboardCopy::default(), &mut empty, 100);
+    assert!(empty.sent.is_empty());
+    assert!(empty.log.is_empty());
+
+    let mut recorder = Recorder::default();
+    act_on_copy(
+        ClipboardCopy {
+            has_text: true,
+            ..ClipboardCopy::default()
+        },
+        &mut recorder,
+        100,
+    );
+    assert!(recorder.sent.is_empty());
+    assert_eq!(
+        recorder.log,
+        ["the clipboard offered content and then read as empty; nothing was sent"]
+    );
 }
 
 #[test]

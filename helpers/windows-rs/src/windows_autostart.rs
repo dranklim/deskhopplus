@@ -10,8 +10,9 @@ use std::iter;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::S_OK;
 use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
@@ -31,6 +32,8 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
 const IID_ISHELL_LINK_W: GUID = GUID::from_u128(0x000214f9_0000_0000_c000_000000000046);
 const IID_IPERSIST_FILE: GUID = GUID::from_u128(0x0000010b_0000_0000_c000_000000000046);
+const QUIET_COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+const QUIET_COMMAND_POLL: Duration = Duration::from_millis(10);
 
 pub struct WinAutostartPlatform {
     entry_name: String,
@@ -148,11 +151,32 @@ fn wide_path(path: &Path) -> Vec<u16> {
 }
 
 fn run_quietly(program: &str, arguments: &[&str]) -> bool {
-    Command::new(program)
+    run_quietly_with_timeout(program, arguments, QUIET_COMMAND_TIMEOUT)
+}
+
+fn run_quietly_with_timeout(program: &str, arguments: &[&str], timeout: Duration) -> bool {
+    let Ok(mut child) = Command::new(program)
         .args(arguments)
         .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .is_ok_and(|status| status.success())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if started.elapsed() < timeout => std::thread::sleep(QUIET_COMMAND_POLL),
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 fn write_run_key(entry_name: &str, exe: &str) -> bool {
@@ -403,4 +427,39 @@ unsafe fn call_persist_file_load(pointer: &ComPointer, path: PCWSTR, flags: u32)
 
 unsafe fn call_persist_file_save(pointer: &ComPointer, path: PCWSTR, remember: u32) -> HRESULT {
     unsafe { call_persist_file_method(pointer, 6, path, remember) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_commands_succeed_fail_and_are_killed_at_the_deadline() {
+        assert!(run_quietly_with_timeout(
+            "cmd.exe",
+            &["/D", "/C", "exit", "0"],
+            Duration::from_secs(5),
+        ));
+        assert!(!run_quietly_with_timeout(
+            "cmd.exe",
+            &["/D", "/C", "exit", "7"],
+            Duration::from_secs(5),
+        ));
+
+        let started = Instant::now();
+        assert!(!run_quietly_with_timeout(
+            "ping.exe",
+            &["-n", "11", "127.0.0.1"],
+            Duration::from_millis(50),
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the bounded command runner waited for the child instead of killing it"
+        );
+        assert!(!run_quietly_with_timeout(
+            "definitely-not-a-deskhopplus-command.exe",
+            &[],
+            Duration::from_secs(5),
+        ));
+    }
 }

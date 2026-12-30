@@ -77,3 +77,44 @@ fn a_startup_trim_empties_the_existing_log_before_writing_new_lines() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "[77ms] after trim\n");
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn disabled_logging_can_be_enabled_later_and_an_unopenable_path_stays_silent() {
+    let directory = test_directory("debug-log-toggle");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+
+    let mut log = DebugLog::start(&directory, false);
+    assert!(!log.enabled());
+    assert!(!log.write_diagnostic("off"));
+    log.write(1, "off");
+    assert!(!directory.join("helper.log").exists());
+
+    assert!(log.set(true));
+    assert!(log.set(true));
+    assert!(log.enabled());
+    log.write(2, "on");
+    assert_eq!(
+        fs::read_to_string(directory.join("helper.log")).unwrap(),
+        "[2ms] on\n"
+    );
+
+    let blocked = test_directory("debug-log-blocked");
+    let _ = fs::remove_dir_all(&blocked);
+    fs::create_dir_all(&blocked).unwrap();
+    fs::create_dir(blocked.join("helper.log")).unwrap();
+    let mut failed = DebugLog::start(&blocked, true);
+    failed.write(3, "cannot open");
+    assert!(failed.enabled());
+
+    fs::remove_dir_all(&directory).unwrap();
+    fs::remove_dir_all(&blocked).unwrap();
+}
+
+#[test]
+fn marker_creation_reports_failure_but_absent_marker_removal_is_success() {
+    let missing = test_directory("debug-log-marker-missing");
+    let _ = fs::remove_dir_all(&missing);
+    assert!(!set(&missing, true));
+    assert!(set(&missing, false));
+}

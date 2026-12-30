@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Derek Reynolds
 
-use deskhop_helper::bundle::{BundlePart, PART_PNG, PART_TEXT, pack, unpack};
+use deskhop_helper::bundle::{BundlePart, PART_PNG, PART_TEXT, PARTS_MAX, pack, unpack};
 
 #[test]
 fn text_and_png_pack_to_the_documented_layout_and_round_trip() {
@@ -52,4 +52,26 @@ fn an_unknown_part_is_skipped_when_a_known_part_survives() {
     assert!(unpack(&[]).is_none());
     assert!(unpack(&[7, 1, 0, 0, 0, b'x']).is_none());
     assert!(pack(&[]).is_none());
+}
+
+#[test]
+fn an_empty_part_round_trips_but_too_many_parts_are_refused() {
+    let empty = [BundlePart {
+        kind: PART_TEXT,
+        bytes: &[],
+    }];
+    assert_eq!(pack(&empty), Some(vec![0, 0, 0, 0, 0]));
+    let unpacked = unpack(&[0, 0, 0, 0, 0]).expect("an empty text part is legal");
+    assert_eq!(unpacked.len(), 1);
+    assert_eq!(unpacked[0].kind, PART_TEXT);
+    assert!(unpacked[0].bytes.is_empty());
+
+    let too_many = vec![
+        BundlePart {
+            kind: PART_TEXT,
+            bytes: b"x",
+        };
+        PARTS_MAX + 1
+    ];
+    assert!(pack(&too_many).is_none());
 }

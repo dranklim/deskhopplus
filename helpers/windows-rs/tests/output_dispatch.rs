@@ -186,12 +186,36 @@ fn a_bundle_is_unpacked_and_written_once_or_uses_the_only_usable_part() {
     recorder.effects.clear();
     OutputDispatch::new(&mut recorder).emit(&ClipOutput::Deliver {
         kind: ClipKind::Bundle,
+        bytes: vec![1, 4, 0, 0, 0, 0x89, b'P', b'N', b'G'],
+    });
+    assert_eq!(recorder.effects, ["deliver_image(4)"]);
+
+    recorder.effects.clear();
+    OutputDispatch::new(&mut recorder).emit(&ClipOutput::Deliver {
+        kind: ClipKind::Bundle,
         bytes: vec![0, 9, 0, 0, 0, b'h', b'i'],
     });
     assert_eq!(
         recorder.effects,
         ["log: a bundle arrived that could not be unpacked; nothing was written"]
     );
+
+    recorder.effects.clear();
+    OutputDispatch::new(&mut recorder).emit(&ClipOutput::Deliver {
+        kind: ClipKind::Bundle,
+        bytes: vec![
+            0, 0, 0, 0, 0, 0, 2, 0, 0, 0, b'h', b'i', 1, 0, 0, 0, 0, 1, 4, 0, 0, 0, 0x89, b'P',
+            b'N', b'G',
+        ],
+    });
+    assert_eq!(recorder.effects, ["deliver_bundle(2,4)"]);
+
+    recorder.effects.clear();
+    OutputDispatch::new(&mut recorder).emit(&ClipOutput::Deliver {
+        kind: ClipKind::Bundle,
+        bytes: vec![0, 0, 0, 0, 0, 1, 4, 0, 0, 0, 0x89, b'P', b'N', b'G'],
+    });
+    assert_eq!(recorder.effects, ["deliver_image(4)"]);
 }
 
 #[test]
@@ -234,6 +258,21 @@ fn session_outputs_reach_their_effects_and_policy_replies_are_not_dropped() {
             "log: the far end may no longer receive",
             "release",
         ]
+    );
+}
+
+#[test]
+fn a_stored_board_key_is_announced_without_the_storage_warning() {
+    let mut recorder = Recorder {
+        store_succeeds: true,
+        ..Recorder::default()
+    };
+
+    OutputDispatch::new(&mut recorder).apply(&SessionOutput::StoreBoardKey(vec![0x11; 64]));
+
+    assert_eq!(
+        recorder.effects,
+        ["store_board_key(64)", "tell_news: Paired"]
     );
 }
 
@@ -315,6 +354,44 @@ fn file_peer_and_protocol_outputs_reach_or_tear_down_the_platform() {
             "log: a PEER_HELPER of 0 bytes, not 1, was ignored",
             "log: clipboard protocol error: a second helper claims this seal; dropping the connection",
             "release",
+        ]
+    );
+}
+
+#[test]
+fn dispatch_accessors_and_text_image_bundle_edges_are_observable() {
+    let mut recorder = Recorder::default();
+    {
+        let mut dispatch = OutputDispatch::new(&mut recorder);
+        assert!(dispatch.effects().effects.is_empty());
+        dispatch.effects_mut().effects.push("direct".to_owned());
+        dispatch.apply(&SessionOutput::Unknown("unmapped output".to_owned()));
+        dispatch.emit(&ClipOutput::Deliver {
+            kind: ClipKind::Text,
+            bytes: b"hello".to_vec(),
+        });
+        dispatch.emit(&ClipOutput::Deliver {
+            kind: ClipKind::Png,
+            bytes: vec![1, 2, 3],
+        });
+        dispatch.emit(&ClipOutput::Deliver {
+            kind: ClipKind::Bundle,
+            bytes: vec![0, 1, 0, 0, 0, b'x', 0, 1, 0, 0, 0, b'y'],
+        });
+        dispatch.emit(&ClipOutput::Deliver {
+            kind: ClipKind::Bundle,
+            bytes: vec![1, 2, 0, 0, 0, 1, 2],
+        });
+    }
+    assert_eq!(
+        recorder.effects,
+        [
+            "direct",
+            "log: unmapped output",
+            "deliver_text(hello)",
+            "deliver_image(3)",
+            "deliver_text(x)",
+            "deliver_image(2)"
         ]
     );
 }

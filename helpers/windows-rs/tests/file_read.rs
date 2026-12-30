@@ -81,6 +81,29 @@ fn a_file_held_open_for_writing_can_still_be_read() {
     let _ = fs::remove_file(path);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_live_writer_that_only_shares_reads_can_still_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let offered = b"first sixteen by";
+    let path = temporary_file(offered);
+    let writer = OpenOptions::new()
+        .append(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .expect("open live writer");
+    let mut out = Vec::new();
+
+    let result = read_offered(&path, offered.len() as u64, &mut out);
+
+    assert_eq!(result.outcome, FileReadOutcome::Read);
+    assert_eq!(out, offered);
+    drop(writer);
+    let _ = fs::remove_file(path);
+}
+
 #[test]
 fn an_empty_file_is_a_successful_zero_length_read() {
     let path = temporary_file(b"");
@@ -92,4 +115,34 @@ fn an_empty_file_is_a_successful_zero_length_read() {
     assert_eq!(result.size_now, 0);
     assert!(out.is_empty());
     let _ = fs::remove_file(path);
+}
+
+#[test]
+fn an_unrepresentable_output_length_fails_before_allocating_or_modifying_the_buffer() {
+    let path = temporary_file(b"one byte");
+    let mut out = b"prefix".to_vec();
+
+    let result = read_offered(&path, u64::MAX, &mut out);
+
+    assert_eq!(result.outcome, FileReadOutcome::ReadFailed);
+    assert_eq!(result.size_now, 8);
+    assert_eq!(result.error, None);
+    assert_eq!(out, b"prefix");
+    let _ = fs::remove_file(path);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_os_read_failure_discards_the_reserved_bytes() {
+    let directory = temporary_file(b"");
+    fs::remove_file(&directory).unwrap();
+    fs::create_dir(&directory).unwrap();
+    let mut out = b"prefix".to_vec();
+
+    let result = read_offered(&directory, 1, &mut out);
+
+    assert_eq!(result.outcome, FileReadOutcome::ReadFailed);
+    assert_eq!(result.error, Some(21));
+    assert_eq!(out, b"prefix");
+    fs::remove_dir(directory).unwrap();
 }

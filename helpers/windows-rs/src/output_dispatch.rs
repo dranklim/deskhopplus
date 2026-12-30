@@ -212,16 +212,17 @@ impl<'a, E: HelperEffects> OutputDispatch<'a, E> {
         let mut png = None;
         for part in bundle {
             match part.kind {
-                PART_TEXT if text.is_none() => text = Some(part.bytes),
-                PART_PNG if png.is_none() => png = Some(part.bytes),
+                PART_TEXT if !part.bytes.is_empty() && text.is_none() => text = Some(part.bytes),
+                PART_PNG if !part.bytes.is_empty() && png.is_none() => png = Some(part.bytes),
                 _ => {}
             }
         }
         match (text, png) {
             (Some(text), Some(png)) => self.effects.deliver_bundle(&text, &png),
             (Some(text), None) => self.effects.deliver_text(&text),
-            (None, Some(png)) => self.effects.deliver_image(&png),
-            (None, None) => self.effects.deliver_image(&[]),
+            (None, png) => self
+                .effects
+                .deliver_image(png.as_deref().unwrap_or_default()),
         }
     }
 }

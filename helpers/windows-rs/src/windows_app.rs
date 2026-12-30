@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::iter;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::ptr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::GUID_DEVINTERFACE_HID;
 use windows_sys::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, S_FALSE, S_OK, WAIT_OBJECT_0,
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, S_OK, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Com::{
     CLSCTX, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
@@ -57,6 +57,7 @@ use crate::cursor::CursorPlacement;
 use crate::debug_logging::DebugLog;
 use crate::file_store::FileStore;
 use crate::fw_push::Phase;
+use crate::fw_update::read_firmware_file;
 use crate::hid_transport::HidTransport;
 use crate::runtime::{HelperRuntime, RuntimeParts, RuntimePlatform};
 use crate::secret_store::{RandomSource, SecretStore};
@@ -69,7 +70,7 @@ use crate::windows_adapters::{
 };
 use crate::windows_autostart::WinAutostartPlatform;
 use crate::windows_tray::{
-    MENU_READ_TIMER_ID, TRAY_CALLBACK_MESSAGE, TRAY_PROMOTE_TIMER_ID, WinTray,
+    GdiplusSession, MENU_READ_TIMER_ID, TRAY_CALLBACK_MESSAGE, TRAY_PROMOTE_TIMER_ID, WinTray,
 };
 
 const WINDOW_CLASS: PCWSTR = w!("deskhopplus_helper");
@@ -79,7 +80,27 @@ const CONFIG_PORT: u16 = 47_821;
 const CONFIG_IDLE_MS: u64 = 120_000;
 const TICK_MS: u32 = 250;
 const TICK_SLACK_MS: u32 = 16;
-const FIRMWARE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ShutdownAction {
+    RemoveClipboardListener,
+    UnregisterNotifications,
+    DetachTray,
+    DestroyWindow,
+    StopTransport,
+    StopConfigHttp,
+    UninitializeCom,
+}
+
+const SHUTDOWN_ACTIONS: [ShutdownAction; 7] = [
+    ShutdownAction::RemoveClipboardListener,
+    ShutdownAction::UnregisterNotifications,
+    ShutdownAction::DetachTray,
+    ShutdownAction::DestroyWindow,
+    ShutdownAction::StopTransport,
+    ShutdownAction::StopConfigHttp,
+    ShutdownAction::UninitializeCom,
+];
 
 static APP_POINTER: AtomicPtr<WindowsApp> = AtomicPtr::new(ptr::null_mut());
 
@@ -136,7 +157,6 @@ impl RuntimePlatform for WindowsPlatform {
     }
 
     fn note_firmware(&mut self, message: &str, warning: bool) {
-        write_log(&self.log, message);
         self.tray.borrow_mut().note_firmware(message, warning);
     }
 
@@ -180,6 +200,7 @@ pub struct WindowsApp {
     window: HWND,
     taskbar_created: u32,
     tray: WinTray,
+    _gdiplus: Option<GdiplusSession>,
     tray_model: Rc<RefCell<TrayModel>>,
     runtime: HelperRuntime<WinClipboard, WindowsPlatform>,
     config_http: Option<ConfigHttp>,
@@ -228,9 +249,7 @@ impl WindowsApp {
                 (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as CLSCTX,
             )
         };
-        if com != S_OK && com != S_FALSE {
-            return Err("COM could not be initialized".to_owned());
-        }
+        let com_initialized = com >= 0;
 
         let directory = application_directory();
         std::fs::create_dir_all(&directory)
@@ -241,6 +260,13 @@ impl WindowsApp {
 
         let window = create_window()?;
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        let gdiplus = GdiplusSession::start();
+        if gdiplus.is_none() {
+            write_log(
+                &log,
+                "the image codec could not start; images and percent icons will not be drawn",
+            );
+        }
 
         let mut filter = DEV_BROADCAST_DEVICEINTERFACE_W {
             dbcc_size: std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
@@ -293,9 +319,16 @@ impl WindowsApp {
         }
 
         let mut secrets = SecretStore::new(&directory, DpapiProtection, BcryptRandom);
-        let identity = secrets
-            .load_identity()
-            .map_err(|message| format!("could not load or create this helper's key: {message}"))?;
+        let identity = match secrets.load_identity() {
+            Ok(identity) => identity,
+            Err(_) => {
+                write_log(
+                    &log,
+                    "could not load or create this helper's key; the system RNG refused",
+                );
+                return Err("could not load or create this helper's key".to_owned());
+            }
+        };
         write_log(&log, &format!("helper key id: {}", hex(&identity.key_id)));
         if !identity.persisted {
             write_log(
@@ -328,10 +361,18 @@ impl WindowsApp {
         };
         let session = HelperSession::new(session_identity, board_key, entropy());
 
-        let aead = CngAeadProvider::new()
-            .ok_or_else(|| "this machine has no AES-GCM provider".to_owned())?;
-        let clipboard_service =
-            ClipService::new(Box::new(aead), entropy(), ClipService::DEFAULT_CAPACITY);
+        let clipboard_service = match CngAeadProvider::new() {
+            Some(aead) => {
+                ClipService::new(Box::new(aead), entropy(), ClipService::DEFAULT_CAPACITY)
+            }
+            None => {
+                write_log(
+                    &log,
+                    "this machine has no AES-GCM provider; the clipboard cannot be sealed and so will not be carried",
+                );
+                ClipService::without_aead(entropy(), ClipService::DEFAULT_CAPACITY)
+            }
+        };
         let cursor = CursorPlacement::new(Box::new(WindowsCursorPlatform));
 
         let clipboard_log = Arc::clone(&log);
@@ -391,6 +432,7 @@ impl WindowsApp {
             window,
             taskbar_created,
             tray: WinTray::default(),
+            _gdiplus: gdiplus,
             tray_model,
             runtime,
             config_http: None,
@@ -404,7 +446,7 @@ impl WindowsApp {
             suspend_notification,
             display_notification,
             clipboard_listener,
-            com_initialized: true,
+            com_initialized,
             last_tick: now,
             in_beat: false,
             dispatching: 0,
@@ -413,13 +455,14 @@ impl WindowsApp {
     }
 
     fn start(&mut self) {
-        self.runtime.start();
         self.tray.attach(self.window);
         self.sync_tray();
         unsafe {
             SetTimer(self.window, BEAT_TIMER_ID, TICK_MS, None);
         }
         write_log(&self.log, "deskhop helper started; waiting for the channel");
+        self.runtime.start();
+        self.sync_tray();
     }
 
     fn run_loop(&mut self) -> i32 {
@@ -485,7 +528,11 @@ impl WindowsApp {
         self.runtime.pump_hid();
         if now.wrapping_sub(self.last_tick) >= TICK_MS - TICK_SLACK_MS {
             self.last_tick = now;
-            self.runtime.tick(now);
+            if nested {
+                self.runtime.tick_in_nested_loop(now);
+            } else {
+                self.runtime.tick(now);
+            }
             self.config_connected
                 .store(self.runtime.session().can_send_bulk(), Ordering::Release);
             if let Some(http) = self.config_http.as_ref()
@@ -499,7 +546,6 @@ impl WindowsApp {
                     "config page: stopped; the tray menu opens it again",
                 );
             }
-            let _ = nested;
         }
         self.drain_config_answers();
         self.sync_tray();
@@ -663,12 +709,20 @@ impl WindowsApp {
             move || connected.load(Ordering::Acquire),
             move |message| write_log(&log, message),
             move |request, reply| {
-                let queued = {
-                    jobs.lock().unwrap().push_back(ConfigJob { request, reply });
-                    true
-                };
-                if queued && unsafe { PostMessageW(window as HWND, CONFIG_JOBS_MESSAGE, 0, 0) } == 0
-                {
+                let queued = enqueue_while_unpoisoned(
+                    &jobs,
+                    ConfigJob {
+                        request,
+                        reply: reply.clone(),
+                    },
+                );
+                if !queued {
+                    reply.send(config_api_refusal(
+                        "the config request queue is unavailable",
+                    ));
+                    return;
+                }
+                if unsafe { PostMessageW(window as HWND, CONFIG_JOBS_MESSAGE, 0, 0) } == 0 {
                     // The posted message failing is seen by the waiting HTTP
                     // thread as its normal two-second timeout.
                 }
@@ -723,7 +777,7 @@ impl WindowsApp {
             write_log(&self.log, "firmware: no file chosen");
             return;
         };
-        let bytes = match read_firmware(&path) {
+        let bytes = match read_firmware_file(&path) {
             Ok(bytes) => bytes,
             Err(detail) => {
                 self.firmware_failed(&detail);
@@ -776,12 +830,12 @@ impl WindowsApp {
     }
 
     fn toggle_debug_logging(&mut self) {
-        let (enabled, saved) = {
-            let mut log = self.log.lock().unwrap();
-            let enabled = !log.enabled();
-            let saved = log.set(enabled);
-            (enabled, saved)
+        let Ok(mut log) = self.log.lock() else {
+            return;
         };
+        let enabled = !log.enabled();
+        let saved = log.set(enabled);
+        drop(log);
         if !saved {
             write_log(
                 &self.log,
@@ -814,50 +868,74 @@ impl WindowsApp {
             return;
         }
         self.shutting_down = true;
-        self.runtime.transport_mut().stop();
-        if let Some(mut http) = self.config_http.take() {
-            http.stop();
-        }
-        if self.clipboard_listener && !self.window.is_null() {
-            unsafe {
-                windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(
-                    self.window,
-                );
+        let window = self.window;
+        for action in SHUTDOWN_ACTIONS {
+            match action {
+                ShutdownAction::RemoveClipboardListener => {
+                    if self.clipboard_listener && !window.is_null() {
+                        unsafe {
+                            windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(
+                                window,
+                            );
+                        }
+                        self.clipboard_listener = false;
+                    }
+                }
+                ShutdownAction::UnregisterNotifications => {
+                    if !self.device_notification.is_null() {
+                        unsafe {
+                            UnregisterDeviceNotification(self.device_notification);
+                        }
+                        self.device_notification = ptr::null_mut();
+                    }
+                    if self.suspend_notification != 0 {
+                        unsafe {
+                            UnregisterSuspendResumeNotification(self.suspend_notification);
+                        }
+                        self.suspend_notification = 0;
+                    }
+                    if self.display_notification != 0 {
+                        unsafe {
+                            UnregisterPowerSettingNotification(self.display_notification);
+                        }
+                        self.display_notification = 0;
+                    }
+                }
+                ShutdownAction::DetachTray => self.tray.detach(),
+                ShutdownAction::DestroyWindow => {
+                    if !window.is_null() {
+                        unsafe {
+                            DestroyWindow(window);
+                        }
+                        self.window = ptr::null_mut();
+                    }
+                }
+                ShutdownAction::StopTransport => self.runtime.transport_mut().stop(),
+                ShutdownAction::StopConfigHttp => {
+                    if let Some(mut http) = self.config_http.take() {
+                        http.stop();
+                    }
+                }
+                ShutdownAction::UninitializeCom => {
+                    if self.com_initialized {
+                        unsafe {
+                            CoUninitialize();
+                        }
+                        self.com_initialized = false;
+                    }
+                }
             }
-            self.clipboard_listener = false;
-        }
-        self.tray.detach();
-        if !self.device_notification.is_null() {
-            unsafe {
-                UnregisterDeviceNotification(self.device_notification);
-            }
-            self.device_notification = ptr::null_mut();
-        }
-        if self.suspend_notification != 0 {
-            unsafe {
-                UnregisterSuspendResumeNotification(self.suspend_notification);
-            }
-            self.suspend_notification = 0;
-        }
-        if self.display_notification != 0 {
-            unsafe {
-                UnregisterPowerSettingNotification(self.display_notification);
-            }
-            self.display_notification = 0;
-        }
-        if !self.window.is_null() {
-            unsafe {
-                DestroyWindow(self.window);
-            }
-            self.window = ptr::null_mut();
-        }
-        if self.com_initialized {
-            unsafe {
-                CoUninitialize();
-            }
-            self.com_initialized = false;
         }
     }
+}
+
+fn enqueue_while_unpoisoned<T>(queue: &Mutex<VecDeque<T>>, item: T) -> bool {
+    queue
+        .lock()
+        .map(|mut queue| {
+            queue.push_back(item);
+        })
+        .is_ok()
 }
 
 impl Drop for WindowsApp {
@@ -968,21 +1046,6 @@ fn choose_firmware(window: HWND) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&path[..length])))
 }
 
-fn read_firmware(path: &Path) -> Result<Vec<u8>, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|error| format!("the file could not be opened ({error})"))?
-        .len();
-    if size == 0 || size > FIRMWARE_MAX_BYTES {
-        return Err("the file is empty or larger than 4 MB".to_owned());
-    }
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("the file could not be read ({error})"))?;
-    if u64::try_from(bytes.len()).ok() != Some(size) {
-        return Err("the file changed while it was being read".to_owned());
-    }
-    Ok(bytes)
-}
-
 fn now_ms() -> u32 {
     unsafe { GetTickCount64() as u32 }
 }
@@ -1004,4 +1067,44 @@ fn hex(bytes: &[u8]) -> String {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_poisoned_config_queue_fails_without_panicking_the_http_thread() {
+        let queue = Mutex::new(VecDeque::<u8>::new());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = queue.lock().expect("the fixture owns the mutex");
+            panic!("poison the mutex");
+        }));
+
+        assert!(!enqueue_while_unpoisoned(&queue, 7));
+        assert!(queue.lock().is_err());
+    }
+
+    #[test]
+    fn hwnd_dependent_cleanup_precedes_window_destruction() {
+        let destroy = SHUTDOWN_ACTIONS
+            .iter()
+            .position(|action| *action == ShutdownAction::DestroyWindow)
+            .expect("shutdown destroys the window");
+        for action in [
+            ShutdownAction::RemoveClipboardListener,
+            ShutdownAction::UnregisterNotifications,
+            ShutdownAction::DetachTray,
+        ] {
+            let position = SHUTDOWN_ACTIONS
+                .iter()
+                .position(|candidate| *candidate == action)
+                .expect("every shutdown action is present");
+            assert!(position < destroy, "{action:?} ran after DestroyWindow");
+        }
+        assert_eq!(
+            SHUTDOWN_ACTIONS.last(),
+            Some(&ShutdownAction::UninitializeCom)
+        );
+    }
 }

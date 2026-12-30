@@ -17,6 +17,8 @@ use crate::core::{
 use crate::session::{HelperSession, Identity, SessionOutput};
 
 const DEFAULT_HELPER_KEY_ID: [u8; 8] = [0x22; 8];
+const PAIRING_HELPER_PRIVATE: [u8; 32] = [0x11; 32];
+const PAIRING_BOARD_PRIVATE: [u8; 32] = [0x22; 32];
 
 pub struct FakeWindows {
     now_ms: u32,
@@ -75,6 +77,7 @@ pub struct FakeBoard {
     pair: Box<DhPair>,
     session: Box<DhSession>,
     nonce: u8,
+    identity_public: Option<[u8; 64]>,
 }
 
 impl FakeBoard {
@@ -83,6 +86,41 @@ impl FakeBoard {
     }
 
     pub fn registered_with_key_id(key_id: [u8; 8], shared_secret: [u8; 32]) -> Self {
+        Self::with_registration(key_id, shared_secret, None)
+    }
+
+    pub fn unpaired_with_identity(private_key: [u8; 32]) -> Self {
+        let mut public_key = [0u8; 64];
+        assert!(unsafe {
+            core::dh_p256_public_from_private(private_key.as_ptr(), public_key.as_mut_ptr())
+        });
+        let mut pair = Box::new(DhPair::default());
+        let mut session = Box::new(DhSession::default());
+
+        unsafe {
+            core::dh_pair_init(pair_ptr(&mut pair));
+            assert!(core::dh_pair_set_identity(
+                pair_ptr(&mut pair),
+                private_key.as_ptr()
+            ));
+            core::dh_session_init(session_ptr(&mut session), DH_BUILD_RELEASE);
+        }
+
+        let mut board = Self {
+            pair,
+            session,
+            nonce: 0x55,
+            identity_public: Some(public_key),
+        };
+        board.stage_nonce();
+        board
+    }
+
+    fn with_registration(
+        key_id: [u8; 8],
+        shared_secret: [u8; 32],
+        identity_public: Option<[u8; 64]>,
+    ) -> Self {
         let mut pair = Box::new(DhPair::default());
         let mut session = Box::new(DhSession::default());
 
@@ -100,9 +138,24 @@ impl FakeBoard {
             pair,
             session,
             nonce: 0x55,
+            identity_public,
         };
         board.stage_nonce();
         board
+    }
+
+    pub fn open_pairing_window(&mut self, now_ms: u32) {
+        unsafe {
+            core::dh_pair_open_window(pair_ptr(&mut self.pair), now_ms);
+        }
+    }
+
+    pub fn public_key(&self) -> Option<[u8; 64]> {
+        self.identity_public
+    }
+
+    pub fn is_registered(&self) -> bool {
+        unsafe { core::dh_rs_pair_registered((&*self.pair) as *const DhPair as *const c_void) }
     }
 
     pub fn receive_frame(&mut self, frame: &[u8], now_ms: u32) -> Vec<[u8; DH_REPORT_SIZE]> {
@@ -217,6 +270,33 @@ impl SimulatedPair {
         }
     }
 
+    pub fn unpaired() -> Self {
+        Self::from_private_keys(PAIRING_HELPER_PRIVATE, PAIRING_BOARD_PRIVATE, None)
+    }
+
+    fn from_private_keys(
+        helper_private: [u8; 32],
+        board_private: [u8; 32],
+        board_public_key: Option<[u8; 64]>,
+    ) -> Self {
+        let windows = FakeWindows::default();
+        let entropy = Arc::clone(&windows.entropy);
+        let helper = HelperSession::new(
+            identity_from_private(helper_private),
+            board_public_key,
+            move |out| {
+                for byte in out {
+                    *byte = entropy.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+        );
+        Self {
+            helper,
+            board: FakeBoard::unpaired_with_identity(board_private),
+            board_is_plugged: false,
+        }
+    }
+
     pub fn from_identity(
         identity: Identity,
         board_public_key: [u8; 64],
@@ -239,6 +319,20 @@ impl SimulatedPair {
 
     pub fn session(&self) -> &HelperSession {
         &self.helper
+    }
+
+    pub fn session_mut(&mut self) -> &mut HelperSession {
+        &mut self.helper
+    }
+
+    pub fn board_public_key(&self) -> [u8; 64] {
+        self.board
+            .public_key()
+            .expect("an identity-bearing simulated board must publish a public key")
+    }
+
+    pub fn open_pairing_window(&mut self, now_ms: u32) {
+        self.board.open_pairing_window(now_ms);
     }
 
     pub fn acquire(&mut self, now_ms: u32) -> Vec<SessionOutput> {
@@ -284,6 +378,32 @@ impl SimulatedPair {
         outputs
     }
 
+    pub fn restart_helper(&mut self, board_public_key: [u8; 64]) {
+        let windows = FakeWindows::default();
+        let entropy = Arc::clone(&windows.entropy);
+        self.helper = HelperSession::new(
+            identity_from_private(PAIRING_HELPER_PRIVATE),
+            Some(board_public_key),
+            move |out| {
+                for byte in out {
+                    *byte = entropy.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+        );
+        self.board_is_plugged = false;
+    }
+
+    pub fn replace_board_identity(
+        &mut self,
+        board_private: [u8; 32],
+        now_ms: u32,
+    ) -> Vec<SessionOutput> {
+        let outputs = self.helper.device_disappeared(now_ms);
+        self.board = FakeBoard::unpaired_with_identity(board_private);
+        self.board_is_plugged = false;
+        outputs
+    }
+
     fn deliver(&mut self, outputs: Vec<SessionOutput>, now_ms: u32) -> Vec<SessionOutput> {
         let mut pending: VecDeque<SessionOutput> = outputs.into();
         let mut delivered = Vec::new();
@@ -311,6 +431,18 @@ impl Default for SimulatedPair {
 
 fn pair_ptr(pair: &mut Box<DhPair>) -> *mut c_void {
     (&mut **pair) as *mut DhPair as *mut c_void
+}
+
+fn identity_from_private(private_key: [u8; 32]) -> Identity {
+    let mut public_key = [0u8; 64];
+    let mut key_id = [0u8; 8];
+    assert!(unsafe {
+        core::dh_p256_public_from_private(private_key.as_ptr(), public_key.as_mut_ptr())
+    });
+    unsafe {
+        core::dh_p256_key_id(public_key.as_ptr(), key_id.as_mut_ptr());
+    }
+    Identity::from_private_key(public_key, key_id, private_key)
 }
 
 fn session_ptr(session: &mut Box<DhSession>) -> *mut c_void {

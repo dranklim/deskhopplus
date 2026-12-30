@@ -10,6 +10,35 @@ use crate::clipboard_logic::{
     ClipboardCopy, ClipboardReads, SlowRead, clipboard_update_is_external,
 };
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ClipboardWriteResult {
+    pub sequence: Option<u32>,
+    pub accepted: bool,
+}
+
+impl ClipboardWriteResult {
+    pub const fn accepted(sequence: u32) -> Self {
+        Self {
+            sequence: Some(sequence),
+            accepted: true,
+        }
+    }
+
+    pub const fn partial(sequence: u32) -> Self {
+        Self {
+            sequence: Some(sequence),
+            accepted: false,
+        }
+    }
+
+    pub const fn rejected() -> Self {
+        Self {
+            sequence: None,
+            accepted: false,
+        }
+    }
+}
+
 pub trait NativeClipboard {
     fn sequence_number(&mut self) -> u32;
     fn owner_token(&mut self) -> usize;
@@ -29,10 +58,10 @@ pub trait NativeClipboard {
     fn take_read(&mut self) -> Option<ClipboardCopy> {
         None
     }
-    fn write_text(&mut self, utf8: &[u8]) -> bool;
-    fn write_image(&mut self, png: &[u8], expected_sequence: Option<u32>) -> bool;
-    fn write_bundle(&mut self, utf8: &[u8], png: &[u8]) -> bool;
-    fn write_files(&mut self, paths: &[PathBuf]) -> bool;
+    fn write_text(&mut self, utf8: &[u8]) -> ClipboardWriteResult;
+    fn write_image(&mut self, png: &[u8], expected_sequence: Option<u32>) -> ClipboardWriteResult;
+    fn write_bundle(&mut self, utf8: &[u8], png: &[u8]) -> ClipboardWriteResult;
+    fn write_files(&mut self, paths: &[PathBuf]) -> ClipboardWriteResult;
 }
 
 enum ClipboardWrite {
@@ -55,6 +84,7 @@ pub struct ClipboardHost<C: NativeClipboard> {
     slow_read: SlowRead,
     slow_read_end_ms: Option<u32>,
     pending_copies: VecDeque<ClipboardCopy>,
+    local_replacement: bool,
 }
 
 impl<C: NativeClipboard> ClipboardHost<C> {
@@ -68,6 +98,7 @@ impl<C: NativeClipboard> ClipboardHost<C> {
             slow_read: SlowRead::default(),
             slow_read_end_ms: None,
             pending_copies: VecDeque::new(),
+            local_replacement: false,
         }
     }
 
@@ -95,11 +126,7 @@ impl<C: NativeClipboard> ClipboardHost<C> {
         let owner = self.clipboard.owner_token();
         let helper = self.clipboard.helper_token();
         let external = clipboard_update_is_external(sequence, self.self_sequence, owner, helper);
-        if !self.reads.update(sequence, external) {
-            return None;
-        }
-        if !external {
-            self.reads.read_done(sequence);
+        if !self.observe_update(sequence, external) {
             return None;
         }
 
@@ -126,8 +153,11 @@ impl<C: NativeClipboard> ClipboardHost<C> {
     }
 
     fn finish_read(&mut self, mut copy: ClipboardCopy, want_files: bool, now_ms: u32) {
-        let held_write = self.reads.read_done(copy.sequence);
+        let mut held_write = None;
         loop {
+            if let Some(write) = self.reads.read_done(copy.sequence) {
+                held_write = Some(write);
+            }
             let helper = self.clipboard.helper_token();
             let external_read =
                 clipboard_update_is_external(copy.sequence, self.self_sequence, copy.owner, helper);
@@ -139,7 +169,7 @@ impl<C: NativeClipboard> ClipboardHost<C> {
             let owner = self.clipboard.owner_token();
             let external =
                 clipboard_update_is_external(sequence, self.self_sequence, owner, helper);
-            if !self.reads.update(sequence, external) {
+            if !self.observe_update(sequence, external) {
                 if let Some(write) = held_write {
                     self.apply_write(write);
                 }
@@ -190,6 +220,10 @@ impl<C: NativeClipboard> ClipboardHost<C> {
         self.self_sequence
     }
 
+    pub fn take_local_replacement(&mut self) -> bool {
+        std::mem::take(&mut self.local_replacement)
+    }
+
     pub fn current_sequence(&mut self) -> u32 {
         self.clipboard.sequence_number()
     }
@@ -204,15 +238,22 @@ impl<C: NativeClipboard> ClipboardHost<C> {
 
     fn queue_write(&mut self, write: ClipboardWrite) -> bool {
         if let Some(write) = self.reads.write(write) {
-            self.apply_write(write);
-            true
+            self.apply_write(write)
         } else {
             true
         }
     }
 
-    fn apply_write(&mut self, write: ClipboardWrite) {
-        let _wrote = match write {
+    fn observe_update(&mut self, sequence: u32, external: bool) -> bool {
+        let changed = self.reads.update(sequence, external);
+        if changed && external {
+            self.local_replacement = true;
+        }
+        changed
+    }
+
+    fn apply_write(&mut self, write: ClipboardWrite) -> bool {
+        let result = match write {
             ClipboardWrite::Text(utf8) => self.clipboard.write_text(&utf8),
             ClipboardWrite::Image {
                 png,
@@ -221,6 +262,9 @@ impl<C: NativeClipboard> ClipboardHost<C> {
             ClipboardWrite::Bundle { utf8, png } => self.clipboard.write_bundle(&utf8, &png),
             ClipboardWrite::Files(paths) => self.clipboard.write_files(&paths),
         };
-        self.self_sequence = self.clipboard.sequence_number();
+        if let Some(sequence) = result.sequence {
+            self.self_sequence = sequence;
+        }
+        result.accepted
     }
 }

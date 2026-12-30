@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Derek Reynolds
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::fs;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use deskhop_helper::config_service::{Answer, ConfigService};
 use deskhop_helper::core::{
@@ -13,7 +16,13 @@ use deskhop_helper::core::{
 use deskhop_helper::fw_image::{
     FW_IMAGE_BASE, FW_IMAGE_PAGE, FW_IMAGE_PAGES, FW_IMAGE_SIZE, FW_UF2_FAMILY_RP2040,
 };
-use deskhop_helper::fw_update::{FIRMWARE_VERSION_FIELD, FirmwareUpdate, FirmwareUpdateEvent};
+use deskhop_helper::fw_update::{
+    FIRMWARE_MAX_BYTES, FIRMWARE_VERSION_FIELD, FirmwareUpdate, FirmwareUpdateEvent,
+    read_firmware_file,
+};
+
+type Outgoing = Rc<RefCell<VecDeque<(u8, Vec<u8>)>>>;
+type Answers = Rc<RefCell<VecDeque<(u32, Answer)>>>;
 
 fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
@@ -72,6 +81,101 @@ fn value_answer(bytes: [u8; core::DH_CFG_VALUE_SLOT]) -> Vec<u8> {
     body
 }
 
+struct TemporaryDirectory(PathBuf);
+
+impl TemporaryDirectory {
+    fn new(label: &str) -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "deskhopplus-firmware-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TemporaryDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn firmware_files_are_read_exactly_as_selected() {
+    let directory = TemporaryDirectory::new("valid");
+    let path = directory.0.join("deskhop.uf2");
+    let expected = b"a complete firmware image";
+    fs::write(&path, expected).unwrap();
+
+    assert_eq!(read_firmware_file(&path).unwrap(), expected);
+}
+
+#[test]
+fn a_missing_firmware_file_reports_the_platform_open_error() {
+    let directory = TemporaryDirectory::new("missing");
+    let path = directory.0.join("missing.uf2");
+
+    assert_eq!(
+        read_firmware_file(&path).unwrap_err(),
+        "the file could not be opened (error 2)"
+    );
+}
+
+#[test]
+fn empty_and_oversized_firmware_files_are_refused() {
+    let directory = TemporaryDirectory::new("size");
+    let empty = directory.0.join("empty.uf2");
+    let oversized = directory.0.join("oversized.uf2");
+    fs::write(&empty, []).unwrap();
+    fs::write(&oversized, vec![0; FIRMWARE_MAX_BYTES as usize + 1]).unwrap();
+
+    assert_eq!(
+        read_firmware_file(&empty).unwrap_err(),
+        "the file could not be read"
+    );
+    assert_eq!(
+        read_firmware_file(&oversized).unwrap_err(),
+        "the file could not be read"
+    );
+}
+
+#[test]
+fn a_directory_is_not_accepted_as_a_firmware_file() {
+    let directory = TemporaryDirectory::new("directory");
+
+    let error = read_firmware_file(&directory.0).unwrap_err();
+    assert!(
+        error == "the file could not be read"
+            || error.starts_with("the file could not be opened (error "),
+        "unexpected directory error: {error}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn firmware_reading_keeps_the_cpp_no_writer_sharing_rule() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let directory = TemporaryDirectory::new("sharing");
+    let path = directory.0.join("deskhop.uf2");
+    fs::write(&path, b"firmware").unwrap();
+    let _writer = fs::OpenOptions::new()
+        .write(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+
+    assert_eq!(
+        read_firmware_file(&path).unwrap_err(),
+        "the file could not be opened (error 32)"
+    );
+}
+
 #[test]
 fn a_complete_push_survives_reboot_and_proves_the_running_version() {
     let outgoing = Rc::new(RefCell::new(VecDeque::<(u8, Vec<u8>)>::new()));
@@ -91,7 +195,7 @@ fn a_complete_push_survives_reboot_and_proves_the_running_version() {
     );
     let mut update = FirmwareUpdate::default();
     update
-        .start(&whole_uf2(1107), 0, &mut config)
+        .start(&whole_uf2(1107), 0, &mut config, true)
         .expect("valid image was refused");
 
     let total = FW_IMAGE_SIZE;
@@ -123,8 +227,18 @@ fn a_complete_push_survives_reboot_and_proves_the_running_version() {
     );
     assert!(outgoing.borrow().is_empty());
 
-    assert!(update.session_changed(false, 10, &mut config).is_empty());
-    assert!(update.session_changed(true, 20, &mut config).is_empty());
+    assert_eq!(
+        update.session_changed(false, 10, &mut config),
+        vec![FirmwareUpdateEvent::BoardWentDown]
+    );
+    assert!(update.session_changed(false, 11, &mut config).is_empty());
+    assert_eq!(
+        update.session_changed(true, 20, &mut config),
+        vec![
+            FirmwareUpdateEvent::BoardReturned,
+            FirmwareUpdateEvent::VersionRequested,
+        ]
+    );
     let (kind, body) = outgoing
         .borrow_mut()
         .pop_front()
@@ -166,7 +280,7 @@ fn a_board_refusal_stops_the_push_and_preserves_its_reason() {
     );
     let mut update = FirmwareUpdate::default();
     update
-        .start(&whole_uf2(1107), 0, &mut config)
+        .start(&whole_uf2(1107), 0, &mut config, true)
         .expect("valid image was refused");
 
     let (_, begin) = outgoing.borrow_mut().pop_front().unwrap();
@@ -213,7 +327,7 @@ fn a_reboot_version_mismatch_is_reported_as_not_taken() {
     );
     let mut update = FirmwareUpdate::default();
     update
-        .start(&whole_uf2(1107), 0, &mut config)
+        .start(&whole_uf2(1107), 0, &mut config, true)
         .expect("valid image was refused");
 
     loop {
@@ -234,7 +348,10 @@ fn a_reboot_version_mismatch_is_reported_as_not_taken() {
     assert!(outgoing.borrow().is_empty());
     assert_eq!(update.tick(8_001, true, &mut config), Vec::new());
     assert!(outgoing.borrow().is_empty());
-    assert_eq!(update.tick(8_002, true, &mut config), Vec::new());
+    assert_eq!(
+        update.tick(8_002, true, &mut config),
+        vec![FirmwareUpdateEvent::VersionRequested]
+    );
     let (kind, body) = outgoing.borrow_mut().pop_front().unwrap();
     assert_eq!(kind, core::DH_MSG_CFG_GET);
     assert_eq!(body, [FIRMWARE_VERSION_FIELD]);
@@ -270,7 +387,9 @@ fn an_observed_reboot_gap_asks_for_the_version_as_soon_as_the_board_returns() {
         },
     );
     let mut update = FirmwareUpdate::default();
-    update.start(&whole_uf2(1107), 0, &mut config).unwrap();
+    update
+        .start(&whole_uf2(1107), 0, &mut config, true)
+        .unwrap();
     loop {
         let (_, body) = outgoing.borrow_mut().pop_front().unwrap();
         let ack = board_ack(&body, FW_IMAGE_SIZE);
@@ -285,9 +404,18 @@ fn an_observed_reboot_gap_asks_for_the_version_as_soon_as_the_board_returns() {
         }
     }
 
-    assert!(update.session_changed(false, 10, &mut config).is_empty());
+    assert_eq!(
+        update.session_changed(false, 10, &mut config),
+        vec![FirmwareUpdateEvent::BoardWentDown]
+    );
     assert_eq!(update.phase(), deskhop_helper::fw_push::Phase::Rebooting);
-    assert!(update.session_changed(true, 20, &mut config).is_empty());
+    assert_eq!(
+        update.session_changed(true, 20, &mut config),
+        vec![
+            FirmwareUpdateEvent::BoardReturned,
+            FirmwareUpdateEvent::VersionRequested,
+        ]
+    );
     let (kind, body) = outgoing.borrow_mut().pop_front().unwrap();
     assert_eq!(kind, core::DH_MSG_CFG_GET);
     assert_eq!(body, [FIRMWARE_VERSION_FIELD]);
@@ -310,7 +438,9 @@ fn a_board_that_never_returns_times_out_the_reboot_wait() {
         },
     );
     let mut update = FirmwareUpdate::default();
-    update.start(&whole_uf2(1107), 0, &mut config).unwrap();
+    update
+        .start(&whole_uf2(1107), 0, &mut config, true)
+        .unwrap();
     loop {
         let (_, body) = outgoing.borrow_mut().pop_front().unwrap();
         let ack = board_ack(&body, FW_IMAGE_SIZE);
@@ -332,4 +462,167 @@ fn a_board_that_never_returns_times_out_the_reboot_wait() {
         vec![FirmwareUpdateEvent::TimedOut]
     );
     assert_eq!(update.phase(), deskhop_helper::fw_push::Phase::Idle);
+}
+
+fn gated_config(enabled: Rc<Cell<bool>>) -> (ConfigService<'static>, Outgoing, Answers) {
+    let outgoing = Rc::new(RefCell::new(VecDeque::new()));
+    let answers = Rc::new(RefCell::new(VecDeque::new()));
+    let send_out = Rc::clone(&outgoing);
+    let done_answers = Rc::clone(&answers);
+    let config = ConfigService::new(
+        move |kind, body| {
+            if !enabled.get() {
+                return false;
+            }
+            send_out.borrow_mut().push_back((kind, body.to_vec()));
+            true
+        },
+        |_| {},
+        move |cookie, answer| {
+            done_answers.borrow_mut().push_back((cookie, answer));
+        },
+    );
+    (config, outgoing, answers)
+}
+
+#[test]
+fn invalid_busy_and_unrelated_answers_do_not_advance_or_start_work() {
+    let enabled = Rc::new(Cell::new(false));
+    let (mut config, outgoing, _) = gated_config(enabled);
+    let mut update = FirmwareUpdate::default();
+
+    assert!(
+        update
+            .answer(0, Answer::default(), 0, &mut config)
+            .is_empty()
+    );
+    assert_eq!(
+        update.start(&[0; 512], 0, &mut config, true).unwrap_err(),
+        "block 0 is not a UF2 block"
+    );
+    let events = update
+        .start(&whole_uf2(1107), 0, &mut config, true)
+        .unwrap();
+    assert!(matches!(
+        events.last(),
+        Some(FirmwareUpdateEvent::Failed(reason))
+            if reason == "the frame for offset 0 could not be sent"
+    ));
+    assert!(outgoing.borrow().is_empty());
+    assert_eq!(update.phase(), deskhop_helper::fw_push::Phase::Failed);
+
+    let enabled = Rc::new(Cell::new(true));
+    let (mut config, _, _) = gated_config(enabled);
+    update
+        .start(&whole_uf2(1107), 0, &mut config, true)
+        .unwrap();
+    assert_eq!(
+        update
+            .start(&whole_uf2(1108), 1, &mut config, true)
+            .unwrap_err(),
+        "a firmware push is already running"
+    );
+
+    assert!(matches!(
+        update.session_changed(false, 2, &mut config).as_slice(),
+        [FirmwareUpdateEvent::Failed(reason)] if reason == "the session ended partway through"
+    ));
+    assert!(update.session_changed(false, 3, &mut config).is_empty());
+
+    let mut idle = FirmwareUpdate::default();
+    assert!(
+        idle.answer(99, Answer::default(), 0, &mut config)
+            .is_empty()
+    );
+    assert!(idle.tick(0, true, &mut config).is_empty());
+    assert!(idle.session_changed(true, 0, &mut config).is_empty());
+}
+
+#[test]
+fn failed_data_and_finish_sends_stop_at_the_frame_that_could_not_leave() {
+    let enabled = Rc::new(Cell::new(true));
+    let (mut config, outgoing, answers) = gated_config(Rc::clone(&enabled));
+    let mut data_failure = FirmwareUpdate::default();
+    data_failure
+        .start(&whole_uf2(1107), 0, &mut config, true)
+        .unwrap();
+
+    let (_, begin) = outgoing.borrow_mut().pop_front().unwrap();
+    let begin_ack = board_ack(&begin, FW_IMAGE_SIZE);
+    assert!(config.received(DH_MSG_CFG_IMAGE_ACK, &begin_ack, 1));
+    let (cookie, answer) = answers.borrow_mut().pop_front().unwrap();
+    enabled.set(false);
+    let events = data_failure.answer(cookie, answer, 1, &mut config);
+    assert!(matches!(
+        events.last(),
+        Some(FirmwareUpdateEvent::Failed(reason))
+            if reason == "the frame for offset 0 could not be sent"
+    ));
+
+    let enabled = Rc::new(Cell::new(true));
+    let (mut config, outgoing, answers) = gated_config(Rc::clone(&enabled));
+    let mut finish_failure = FirmwareUpdate::default();
+    finish_failure
+        .start(&whole_uf2(1107), 0, &mut config, true)
+        .unwrap();
+    loop {
+        let (_, body) = outgoing.borrow_mut().pop_front().unwrap();
+        let ack = board_ack(&body, FW_IMAGE_SIZE);
+        assert!(config.received(DH_MSG_CFG_IMAGE_ACK, &ack, 1));
+        let (cookie, answer) = answers.borrow_mut().pop_front().unwrap();
+        if body[0] == DH_CFG_IMAGE_KIND_DATA {
+            let offset = u32::from_le_bytes(body[1..5].try_into().unwrap());
+            let length = u16::from_le_bytes(body[5..7].try_into().unwrap()) as u32;
+            if offset + length == FW_IMAGE_SIZE {
+                enabled.set(false);
+            }
+        }
+        let events = finish_failure.answer(cookie, answer, 1, &mut config);
+        if events
+            .iter()
+            .any(|event| matches!(event, FirmwareUpdateEvent::Failed(_)))
+        {
+            assert!(matches!(
+                events.last(),
+                Some(FirmwareUpdateEvent::Failed(reason))
+                    if reason == "the frame for offset 0 could not be sent"
+            ));
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_refused_post_reboot_version_request_stays_pending() {
+    let enabled = Rc::new(Cell::new(true));
+    let (mut config, outgoing, answers) = gated_config(Rc::clone(&enabled));
+    let mut update = FirmwareUpdate::default();
+    update
+        .start(&whole_uf2(1107), 0, &mut config, true)
+        .unwrap();
+
+    loop {
+        let (_, body) = outgoing.borrow_mut().pop_front().unwrap();
+        let ack = board_ack(&body, FW_IMAGE_SIZE);
+        assert!(config.received(DH_MSG_CFG_IMAGE_ACK, &ack, 1));
+        let (cookie, answer) = answers.borrow_mut().pop_front().unwrap();
+        if update
+            .answer(cookie, answer, 1, &mut config)
+            .iter()
+            .any(|event| matches!(event, FirmwareUpdateEvent::Written { .. }))
+        {
+            break;
+        }
+    }
+
+    assert_eq!(
+        update.session_changed(false, 10, &mut config),
+        vec![FirmwareUpdateEvent::BoardWentDown]
+    );
+    enabled.set(false);
+    assert_eq!(
+        update.session_changed(true, 20, &mut config),
+        vec![FirmwareUpdateEvent::BoardReturned]
+    );
+    assert_eq!(update.version_cookie(), 0);
 }

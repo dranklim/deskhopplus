@@ -60,8 +60,9 @@ impl<P: Protection, R: RandomSource> SecretStore<P, R> {
         let identity_path = self.directory.join("identity");
         if let Some(stored) = self.read_protected(&identity_path) {
             let stored = SensitiveBytes(stored);
-            if stored.0.len() == PRIVATE_KEY_SIZE {
-                let mut identity = self.derive_identity(&stored.0)?;
+            if stored.0.len() == PRIVATE_KEY_SIZE
+                && let Ok(mut identity) = self.derive_identity(&stored.0)
+            {
                 identity.persisted = true;
                 return Ok(identity);
             }

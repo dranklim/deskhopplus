@@ -25,10 +25,12 @@ use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HidP_GetCaps, PHIDP_PREPARSED_DATA,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError,
-    GlobalFree, HANDLE, HGLOBAL, HWND, INVALID_HANDLE_VALUE, LPARAM, LocalFree, POINT, RECT,
-    STATUS_SUCCESS, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_DEVICE_NOT_CONNECTED, ERROR_FILE_NOT_FOUND,
+    ERROR_IO_PENDING, ERROR_NO_SUCH_DEVICE, ERROR_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ,
+    GENERIC_WRITE, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    LocalFree, POINT, RECT, STATUS_SUCCESS, SetLastError, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::Globalization::{CP_UTF8, MultiByteToWideChar};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     EnumDisplayMonitors, GetDIBits, GetObjectW, HBITMAP, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
@@ -49,6 +51,9 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
     WriteFile,
+};
+use windows_sys::Win32::System::Com::{
+    CLSCTX, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
@@ -75,7 +80,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::core::w;
 
 use crate::clip::AeadProvider;
-use crate::clipboard_host::NativeClipboard;
+use crate::clipboard_host::{ClipboardWriteResult, NativeClipboard};
 use crate::clipboard_image::{clipboard_image_representations, dib_to_png};
 use crate::clipboard_logic::{
     ClipboardCopy, ImageFormat, all_files_are_images, select_image_format,
@@ -95,6 +100,47 @@ const FORMAT_DIB: u32 = CF_DIB as u32;
 const FORMAT_DIBV5: u32 = CF_DIBV5 as u32;
 const FORMAT_HDROP: u32 = CF_HDROP as u32;
 pub const CLIPBOARD_READ_DONE_MESSAGE: u32 = WM_APP + 2;
+
+trait ThreadCom {
+    fn initialize(&self) -> i32;
+    fn uninitialize(&self);
+}
+
+struct WindowsThreadCom;
+
+impl ThreadCom for WindowsThreadCom {
+    fn initialize(&self) -> i32 {
+        unsafe { CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as CLSCTX) }
+    }
+
+    fn uninitialize(&self) {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+struct ComGuard<'a, C: ThreadCom> {
+    com: &'a C,
+    initialized: bool,
+}
+
+impl<'a, C: ThreadCom> ComGuard<'a, C> {
+    fn new(com: &'a C) -> Self {
+        Self {
+            com,
+            initialized: com.initialize() >= 0,
+        }
+    }
+}
+
+impl<C: ThreadCom> Drop for ComGuard<'_, C> {
+    fn drop(&mut self) {
+        if self.initialized {
+            self.com.uninitialize();
+        }
+    }
+}
 
 pub struct WinClipboard {
     window: HWND,
@@ -217,6 +263,14 @@ impl WinClipboard {
     fn write_text_block(&self, utf8: &[u8]) -> Option<HGLOBAL> {
         let wide = utf8_to_wide(utf8)?;
         global_from_wide(&wide)
+    }
+
+    fn write_bundle_text_block(&self, utf8: &[u8]) -> Option<HGLOBAL> {
+        if utf8.is_empty() {
+            None
+        } else {
+            self.write_text_block(utf8)
+        }
     }
 }
 
@@ -449,6 +503,8 @@ impl NativeClipboard for WinClipboard {
         let spawned = std::thread::Builder::new()
             .name("deskhop-clipboard-read".to_owned())
             .spawn(move || {
+                let com = WindowsThreadCom;
+                let _guard = ComGuard::new(&com);
                 if sender
                     .send(read_clipboard_snapshot(png_format, want_files))
                     .is_ok()
@@ -495,7 +551,7 @@ impl NativeClipboard for WinClipboard {
         }
     }
 
-    fn write_text(&mut self, utf8: &[u8]) -> bool {
+    fn write_text(&mut self, utf8: &[u8]) -> ClipboardWriteResult {
         let block = match self.write_text_block(utf8) {
             Some(block) => block,
             None => {
@@ -505,13 +561,13 @@ impl NativeClipboard for WinClipboard {
                         utf8.len()
                     ));
                 }
-                return false;
+                return ClipboardWriteResult::rejected();
             }
         };
         if !self.open_for_write() {
             free_global(block);
             self.log("the content arrived but the clipboard would not open; it was not written");
-            return false;
+            return ClipboardWriteResult::rejected();
         }
         unsafe {
             EmptyClipboard();
@@ -520,16 +576,21 @@ impl NativeClipboard for WinClipboard {
         if !wrote {
             free_global(block);
         }
+        let result = if wrote {
+            ClipboardWriteResult::accepted(unsafe { GetClipboardSequenceNumber() })
+        } else {
+            ClipboardWriteResult::rejected()
+        };
         unsafe {
             CloseClipboard();
         }
         if !wrote {
             self.log("the clipboard refused an arriving payload; it is now empty");
         }
-        wrote
+        result
     }
 
-    fn write_image(&mut self, png: &[u8], expected_sequence: Option<u32>) -> bool {
+    fn write_image(&mut self, png: &[u8], expected_sequence: Option<u32>) -> ClipboardWriteResult {
         let representations = clipboard_image_representations(png);
         let png_block = (self.png_format != 0)
             .then(|| global_from_bytes(&representations.png))
@@ -549,7 +610,7 @@ impl NativeClipboard for WinClipboard {
             self.log(
                 "an arriving image could not build PNG, CF_DIBV5, and CF_DIB; nothing was written",
             );
-            return false;
+            return ClipboardWriteResult::rejected();
         }
         if !self.open_for_write() {
             if let Some(block) = png_block {
@@ -562,7 +623,7 @@ impl NativeClipboard for WinClipboard {
                 free_global(block);
             }
             self.log("the image arrived but the clipboard would not open; it was not written");
-            return false;
+            return ClipboardWriteResult::rejected();
         }
         if expected_sequence
             .is_some_and(|expected| expected != unsafe { GetClipboardSequenceNumber() })
@@ -580,7 +641,7 @@ impl NativeClipboard for WinClipboard {
                 free_global(block);
             }
             self.log("a prefetched image was discarded because a newer Windows copy exists");
-            return false;
+            return ClipboardWriteResult::rejected();
         }
 
         unsafe {
@@ -613,6 +674,16 @@ impl NativeClipboard for WinClipboard {
             free_global(dib_block.unwrap());
             false
         };
+        let result = if png_written {
+            let sequence = unsafe { GetClipboardSequenceNumber() };
+            if dibv5_written && dib_written {
+                ClipboardWriteResult::accepted(sequence)
+            } else {
+                ClipboardWriteResult::partial(sequence)
+            }
+        } else {
+            ClipboardWriteResult::rejected()
+        };
         unsafe {
             CloseClipboard();
         }
@@ -624,11 +695,11 @@ impl NativeClipboard for WinClipboard {
         if !png_written {
             self.log("the clipboard refused an arriving image; it is now empty");
         }
-        dibv5_written && dib_written
+        result
     }
 
-    fn write_bundle(&mut self, utf8: &[u8], png: &[u8]) -> bool {
-        let text_block = self.write_text_block(utf8);
+    fn write_bundle(&mut self, utf8: &[u8], png: &[u8]) -> ClipboardWriteResult {
+        let text_block = self.write_bundle_text_block(utf8);
         let representations = clipboard_image_representations(png);
         let png_block = (self.png_format != 0)
             .then(|| global_from_bytes(&representations.png))
@@ -682,7 +753,7 @@ impl NativeClipboard for WinClipboard {
                 free_global(block);
             }
             self.log("a bundle arrived but the clipboard would not open; it was not written");
-            return false;
+            return ClipboardWriteResult::rejected();
         }
 
         unsafe {
@@ -710,6 +781,12 @@ impl NativeClipboard for WinClipboard {
             }
             written[index] = result;
         }
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        let result = if written.into_iter().any(|written| written) {
+            ClipboardWriteResult::accepted(sequence)
+        } else {
+            ClipboardWriteResult::partial(sequence)
+        };
         unsafe {
             CloseClipboard();
         }
@@ -720,18 +797,18 @@ impl NativeClipboard for WinClipboard {
             if written[2] { "yes" } else { "no" },
             if written[3] { "yes" } else { "no" }
         ));
-        written.into_iter().any(|written| written)
+        result
     }
 
-    fn write_files(&mut self, paths: &[PathBuf]) -> bool {
+    fn write_files(&mut self, paths: &[PathBuf]) -> ClipboardWriteResult {
         if paths.is_empty() {
-            return false;
+            return ClipboardWriteResult::rejected();
         }
         let block = match global_from_paths(paths) {
             Some(block) => block,
             None => {
                 self.log("a file list could not be allocated");
-                return false;
+                return ClipboardWriteResult::rejected();
             }
         };
         if !self.open_for_write() {
@@ -740,7 +817,7 @@ impl NativeClipboard for WinClipboard {
                 paths.len()
             ));
             free_global(block);
-            return false;
+            return ClipboardWriteResult::rejected();
         }
         unsafe {
             EmptyClipboard();
@@ -749,6 +826,12 @@ impl NativeClipboard for WinClipboard {
         if !wrote {
             free_global(block);
         }
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        let result = if wrote {
+            ClipboardWriteResult::accepted(sequence)
+        } else {
+            ClipboardWriteResult::partial(sequence)
+        };
         unsafe {
             CloseClipboard();
         }
@@ -761,7 +844,7 @@ impl NativeClipboard for WinClipboard {
             )
         };
         self.log(&message);
-        wrote
+        result
     }
 }
 
@@ -865,8 +948,20 @@ fn free_global(block: HGLOBAL) {
 }
 
 fn utf8_to_wide(utf8: &[u8]) -> Option<Vec<u16>> {
-    let text = std::str::from_utf8(utf8).ok()?;
-    Some(text.encode_utf16().collect())
+    if utf8.is_empty() {
+        return Some(Vec::new());
+    }
+    let length = i32::try_from(utf8.len()).ok()?;
+    let needed =
+        unsafe { MultiByteToWideChar(CP_UTF8, 0, utf8.as_ptr(), length, ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; needed as usize];
+    let written = unsafe {
+        MultiByteToWideChar(CP_UTF8, 0, utf8.as_ptr(), length, wide.as_mut_ptr(), needed)
+    };
+    (written == needed).then_some(wide)
 }
 
 fn read_unicode_text(handle: HANDLE) -> Option<Vec<u8>> {
@@ -1071,7 +1166,11 @@ impl CursorPlatform for WindowsCursorPlatform {
     }
 
     fn set_cursor_and_verify(&mut self, x: i32, y: i32, failure_detail: &mut String) -> bool {
-        if unsafe { SetCursorPos(x, y) } == 0 {
+        if unsafe {
+            SetLastError(0);
+            SetCursorPos(x, y)
+        } == 0
+        {
             *failure_detail = format!("was refused (error {})", unsafe { GetLastError() });
             return false;
         }
@@ -1485,18 +1584,26 @@ impl HidBackend for WinHidBackend {
             )
         };
         if handle == INVALID_HANDLE_VALUE {
-            return Err(win32_error("CreateFileW"));
+            return Err(hid_open_error(unsafe { GetLastError() }));
         }
 
         let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
         if event.is_null() {
-            let error = win32_error("CreateEventW");
+            let error =
+                win32_error_text("could not create a read event", unsafe { GetLastError() });
             unsafe {
                 CloseHandle(handle);
             }
             return Err(error);
         }
-        let _ = unsafe { HidD_SetNumInputBuffers(handle, 512) };
+        let open_warnings = if unsafe { HidD_SetNumInputBuffers(handle, 512) } == 0 {
+            vec![win32_error_text(
+                "could not deepen the input report buffer",
+                unsafe { GetLastError() },
+            )]
+        } else {
+            Vec::new()
+        };
         self.held
             .borrow_mut()
             .insert(interface.path.clone(), handle as usize);
@@ -1509,6 +1616,7 @@ impl HidBackend for WinHidBackend {
             read_pending: false,
             path: interface.path.clone(),
             held: Rc::clone(&self.held),
+            open_warnings,
         }))
     }
 }
@@ -1552,7 +1660,12 @@ fn enumerate_interfaces(
         if needed == 0 {
             continue;
         }
-        let mut storage = vec![0u8; needed as usize];
+        let Some(needed) = usize::try_from(needed).ok() else {
+            continue;
+        };
+        let Some(mut storage) = interface_detail_storage(needed) else {
+            continue;
+        };
         let detail = storage
             .as_mut_ptr()
             .cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
@@ -1564,7 +1677,7 @@ fn enumerate_interfaces(
                 set,
                 &interface,
                 detail,
-                needed,
+                needed as u32,
                 ptr::null_mut(),
                 ptr::null_mut(),
             )
@@ -1572,8 +1685,9 @@ fn enumerate_interfaces(
         {
             continue;
         }
-        let path = unsafe {
-            wide_slice_to_string(ptr::addr_of!((*detail).DevicePath).cast::<u16>(), 32_768)
+        let detail_bytes = unsafe { std::slice::from_raw_parts(detail.cast::<u8>(), needed) };
+        let Some(path) = interface_detail_path(detail_bytes) else {
+            continue;
         };
         let held_handle = held.borrow().get(&path).copied();
         let (probe, borrowed) = match held_handle {
@@ -1609,6 +1723,38 @@ fn enumerate_interfaces(
         }
     }
     Ok(found)
+}
+
+fn interface_detail_storage(needed: usize) -> Option<Vec<usize>> {
+    if needed < std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() {
+        return None;
+    }
+    Some(vec![0; needed.div_ceil(std::mem::size_of::<usize>())])
+}
+
+fn interface_detail_path(storage: &[u8]) -> Option<String> {
+    let minimum = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+    let offset = std::mem::offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath);
+    if storage.len() < minimum || storage.len() < offset.saturating_add(2) {
+        return None;
+    }
+    let capacity = (storage.len() - offset) / std::mem::size_of::<u16>();
+    let mut words = Vec::new();
+    for index in 0..capacity {
+        let word = unsafe {
+            ptr::read_unaligned(
+                storage
+                    .as_ptr()
+                    .add(offset + index * std::mem::size_of::<u16>())
+                    .cast::<u16>(),
+            )
+        };
+        if word == 0 {
+            return (!words.is_empty()).then(|| String::from_utf16_lossy(&words));
+        }
+        words.push(word);
+    }
+    None
 }
 
 fn inspect_probe(probe: HANDLE, path: String) -> Option<HidInterface> {
@@ -1663,6 +1809,7 @@ struct WinHidChannel {
     read_pending: bool,
     path: String,
     held: Rc<RefCell<HashMap<String, usize>>>,
+    open_warnings: Vec<String>,
 }
 
 impl WinHidChannel {
@@ -1695,6 +1842,10 @@ impl WinHidChannel {
 }
 
 impl HidChannel for WinHidChannel {
+    fn take_open_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.open_warnings)
+    }
+
     fn poll_report(&mut self, timeout_ms: u32) -> Result<Option<Vec<u8>>, String> {
         self.begin_read()?;
         if unsafe { WaitForSingleObject(self.event, timeout_ms) } != WAIT_OBJECT_0 {
@@ -1848,7 +1999,30 @@ unsafe fn wide_slice_to_string(ptr: *const u16, capacity: usize) -> String {
 
 fn win32_error(operation: &str) -> String {
     let error = unsafe { GetLastError() };
-    format!("{operation} failed with Win32 error {error}")
+    win32_error_text(operation, error)
+}
+
+fn win32_error_text(operation: &str, error: u32) -> String {
+    format!("{operation}: win32 error {error}")
+}
+
+fn device_is_gone(error: u32) -> bool {
+    error == ERROR_FILE_NOT_FOUND
+        || error == ERROR_PATH_NOT_FOUND
+        || error == ERROR_NO_SUCH_DEVICE
+        || error == ERROR_DEVICE_NOT_CONNECTED
+        || error == ERROR_NOT_FOUND
+}
+
+fn hid_open_error(error: u32) -> String {
+    win32_error_text(
+        if device_is_gone(error) {
+            "open failed: the device is no longer there"
+        } else {
+            "exclusive open refused"
+        },
+        error,
+    )
 }
 
 #[cfg(test)]
@@ -1918,5 +2092,108 @@ mod tests {
     #[test]
     fn a_short_hid_output_report_is_refused_before_write() {
         assert!(windows_wire_report(&[0; 64], 64).is_err());
+    }
+
+    #[test]
+    fn malformed_utf8_text_is_converted_with_windows_replacement_characters() {
+        assert_eq!(
+            utf8_to_wide(&[b'a', 0xff, b'b']),
+            Some(vec![u16::from(b'a'), 0xfffd, u16::from(b'b')])
+        );
+    }
+
+    #[test]
+    fn empty_bundle_text_is_unavailable_so_the_picture_can_be_written_alone() {
+        let clipboard = WinClipboard::new(ptr::null_mut());
+
+        assert!(clipboard.write_bundle_text_block(&[]).is_none());
+    }
+
+    #[test]
+    fn hid_open_errors_distinguish_removal_from_sharing_contention() {
+        assert_eq!(
+            hid_open_error(ERROR_DEVICE_NOT_CONNECTED),
+            "open failed: the device is no longer there: win32 error 1167"
+        );
+        assert_eq!(
+            hid_open_error(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION),
+            "exclusive open refused: win32 error 32"
+        );
+    }
+
+    #[test]
+    fn device_interface_paths_are_bounded_by_the_detail_buffer() {
+        let offset = std::mem::offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath);
+        let minimum = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+        assert!(interface_detail_storage(minimum - 1).is_none());
+        assert!(interface_detail_path(&vec![0; minimum - 1]).is_none());
+
+        let mut unterminated = vec![0; offset + 6];
+        unterminated[offset..offset + 2].copy_from_slice(&u16::from(b'A').to_ne_bytes());
+        unterminated[offset + 2..offset + 4].copy_from_slice(&u16::from(b'B').to_ne_bytes());
+        unterminated[offset + 4..offset + 6].copy_from_slice(&u16::from(b'C').to_ne_bytes());
+        assert!(interface_detail_path(&unterminated).is_none());
+
+        let empty = vec![0; offset + 2];
+        assert!(interface_detail_path(&empty).is_none());
+
+        let path = r"\?\hid#vid_1209&pid_0001";
+        let mut valid = vec![0; offset + (path.len() + 1) * std::mem::size_of::<u16>()];
+        valid[offset..offset + 2].copy_from_slice(&u16::from(b'\\').to_ne_bytes());
+        for (index, word) in path.encode_utf16().enumerate() {
+            let at = offset + index * 2;
+            valid[at..at + 2].copy_from_slice(&word.to_ne_bytes());
+        }
+        assert_eq!(
+            interface_detail_path(&valid).as_deref(),
+            Some(r"\?\hid#vid_1209&pid_0001")
+        );
+    }
+
+    #[test]
+    fn clipboard_read_threads_balance_successful_com_initialization() {
+        use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+        struct FakeCom {
+            result: AtomicI32,
+            uninitialized: AtomicUsize,
+        }
+
+        impl ThreadCom for FakeCom {
+            fn initialize(&self) -> i32 {
+                self.result.load(Ordering::Relaxed)
+            }
+
+            fn uninitialize(&self) {
+                self.uninitialized.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let successful = FakeCom {
+            result: AtomicI32::new(0),
+            uninitialized: AtomicUsize::new(0),
+        };
+        {
+            let _guard = ComGuard::new(&successful);
+        }
+        assert_eq!(successful.uninitialized.load(Ordering::Relaxed), 1);
+
+        let already_initialized = FakeCom {
+            result: AtomicI32::new(1),
+            uninitialized: AtomicUsize::new(0),
+        };
+        {
+            let _guard = ComGuard::new(&already_initialized);
+        }
+        assert_eq!(already_initialized.uninitialized.load(Ordering::Relaxed), 1);
+
+        let refused = FakeCom {
+            result: AtomicI32::new(-2_147_467_101),
+            uninitialized: AtomicUsize::new(0),
+        };
+        {
+            let _guard = ComGuard::new(&refused);
+        }
+        assert_eq!(refused.uninitialized.load(Ordering::Relaxed), 0);
     }
 }

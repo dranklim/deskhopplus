@@ -70,6 +70,7 @@ fn the_ladder_uses_the_first_registered_and_only_removes_that_rung() {
     );
     assert_eq!(to_remove(&run_key), Mechanism::RunKey);
     assert_eq!(after_disabling(), Default::default());
+    assert_eq!(name(Mechanism::None), "none");
     assert_eq!(name(Mechanism::StartupFolder), "startup folder shortcut");
 }
 

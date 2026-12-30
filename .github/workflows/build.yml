@@ -109,6 +109,48 @@ jobs:
           echo "release_mode=${mode}" >> "$GITHUB_OUTPUT"
           echo "Detected: firmware=${fw} windows_helper=${win} release_mode=${mode}"
 
+  windows-helper-simulator:
+    needs: changes
+    if: needs.changes.outputs.windows_helper == 'true'
+    runs-on: ubuntu-latest
+    steps:
+
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Install Rust
+      shell: bash
+      run: |
+        rustup toolchain install stable --profile minimal --no-self-update
+        rustup default stable
+        rustup component add llvm-tools-preview
+        cargo install cargo-llvm-cov --locked --version 0.9.4
+
+    - name: Check Rust helper formatting
+      shell: bash
+      run: cargo fmt --manifest-path helpers/windows-rs/Cargo.toml --all -- --check
+
+    - name: Run the Windows helper simulator
+      shell: bash
+      run: cargo test --locked --manifest-path helpers/windows-rs/Cargo.toml --all-targets
+
+    - name: Lint the Windows helper simulator
+      shell: bash
+      run: cargo clippy --locked --manifest-path helpers/windows-rs/Cargo.toml --all-targets -- -D warnings
+
+    - name: Enforce simulator coverage
+      shell: bash
+      run: |
+        python3 tools/check-rust-coverage.py --self-test
+        cargo llvm-cov \
+          --locked \
+          --manifest-path helpers/windows-rs/Cargo.toml \
+          --no-cfg-coverage \
+          --all-targets \
+          --json \
+          --output-path helpers/windows-rs/target/linux-coverage.json
+        python3 tools/check-rust-coverage.py helpers/windows-rs/target/linux-coverage.json
+
   build:
     needs: changes
     if: needs.changes.outputs.firmware == 'true'
@@ -330,6 +372,31 @@ jobs:
     - name: Run Rust helper tests
       shell: bash
       run: cargo test --locked --manifest-path helpers/windows-rs/Cargo.toml --all-targets
+
+    - name: Measure Rust helper coverage on Windows
+      shell: bash
+      continue-on-error: true
+      run: |
+        rustup component add llvm-tools-preview
+        cargo install cargo-llvm-cov --locked --version 0.9.4
+        cargo llvm-cov \
+          --locked \
+          --manifest-path helpers/windows-rs/Cargo.toml \
+          --no-cfg-coverage \
+          --all-targets \
+          --json \
+          --output-path helpers/windows-rs/target/windows-coverage.json
+        python3 tools/check-rust-coverage.py \
+          --source-root helpers/windows-rs/src \
+          helpers/windows-rs/target/windows-coverage.json
+
+    - name: Upload Windows coverage data
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: windows-helper-coverage-${{ github.run_number }}
+        path: helpers/windows-rs/target/windows-coverage.json
+        retention-days: 7
 
     - name: Lint the Rust helper
       shell: bash
@@ -566,8 +633,9 @@ jobs:
       needs.changes.outputs.release_mode != 'none' &&
       (needs.changes.outputs.firmware != 'true' || needs.build.result == 'success') &&
       (needs.changes.outputs.windows_helper != 'true' || needs.windows-helper.result == 'success') &&
+      (needs.changes.outputs.windows_helper != 'true' || needs.windows-helper-simulator.result == 'success') &&
       (needs.helper.result == 'success' || needs.helper.result == 'skipped')
-    needs: [changes, build, windows-helper, helper]
+    needs: [changes, build, windows-helper, windows-helper-simulator, helper]
     runs-on: ubuntu-latest
     # The one job that writes to the repository, so the one job with the
     # permission. Every other job keeps the default token.

@@ -112,6 +112,36 @@ fn an_answer_for_something_else_is_not_delivered() {
 }
 
 #[test]
+fn a_stale_value_logs_once_and_save_round_trips_through_its_status_answer() {
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let logs_out = Rc::clone(&logs);
+    let answers_out = Rc::clone(&answers);
+    let mut config = ConfigService::new(
+        |_, _| true,
+        move |line| logs_out.borrow_mut().push(line.to_owned()),
+        move |cookie, answer| answers_out.borrow_mut().push((cookie, answer)),
+    );
+
+    assert_ne!(config.read(207, 0), 0);
+    assert!(config.received(0x13, &[208, 0, 1, 0, 0, 0, 0, 0, 0, 0], 5));
+    assert_eq!(
+        logs.borrow().as_slice(),
+        ["stale config value for field 208 ignored"],
+        "one stale answer must produce one diagnostic"
+    );
+    config.session_ended();
+
+    let save = config.save(1_000);
+    assert_ne!(save, 0);
+    assert!(config.received(0x17, &[2], 1_100));
+    let answers = answers.borrow();
+    assert_eq!(answers.last().map(|entry| entry.0), Some(save));
+    assert_eq!(answers.last().map(|entry| entry.1.status), Some(2));
+    assert!(!answers.last().unwrap().1.ok);
+}
+
+#[test]
 fn only_one_request_is_in_flight() {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let sent_out = Rc::clone(&sent);
@@ -127,6 +157,10 @@ fn only_one_request_is_in_flight() {
     assert_ne!(config.read(1, 0), 0);
     assert_eq!(config.read(2, 0), 0);
     assert_eq!(config.save(0), 0);
+    assert_eq!(config.service(1, 0), 0);
+    assert_eq!(config.trace(1, 0, 0), 0);
+    assert_eq!(config.image_begin(256, 0), 0);
+    assert_eq!(config.image_finish(0), 0);
     assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -316,5 +350,100 @@ fn trace_answers_must_match_the_requested_record_and_keep_all_eight_bytes() {
     assert_eq!(answers.borrow().len(), 1);
     assert!(answers.borrow()[0].1.ok);
     assert_eq!(answers.borrow()[0].1.value, [3, 1, 1, 2, 3, 4, 5, 6]);
+    assert!(!config.busy());
+}
+
+#[test]
+fn every_request_kind_reports_a_refused_send_without_arming_a_deadline() {
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let logs_out = Rc::clone(&logs);
+    let mut config = ConfigService::new(
+        |_, _| false,
+        move |line| logs_out.borrow_mut().push(line.to_owned()),
+        |_, _| panic!("a refused send must not complete a request"),
+    );
+
+    assert_eq!(config.read(1, 0), 0);
+    assert_eq!(config.write(2, &[3], 0), 0);
+    assert_eq!(config.save(0), 0);
+    assert_eq!(config.service(4, 0), 0);
+    assert_eq!(config.trace(5, 1, 0), 0);
+    assert_eq!(config.image_begin(256, 0), 0);
+    assert_eq!(config.image_data(0, &[0; 256], 0), 0);
+    assert_eq!(config.image_finish(0), 0);
+    assert!(!config.busy());
+    assert_eq!(
+        logs.borrow().as_slice(),
+        [
+            "config read could not be sent: field 1",
+            "config write could not be sent: field 2",
+            "config save could not be sent",
+            "config service could not be sent: 4",
+            "config trace could not be sent: record 5",
+            "firmware image begin could not be sent",
+            "firmware image page could not be sent: offset 0",
+            "firmware image finish could not be sent",
+        ]
+    );
+}
+
+#[test]
+fn malformed_and_stale_config_frames_are_consumed_without_completing_a_request() {
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let logs_out = Rc::clone(&logs);
+    let mut config = ConfigService::new(
+        |_, _| true,
+        move |line| logs_out.borrow_mut().push(line.to_owned()),
+        |_, _| panic!("a stale frame must never complete a request"),
+    );
+
+    assert!(config.received(0x13, &[], 0));
+    assert!(config.received(0x15, &[], 0));
+    assert!(config.received(0x17, &[], 0));
+    assert!(config.received(0x19, &[], 0));
+    assert!(config.received(0x1b, &[], 0));
+    assert!(config.received(0x1d, &[], 0));
+    assert!(!config.received(0xff, &[], 0));
+
+    assert!(config.received(0x13, &[9, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0));
+    assert!(config.received(0x15, &[9, 0], 0));
+    assert!(config.received(0x17, &[0], 0));
+    assert!(config.received(0x19, &[0], 0));
+    assert!(config.received(0x1b, &[9, 0, 0, 0, 0, 0, 0, 0], 0));
+    assert!(config.received(0x1d, &[9, 0, 0, 0, 0, 0], 0));
+
+    assert_eq!(
+        logs.borrow().as_slice(),
+        [
+            "stale config value for field 9 ignored",
+            "stale config write ack for field 9 ignored",
+            "stale config save ack ignored",
+            "stale config service ack ignored",
+            "stale config trace answer ignored",
+            "stale firmware image ack for kind 9 ignored",
+        ]
+    );
+    assert!(!config.busy());
+}
+
+#[test]
+fn image_reply_kinds_and_malformed_answers_do_not_complete_the_wrong_request() {
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let answers_out = Rc::clone(&answers);
+    let mut config = ConfigService::new(
+        |_, _| true,
+        |_| {},
+        move |cookie, answer| answers_out.borrow_mut().push((cookie, answer)),
+    );
+
+    assert_ne!(config.image_begin(256, 0), 0);
+    assert!(config.received(0x1d, &[1, 0, 0], 1));
+    assert!(config.received(0x1d, &[2, 0, 0, 0, 0, 0], 2));
+    assert!(answers.borrow().is_empty());
+    assert!(config.busy());
+
+    assert!(config.received(0x1d, &[1, 0, 0, 0, 0, 0], 3));
+    assert_eq!(answers.borrow().len(), 1);
+    assert_eq!(answers.borrow()[0].1.status, 0);
     assert!(!config.busy());
 }

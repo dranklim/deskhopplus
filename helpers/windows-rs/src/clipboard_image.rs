@@ -3,7 +3,7 @@
 
 //! Native DIB conversion and PNG publication for Windows clipboard images.
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use png::{BitDepth, ColorType, PixelDimensions, Transformations, Unit};
 
@@ -110,18 +110,15 @@ fn decode_dib(dib: &[u8]) -> Option<Pixels> {
         return None;
     }
 
-    let width = usize::try_from(width).ok()?;
+    let width = width as usize;
     let height = raw_height.unsigned_abs() as usize;
-    let source_stride = width
-        .checked_mul(usize::from(bit_count))?
-        .checked_add(31)?
-        .checked_div(32)?
-        .checked_mul(4)?;
-    let source_bytes = source_stride.checked_mul(height)?;
-    if pixel_offset > dib.len() || source_bytes > dib.len() - pixel_offset {
+    let source_stride = (width as u64 * u64::from(bit_count)).div_ceil(32) * 4;
+    let source_bytes = source_stride * height as u64;
+    if pixel_offset > dib.len() || source_bytes > (dib.len() - pixel_offset) as u64 {
         return None;
     }
-    let output_bytes = width.checked_mul(height)?.checked_mul(4)?;
+    let source_stride = source_stride as usize;
+    let output_bytes = width * height * 4;
     let mut bgra = vec![0u8; output_bytes];
     let top_down = raw_height < 0;
     for y in 0..height {
@@ -155,13 +152,18 @@ fn decode_dib(dib: &[u8]) -> Option<Pixels> {
 }
 
 fn encode_png(pixels: &Pixels) -> Option<Vec<u8>> {
+    let mut output = Vec::new();
+    encode_png_to(pixels, &mut output)?;
+    Some(output)
+}
+
+fn encode_png_to<W: Write>(pixels: &Pixels, output: &mut W) -> Option<()> {
     let mut rgba = Vec::with_capacity(pixels.bgra.len());
     for pixel in pixels.bgra.as_chunks::<4>().0 {
         rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
     }
 
-    let mut output = Vec::new();
-    let mut encoder = png::Encoder::new(&mut output, pixels.width, pixels.height);
+    let mut encoder = png::Encoder::new(output, pixels.width, pixels.height);
     encoder.set_color(ColorType::Rgba);
     encoder.set_depth(BitDepth::Eight);
     if pixels.ppm_x > 0 && pixels.ppm_y > 0 {
@@ -174,7 +176,7 @@ fn encode_png(pixels: &Pixels) -> Option<Vec<u8>> {
     let mut writer = encoder.write_header().ok()?;
     writer.write_image_data(&rgba).ok()?;
     writer.finish().ok()?;
-    Some(output)
+    Some(())
 }
 
 fn decode_png(png: &[u8]) -> Option<Pixels> {
@@ -185,16 +187,60 @@ fn decode_png(png: &[u8]) -> Option<Pixels> {
     decoder.set_transformations(Transformations::EXPAND | Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let pixel_dims = reader.info().pixel_dims;
-    let output_size = reader.output_buffer_size()?;
+    let output_size = reader
+        .output_buffer_size()
+        .expect("png::Reader validated its output buffer size");
     let mut source = vec![0u8; output_size];
     let frame = reader.next_frame(&mut source).ok()?;
     source.truncate(frame.buffer_size());
 
-    let width = frame.width as usize;
-    let height = frame.height as usize;
-    let output_bytes = width.checked_mul(height)?.checked_mul(4)?;
+    finish_png_decode(
+        frame.color_type,
+        frame.bit_depth,
+        &source,
+        frame.width,
+        frame.height,
+        pixel_dims,
+    )
+}
+
+fn finish_png_decode(
+    color_type: ColorType,
+    bit_depth: BitDepth,
+    source: &[u8],
+    width: u32,
+    height: u32,
+    pixel_dims: Option<PixelDimensions>,
+) -> Option<Pixels> {
+    let bgra = png_pixels_to_bgra(color_type, bit_depth, source, width, height)?;
+    let (ppm_x, ppm_y) = pixel_dims
+        .filter(|dims| dims.unit == Unit::Meter)
+        .map(|dims| {
+            (
+                i32::try_from(dims.xppu).unwrap_or(i32::MAX),
+                i32::try_from(dims.yppu).unwrap_or(i32::MAX),
+            )
+        })
+        .unwrap_or((0, 0));
+    Some(Pixels {
+        width,
+        height,
+        ppm_x,
+        ppm_y,
+        bgra,
+    })
+}
+
+fn png_pixels_to_bgra(
+    color_type: ColorType,
+    bit_depth: BitDepth,
+    source: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<Vec<u8>> {
+    let output_bytes = usize::try_from(u128::from(width) * u128::from(height) * 4).ok()?;
     let mut bgra = Vec::with_capacity(output_bytes);
-    match (frame.color_type, frame.bit_depth) {
+    match (color_type, bit_depth) {
         (ColorType::Rgba, BitDepth::Eight) => {
             for pixel in source.as_chunks::<4>().0 {
                 bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
@@ -212,7 +258,7 @@ fn decode_png(png: &[u8]) -> Option<Pixels> {
         }
         (ColorType::Grayscale, BitDepth::Eight) => {
             for gray in source {
-                bgra.extend_from_slice(&[gray, gray, gray, 255]);
+                bgra.extend_from_slice(&[*gray, *gray, *gray, 255]);
             }
         }
         _ => return None,
@@ -220,22 +266,7 @@ fn decode_png(png: &[u8]) -> Option<Pixels> {
     if bgra.len() != output_bytes {
         return None;
     }
-    let (ppm_x, ppm_y) = pixel_dims
-        .filter(|dims| dims.unit == Unit::Meter)
-        .map(|dims| {
-            (
-                i32::try_from(dims.xppu).unwrap_or(i32::MAX),
-                i32::try_from(dims.yppu).unwrap_or(i32::MAX),
-            )
-        })
-        .unwrap_or((0, 0));
-    Some(Pixels {
-        width: frame.width,
-        height: frame.height,
-        ppm_x,
-        ppm_y,
-        bgra,
-    })
+    Some(bgra)
 }
 
 fn encode_dibv5(pixels: &Pixels) -> Vec<u8> {
@@ -306,4 +337,118 @@ fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
 
 fn put_i32(bytes: &mut [u8], offset: usize, value: i32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{self, Write};
+
+    struct FailingWriter {
+        writes_left: usize,
+        fail_flush: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.writes_left == 0 {
+                Err(io::Error::other("synthetic write failure"))
+            } else {
+                self.writes_left -= 1;
+                Ok(bytes.len())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_flush {
+                Err(io::Error::other("synthetic flush failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn a_successful_writer_flush_is_accepted() {
+        let mut writer = FailingWriter {
+            writes_left: 0,
+            fail_flush: false,
+        };
+        writer.flush().expect("the successful writer must flush");
+    }
+
+    #[test]
+    fn png_pixel_conversion_refuses_unsupported_or_truncated_frames() {
+        assert!(
+            finish_png_decode(ColorType::Indexed, BitDepth::Eight, &[1, 2, 3], 1, 1, None)
+                .is_none()
+        );
+        assert!(
+            finish_png_decode(ColorType::Rgba, BitDepth::Eight, &[1, 2, 3], 1, 1, None).is_none()
+        );
+        assert!(
+            png_pixels_to_bgra(ColorType::Rgba, BitDepth::Eight, &[], u32::MAX, u32::MAX).is_none()
+        );
+
+        let mut encoded = Vec::new();
+        let mut encoder = png::Encoder::new(&mut encoded, 1, 1);
+        encoder.set_color(ColorType::Rgba);
+        encoder.set_depth(BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[1, 2, 3, 4]).unwrap();
+        writer.finish().unwrap();
+        assert!(decode_png(&encoded[..encoded.len() - 13]).is_none());
+    }
+
+    #[test]
+    fn png_encoding_propagates_writer_errors_at_each_publication_stage() {
+        let pixels = Pixels {
+            width: 1,
+            height: 1,
+            ppm_x: 0,
+            ppm_y: 0,
+            bgra: vec![1, 2, 3, 4],
+        };
+
+        for writes_left in [0, 5, 9] {
+            assert!(
+                encode_png_to(
+                    &pixels,
+                    &mut FailingWriter {
+                        writes_left,
+                        fail_flush: false,
+                    },
+                )
+                .is_none(),
+                "writer exhausted after {writes_left} writes"
+            );
+        }
+        assert!(
+            encode_png_to(
+                &pixels,
+                &mut FailingWriter {
+                    writes_left: usize::MAX,
+                    fail_flush: true,
+                },
+            )
+            .is_none()
+        );
+
+        let mut encoded = Vec::new();
+        assert!(encode_png_to(&pixels, &mut encoded).is_some());
+        assert!(!encoded.is_empty());
+    }
+
+    #[test]
+    fn png_encoding_refuses_a_pixel_buffer_that_does_not_match_its_dimensions() {
+        let malformed = Pixels {
+            width: 2,
+            height: 1,
+            ppm_x: 0,
+            ppm_y: 0,
+            bgra: vec![1, 2, 3, 4],
+        };
+
+        assert!(encode_png(&malformed).is_none());
+    }
 }

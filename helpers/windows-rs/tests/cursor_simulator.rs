@@ -347,3 +347,101 @@ fn an_unreadable_cursor_falls_back_to_the_main_monitor_and_logs_it() {
         )
     }));
 }
+
+#[test]
+fn an_empty_display_snapshot_refuses_and_a_one_pixel_monitor_normalizes_to_zero() {
+    let mut fake = desktop();
+    fake.displays.clear();
+    let mut placement = CursorPlacement::new(Box::new(fake));
+    let outputs = placement
+        .received(
+            DH_MSG_PLACE,
+            &[1, DH_DIRECTION_RIGHT, DH_DIRECTION_LEFT, 0, 128],
+        )
+        .expect("PLACE must be handled");
+    assert!(outputs.iter().any(|output| {
+        matches!(
+            output,
+            CursorOutput::Respond { kind, body } if *kind == 0x25 && body == &[3]
+        )
+    }));
+
+    let mut fake = desktop();
+    fake.displays.truncate(1);
+    fake.displays[0].width = 1;
+    fake.cursor = Some((0, 0));
+    let mut placement = CursorPlacement::new(Box::new(fake));
+    let _ = placement
+        .received(
+            DH_MSG_PLACE,
+            &[1, DH_DIRECTION_RIGHT, DH_DIRECTION_LEFT, 0, 128],
+        )
+        .unwrap();
+    let query = placement.received(DH_MSG_POS_QUERY, &[8]).unwrap();
+    assert!(query.iter().any(|output| {
+        matches!(
+            output,
+            CursorOutput::Respond { body, .. } if body.len() == 6 && body[..4] == [8, 1, 0, 0]
+        )
+    }));
+}
+
+#[test]
+fn a_query_whose_topology_or_cursor_cannot_be_resolved_still_answers_from_the_main_monitor() {
+    let mut placement = CursorPlacement::new(Box::new(desktop()));
+
+    let initial = placement.received(DH_MSG_POS_QUERY, &[1]).unwrap();
+    assert!(initial.iter().any(|output| {
+        matches!(
+            output,
+            CursorOutput::Respond { body, .. } if body == &[1, 1, 0, 0, 0, 0]
+        )
+    }));
+
+    let _ = placement
+        .received(
+            DH_MSG_PLACE,
+            &[2, DH_DIRECTION_RIGHT, DH_DIRECTION_LEFT, 0, 128],
+        )
+        .unwrap();
+    placement
+        .received(DH_MSG_POS_QUERY, &[2])
+        .unwrap()
+        .into_iter()
+        .find(|output| matches!(output, CursorOutput::Respond { .. }))
+        .expect("the placed query must respond");
+
+    let outside = Rc::new(RefCell::new(desktop()));
+    let mut placement = CursorPlacement::new(Box::new(SharedDesktop(Rc::clone(&outside))));
+    let _ = placement
+        .received(
+            DH_MSG_PLACE,
+            &[2, DH_DIRECTION_RIGHT, DH_DIRECTION_LEFT, 0, 128],
+        )
+        .unwrap();
+    outside.borrow_mut().cursor = Some((-20, 10));
+    let query = placement.received(DH_MSG_POS_QUERY, &[3]).unwrap();
+    assert!(query.iter().any(|output| {
+        matches!(
+            output,
+            CursorOutput::Respond { body, .. } if body == &[3, 1, 0, 0, 0, 0]
+        )
+    }));
+
+    let mut unavailable = desktop();
+    unavailable.displays.clear();
+    let mut placement = CursorPlacement::new(Box::new(unavailable));
+    let _ = placement
+        .received(
+            DH_MSG_PLACE,
+            &[2, DH_DIRECTION_RIGHT, DH_DIRECTION_LEFT, 0, 128],
+        )
+        .unwrap();
+    let query = placement.received(DH_MSG_POS_QUERY, &[4]).unwrap();
+    assert!(query.iter().any(|output| {
+        matches!(
+            output,
+            CursorOutput::Respond { body, .. } if body == &[4, 1, 0, 0, 0, 0]
+        )
+    }));
+}

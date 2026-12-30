@@ -199,7 +199,7 @@ fn a_delivery_whose_lengths_exceed_its_payload_writes_nothing() {
 }
 
 #[test]
-fn startup_garbage_collection_empties_every_previous_item() {
+fn startup_garbage_collection_keeps_only_the_newest_numeric_set() {
     let root = temporary_root();
     for set in ["9-1", "10-1", "10-2"] {
         let directory = root.join(set);
@@ -215,12 +215,35 @@ fn startup_garbage_collection_empties_every_previous_item() {
 
     store.collect_garbage();
 
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    assert!(root.join("10-2/file.bin").exists());
+    assert!(!root.join("9-1").exists());
+    assert!(!root.join("10-1").exists());
+    assert!(!root.join("loose-file").exists());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     assert!(
         logs.borrow()
             .iter()
-            .any(|line| line.contains("4 item(s)") && line.contains("removed"))
+            .any(|line| line.contains("3 set(s)") && line.contains("newest was kept"))
     );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn startup_garbage_collection_leaves_the_only_current_set_untouched() {
+    let root = temporary_root();
+    let current = root.join("10-2");
+    fs::create_dir_all(&current).unwrap();
+    fs::write(current.join("file.bin"), b"x").unwrap();
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let logs_in_store = Rc::clone(&logs);
+    let mut store = FileStore::with_log(&root, move |line| {
+        logs_in_store.borrow_mut().push(line.to_owned());
+    });
+
+    store.collect_garbage();
+
+    assert_eq!(fs::read(current.join("file.bin")).unwrap(), b"x");
+    assert!(logs.borrow().is_empty());
     let _ = fs::remove_dir_all(root);
 }
 
@@ -269,4 +292,146 @@ fn a_root_occupied_by_a_file_writes_nothing_and_preserves_that_file() {
     assert!(store.write(&delivery).is_none());
     assert_eq!(fs::read(&root).unwrap(), b"occupied");
     let _ = fs::remove_file(root);
+}
+
+#[test]
+fn empty_deliveries_and_unsafe_names_are_discarded_without_creating_a_set() {
+    let root = temporary_root();
+    let _ = fs::remove_dir_all(&root);
+    let mut store = FileStore::new(&root);
+
+    assert!(
+        store
+            .write(&FileDelivery {
+                files: Vec::new(),
+                bytes: Vec::new(),
+            })
+            .is_none()
+    );
+    assert!(!root.exists());
+
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let logs_in_store = Rc::clone(&logs);
+    let mut store = FileStore::with_log(&root, move |line| {
+        logs_in_store.borrow_mut().push(line.to_owned());
+    });
+    let unsafe_name = FileDelivery {
+        files: vec![FileEntry {
+            name: "../outside.txt".to_owned(),
+            size: 1,
+        }],
+        bytes: b"x".to_vec(),
+    };
+    assert!(store.write(&unsafe_name).is_none());
+    assert_eq!(
+        logs.borrow().as_slice(),
+        ["an arriving file had no safe name; the whole set was discarded"]
+    );
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+    store.collect_garbage();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn default_root_names_the_shared_temp_directory_and_missing_roots_are_ignored() {
+    assert_eq!(
+        FileStore::default_root(),
+        std::env::temp_dir().join("deskhopplus")
+    );
+    let missing = temporary_root();
+    let _ = fs::remove_dir_all(&missing);
+    FileStore::new(&missing).collect_garbage();
+    assert!(!missing.exists());
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_size_sum_that_overflows_usize_is_reported_before_any_directory_is_made() {
+    let root = temporary_root();
+    let _ = fs::remove_dir_all(&root);
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let logs_out = Rc::clone(&logs);
+    let mut store = FileStore::with_log(&root, move |line| {
+        logs_out.borrow_mut().push(line.to_owned());
+    });
+    let delivery = FileDelivery {
+        files: vec![
+            FileEntry {
+                name: "first.bin".to_owned(),
+                size: 1,
+            },
+            FileEntry {
+                name: "impossible.bin".to_owned(),
+                size: u64::MAX,
+            },
+        ],
+        bytes: vec![1],
+    };
+
+    assert!(store.write(&delivery).is_none());
+    assert!(!root.exists());
+    assert_eq!(
+        logs.borrow().as_slice(),
+        ["the arriving files did not add up to the payload; nothing was written"]
+    );
+}
+
+#[test]
+fn an_existing_sequence_directory_is_skipped_without_overwriting_it() {
+    let root = temporary_root();
+    let _ = fs::remove_dir_all(&root);
+    let mut store = FileStore::new(&root);
+    let delivery = FileDelivery {
+        files: vec![FileEntry {
+            name: "report.txt".to_owned(),
+            size: 1,
+        }],
+        bytes: b"x".to_vec(),
+    };
+    let first = store.write(&delivery).unwrap();
+    let run = first
+        .directory
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .trim_end_matches("-1")
+        .to_owned();
+    let occupied = root.join(format!("{run}-2"));
+    fs::create_dir(&occupied).unwrap();
+    fs::write(occupied.join("keep.txt"), b"keep").unwrap();
+
+    let second = store.write(&delivery).unwrap();
+    assert_eq!(
+        second.directory.file_name().unwrap().to_string_lossy(),
+        format!("{run}-3")
+    );
+    assert_eq!(fs::read(occupied.join("keep.txt")).unwrap(), b"keep");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_creation_failure_after_root_setup_is_retried_as_no_other_errors() {
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let logs_out = Rc::clone(&logs);
+    let mut store = FileStore::with_log("/proc/self/fd", move |line| {
+        logs_out.borrow_mut().push(line.to_owned());
+    });
+
+    assert!(
+        store
+            .write(&FileDelivery {
+                files: vec![FileEntry {
+                    name: "report.txt".to_owned(),
+                    size: 1,
+                }],
+                bytes: b"x".to_vec(),
+            })
+            .is_none()
+    );
+    assert_eq!(
+        logs.borrow().as_slice(),
+        ["a directory for the arriving files could not be made"]
+    );
 }

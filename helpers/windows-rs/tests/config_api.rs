@@ -71,8 +71,10 @@ fn service_and_trace_requests_preserve_their_numeric_arguments() {
 fn malformed_requests_are_refused_with_specific_details() {
     let cases = [
         ("/api/field", "no field id"),
-        ("/api/field?id=x", "no field id"),
-        ("/api/field?id=300", "no field id"),
+        ("/api/field?id=", "no field id"),
+        ("/api/field?id=x", "the field id is not a number"),
+        ("/api/field?id=+1", "the field id is not a number"),
+        ("/api/field?id=300", "the field id does not fit in a byte"),
         ("/api/field?id=1&value=1,x", "the value is not bytes"),
         ("/api/field?id=1&value=256", "the value is not bytes"),
         (
@@ -80,6 +82,7 @@ fn malformed_requests_are_refused_with_specific_details() {
             "the value is not bytes",
         ),
         ("/api/service", "no service"),
+        ("/api/service?cmd=", "no service"),
         ("/api/service?cmd=x", "the service is not a number"),
         ("/api/service?cmd=0", "the service does not fit in a byte"),
         ("/api/service?cmd=300", "the service does not fit in a byte"),

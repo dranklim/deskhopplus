@@ -71,21 +71,7 @@ pub struct Negotiated {
     pub device_build: u8,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct DeviceDrops {
-    pub reports: u32,
-    pub inbound: u32,
-    pub outq: u32,
-    pub unsent: u32,
-    pub orphans: u32,
-    pub truncated: u32,
-    pub relay_q: u32,
-    pub frames_in: u32,
-    pub reports_in: u32,
-    pub frames_refused: u32,
-    pub outq_priority: u32,
-    pub outq_bad_header: u32,
-}
+pub type DeviceDrops = DhDeviceDrops;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionOutput {
@@ -384,20 +370,7 @@ impl HelperSession {
         let mut drops = DhDeviceDrops::default();
         let present =
             unsafe { core::dh_rs_helper_device_drops(self.helper_const_ptr(), &mut drops) };
-        present.then_some(DeviceDrops {
-            reports: drops.reports,
-            inbound: drops.inbound,
-            outq: drops.outq,
-            unsent: drops.unsent,
-            orphans: drops.orphans,
-            truncated: drops.truncated,
-            relay_q: drops.relay_q,
-            frames_in: drops.frames_in,
-            reports_in: drops.reports_in,
-            frames_refused: drops.frames_refused,
-            outq_priority: drops.outq_priority,
-            outq_bad_header: drops.outq_bad_header,
-        })
+        present.then_some(drops)
     }
 
     fn helper_ptr(&mut self) -> *mut c_void {
@@ -473,5 +446,154 @@ unsafe extern "C" fn payload_callback(ctx: *mut c_void, kind: u8, body: *const u
     let bytes = unsafe { std::slice::from_raw_parts(body, len) };
     if let Some(payload) = state.payload.as_mut() {
         payload(kind, bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity() -> Identity {
+        Identity::from_callback([0x31; 64], [0x42; 8], |_, shared| {
+            shared.fill(0x53);
+            true
+        })
+    }
+
+    #[test]
+    fn identity_ecdh_output_is_available_to_the_shared_core() {
+        let mut state = IdentityCallbackState {
+            identity: identity(),
+            entropy: Box::new(|bytes| bytes.fill(0x54)),
+            payload: None,
+        };
+        let peer = [0x23; 64];
+        let mut shared = [0; 32];
+        let mut entropy = [0; 4];
+
+        assert!(unsafe {
+            ecdh_callback(
+                (&mut state as *mut IdentityCallbackState).cast(),
+                peer.as_ptr(),
+                shared.as_mut_ptr(),
+            )
+        });
+        assert_eq!(shared, [0x53; 32]);
+        unsafe {
+            entropy_callback(
+                (&mut state as *mut IdentityCallbackState).cast(),
+                entropy.as_mut_ptr(),
+                entropy.len(),
+            );
+        }
+        assert_eq!(entropy, [0x54; 4]);
+    }
+
+    #[test]
+    fn callback_debug_names_only_the_public_identity_fields() {
+        let mut state = IdentityCallbackState {
+            identity: identity(),
+            entropy: Box::new(|bytes| bytes.fill(0x55)),
+            payload: None,
+        };
+        let mut entropy = [0; 1];
+        unsafe {
+            entropy_callback(
+                (&mut state as *mut IdentityCallbackState).cast(),
+                entropy.as_mut_ptr(),
+                entropy.len(),
+            );
+        }
+        assert_eq!(entropy, [0x55]);
+
+        let debug = format!("{state:?}");
+        assert!(debug.contains("IdentityCallbackState"));
+        assert!(debug.contains("public_key"));
+        assert!(debug.contains("key_id"));
+        assert!(debug.contains(".."));
+        assert!(!debug.contains("entropy"));
+        assert!(!debug.contains("payload"));
+    }
+
+    #[test]
+    fn collected_outputs_carry_policy_unknown_and_overflow_facts() {
+        let mut session = HelperSession::new(identity(), None, |bytes| bytes.fill(0x56));
+        let mut entropy = [0; 3];
+        unsafe {
+            entropy_callback(
+                (&mut *session._callbacks as *mut IdentityCallbackState).cast(),
+                entropy.as_mut_ptr(),
+                entropy.len(),
+            );
+        }
+        assert_eq!(entropy, [0x56; 3]);
+        let view = unsafe { &mut *(session.outputs_ptr() as *mut DhHelperOutputsView) };
+        view.count = 2;
+        view.overflow = 3;
+        view.items[0].kind = DH_HELPER_OUT_CLIP_POLICY;
+        view.items[0].a = 5;
+        view.items[0].b = 32;
+        view.items[0].len = 0;
+        view.items[1].kind = 250;
+        view.items[1].len = 0;
+
+        assert_eq!(
+            session.collect_outputs(),
+            [
+                SessionOutput::ClipPolicy {
+                    flags: 5,
+                    cap_mb: 32,
+                },
+                SessionOutput::Unknown(
+                    "the core produced output kind 250, which Rust does not carry".to_owned()
+                ),
+                SessionOutput::Note {
+                    code: 0,
+                    a: 3,
+                    b: 0,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn payload_callback_is_safe_with_and_without_a_sink() {
+        let mut state = IdentityCallbackState {
+            identity: identity(),
+            entropy: Box::new(|bytes| bytes.fill(0x57)),
+            payload: None,
+        };
+        let mut entropy = [0; 1];
+        unsafe {
+            entropy_callback(
+                (&mut state as *mut IdentityCallbackState).cast(),
+                entropy.as_mut_ptr(),
+                entropy.len(),
+            );
+        }
+        assert_eq!(entropy, [0x57]);
+        unsafe {
+            payload_callback(
+                (&mut state as *mut IdentityCallbackState).cast(),
+                7,
+                [1].as_ptr(),
+                1,
+            );
+        }
+
+        let received = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&received);
+        state.payload = Some(Box::new(move |kind, body| {
+            sink.borrow_mut().push((kind, body.to_vec()));
+        }));
+        unsafe {
+            payload_callback(
+                (&mut state as *mut IdentityCallbackState).cast(),
+                8,
+                [2, 3].as_ptr(),
+                2,
+            );
+        }
+        assert_eq!(*received.borrow(), [(8, vec![2, 3])]);
     }
 }

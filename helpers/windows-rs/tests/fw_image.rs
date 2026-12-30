@@ -103,6 +103,10 @@ fn malformed_uf2_files_are_refused_with_specific_reasons() {
     assert!(fw_image_load(&file).unwrap_err().contains("stops at page"));
 
     let mut file = make_uf2(FW_IMAGE_PAGES as usize);
+    put_u32(&mut file, 8, 0);
+    assert_eq!(fw_image_load(&file).unwrap().len(), FW_IMAGE_SIZE as usize);
+
+    let mut file = make_uf2(FW_IMAGE_PAGES as usize);
     let first = file[..512].to_vec();
     file[4 * 512..5 * 512].copy_from_slice(&first);
     put_u32(&mut file, 4 * 512 + 12, FW_IMAGE_BASE);
@@ -116,4 +120,13 @@ fn malformed_uf2_files_are_refused_with_specific_reasons() {
             .unwrap_err()
             .contains("bytes; the board's pages")
     );
+
+    let too_many = make_uf2(FW_IMAGE_PAGES as usize + 1);
+    assert!(
+        fw_image_load(&too_many)
+            .unwrap_err()
+            .contains("the board's image")
+    );
+    assert_eq!(fw_image_crc32(&[0; 16]), 0);
+    assert!(!fw_image_version(&[0; 16]).found);
 }

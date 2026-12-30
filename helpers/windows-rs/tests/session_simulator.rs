@@ -6,6 +6,130 @@ use deskhop_helper::session::{Identity, SessionOutput, SessionState};
 use deskhop_helper::simulator::{FakeBoard, FakeWindows, SimulatedPair};
 
 #[test]
+fn first_pairing_pins_the_board_key_and_establishes_an_authenticated_session() {
+    let mut pair = SimulatedPair::unpaired();
+    pair.open_pairing_window(0);
+
+    let outputs = pair.acquire(0);
+    let stored = outputs
+        .iter()
+        .find_map(|output| match output {
+            SessionOutput::StoreBoardKey(key) => Some(key),
+            _ => None,
+        })
+        .expect("a successful pairing must return the board key for persistent storage");
+
+    assert_eq!(stored.as_slice(), pair.board_public_key());
+    assert!(
+        outputs
+            .iter()
+            .any(|output| matches!(output, SessionOutput::Note { code: 20, .. })),
+        "the helper must report that the board granted pairing: {outputs:?}"
+    );
+    assert_eq!(pair.session().state(), SessionState::Connected);
+    assert!(pair.session().can_send_bulk());
+}
+
+#[test]
+fn a_saved_board_key_authenticates_a_restarted_helper_without_pairing_again() {
+    let mut pair = SimulatedPair::unpaired();
+    pair.open_pairing_window(0);
+    let stored = pair
+        .acquire(0)
+        .into_iter()
+        .find_map(|output| match output {
+            SessionOutput::StoreBoardKey(key) => Some(key),
+            _ => None,
+        })
+        .expect("the first pairing must produce a board key");
+    let stored: [u8; 64] = stored.try_into().expect("a board key is 64 bytes");
+
+    pair.restart_helper(stored);
+    let outputs = pair.acquire(100);
+
+    assert_eq!(pair.session().state(), SessionState::Connected);
+    assert!(pair.session().can_send_bulk());
+    assert!(
+        !outputs
+            .iter()
+            .any(|output| matches!(output, SessionOutput::StoreBoardKey(_))),
+        "an authenticated saved pin must not be paired again: {outputs:?}"
+    );
+}
+
+#[test]
+fn a_replacement_board_identity_is_reported_and_never_saved_over_the_pin() {
+    let mut pair = SimulatedPair::unpaired();
+    pair.open_pairing_window(0);
+    let old_key = pair
+        .acquire(0)
+        .into_iter()
+        .find_map(|output| match output {
+            SessionOutput::StoreBoardKey(key) => Some(key),
+            _ => None,
+        })
+        .expect("the first pairing must produce a board key");
+
+    pair.replace_board_identity([0x33; 32], 100);
+    pair.open_pairing_window(100);
+    let refused = pair.acquire(100);
+    assert_eq!(pair.session().state(), SessionState::NotPaired);
+    assert!(
+        !refused
+            .iter()
+            .any(|output| matches!(output, SessionOutput::CloseChannels)),
+        "the replacement board received a valid hello refusal, not a transport failure: {refused:?}"
+    );
+
+    let outputs = pair.tick(100);
+    assert_eq!(pair.session().state(), SessionState::BoardIdentityChanged);
+    assert!(!pair.session().can_send_bulk());
+    assert!(
+        !outputs
+            .iter()
+            .any(|output| matches!(output, SessionOutput::StoreBoardKey(_))),
+        "a different board key must never replace the saved pin: {outputs:?}"
+    );
+    assert_ne!(old_key.as_slice(), pair.board_public_key());
+}
+
+#[test]
+fn an_unrelated_board_is_refused_without_ever_becoming_trusted() {
+    let mut pair = SimulatedPair::unpaired();
+    pair.open_pairing_window(0);
+    let stored = pair
+        .acquire(0)
+        .into_iter()
+        .find_map(|output| match output {
+            SessionOutput::StoreBoardKey(key) => Some(key),
+            _ => None,
+        })
+        .expect("the first pairing must produce a board key");
+    let stored: [u8; 64] = stored.try_into().expect("a board key is 64 bytes");
+
+    pair.restart_helper(stored);
+    pair.replace_board_identity([0x44; 32], 100);
+    pair.open_pairing_window(100);
+    assert_eq!(
+        pair.acquire(100)
+            .iter()
+            .filter(|output| { matches!(output, SessionOutput::StoreBoardKey(_)) })
+            .count(),
+        0
+    );
+    assert_eq!(pair.session().state(), SessionState::NotPaired);
+
+    let outputs = pair.tick(100);
+    assert_eq!(pair.session().state(), SessionState::BoardIdentityChanged);
+    assert!(
+        !outputs
+            .iter()
+            .any(|output| { matches!(output, SessionOutput::StoreBoardKey(_)) })
+    );
+    assert!(!pair.session().can_send_bulk());
+}
+
+#[test]
 fn a_new_helper_discovers_the_board_and_requests_every_channel() {
     let mut windows = FakeWindows::default();
     let mut session = windows.session();
@@ -79,15 +203,18 @@ fn acquiring_every_channel_sends_a_windows_release_hello() {
 #[test]
 fn a_new_session_starts_quiet_with_both_clipboard_directions_allowed() {
     let mut windows = FakeWindows::default();
-    let session = windows.session();
+    assert_eq!(windows.now_ms(), 0);
+    let mut session = windows.session();
 
     assert_eq!(session.state(), SessionState::Quiet);
     assert!(!session.have_negotiated());
     assert!(!session.can_send_bulk());
     assert!(session.may_send_clip());
     assert!(session.may_receive_clip());
+    assert_eq!(session.clip_flags(), 3);
     assert_eq!(session.clip_cap_mb(), 10);
     assert_eq!(session.device_drops(), None);
+    assert!(session.emit(0x11, &[0]).is_none());
 }
 
 #[test]
@@ -122,6 +249,50 @@ fn a_board_accepts_hello_and_the_helper_reaches_connected() {
     );
     assert!(session.can_send_bulk());
     assert!(board.is_present());
+}
+
+#[test]
+fn simulator_defaults_and_registration_state_match_the_shared_pair_state() {
+    let default_pair = SimulatedPair::default();
+    assert_eq!(default_pair.session().state(), SessionState::Quiet);
+    let mut pair = SimulatedPair::unpaired();
+    assert!(!pair.board_mut().is_registered());
+    pair.open_pairing_window(0);
+    pair.acquire(0);
+    assert!(pair.board_mut().is_registered());
+    assert_eq!(pair.session().state(), SessionState::Connected);
+}
+
+#[test]
+fn session_state_codes_and_debug_output_round_trip_without_exposing_private_keys() {
+    let states = [
+        (SessionState::Quiet, 0),
+        (SessionState::Connected, 1),
+        (SessionState::ReconnectingRepeatedly, 2),
+        (SessionState::NotPaired, 3),
+        (SessionState::DeviceInConfigMode, 4),
+        (SessionState::DeviceAbsent, 5),
+        (SessionState::VersionIncompatible, 6),
+        (SessionState::ListenerDetected, 7),
+        (SessionState::BoardIdentityChanged, 8),
+        (SessionState::ConnectedConfigMode, 9),
+        (SessionState::Unknown(77), 77),
+    ];
+    for (state, code) in states {
+        assert_eq!(SessionState::from(code), state);
+        assert_eq!(state.code(), code);
+    }
+
+    let identity = Identity::from_private_key([1; 64], [2; 8], [3; 32]);
+    let debug = format!("{identity:?}");
+    assert!(debug.contains("public_key"));
+    assert!(debug.contains("key_id"));
+    assert!(!debug.contains("[3, 3, 3"));
+
+    let mut windows = FakeWindows::default();
+    let mut session = windows.session();
+    session.host_sleep(true, 123);
+    assert!(session.emit(0x11, &[1]).is_none());
 }
 
 #[test]

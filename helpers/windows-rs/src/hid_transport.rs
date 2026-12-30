@@ -10,7 +10,7 @@ use crate::core;
 pub const CHANNEL_COUNT: usize = 2;
 const STREAM_BYTES: usize = core::DH_REPORT_STREAM_SIZE;
 const REPORT_BYTES: usize = core::DH_REPORT_SIZE;
-const INPUT_BUFFER_LIMIT: usize = 512;
+pub const INPUT_BUFFER_LIMIT: usize = 512;
 const WRITE_TIMEOUT_MS: u32 = 250;
 
 pub fn channel_vendor_id() -> u16 {
@@ -130,6 +130,10 @@ pub trait HidChannel {
     /// A native event handle the platform loop can wait on, as an opaque value.
     fn wait_handle(&self) -> Option<usize> {
         None
+    }
+
+    fn take_open_warnings(&mut self) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -350,7 +354,8 @@ impl HidTransport {
         let mut acquired = 0u8;
         for candidate in &self.candidates {
             match self.backend.open(&candidate.interface) {
-                Ok(handle) => {
+                Ok(mut handle) => {
+                    events.extend(handle.take_open_warnings().into_iter().map(HidEvent::Log));
                     self.channels.push(OpenChannel {
                         index: candidate.index,
                         handle,
@@ -358,9 +363,7 @@ impl HidTransport {
                     acquired = acquired.saturating_add(1);
                 }
                 Err(error) => {
-                    events.push(HidEvent::Log(format!(
-                        "exclusive HID open refused: {error}"
-                    )));
+                    events.push(HidEvent::Log(error));
                     self.release();
                     events.push(HidEvent::AcquisitionRefused { acquired, of });
                     return events;

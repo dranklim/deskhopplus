@@ -6,15 +6,24 @@
 //! Win32 notification-area icon, menu, balloon, and taskbar promotion.
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::iter;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteObject, GetDC, GetDeviceCaps, InvalidateRect, LOGPIXELSX, MapWindowPoints, ReleaseDC,
-    UnionRect,
+    GetDC, GetDeviceCaps, InvalidateRect, LOGPIXELSX, MapWindowPoints, ReleaseDC, UnionRect,
+};
+use windows_sys::Win32::Graphics::GdiPlus::{
+    FillModeAlternate, FontStyleBold, GdipAddPathArc, GdipClosePathFigure,
+    GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreateFontFamilyFromName,
+    GdipCreateHICONFromBitmap, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush,
+    GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath,
+    GdipDeleteStringFormat, GdipDisposeImage, GdipDrawString, GdipFillPath,
+    GdipGetImageGraphicsContext, GdipGraphicsClear, GdipSetSmoothingMode, GdipSetStringFormatAlign,
+    GdipSetStringFormatLineAlign, GdipSetTextRenderingHint, GdipStringFormatGetGenericTypographic,
+    GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBitmap, GpBrush, GpFont, GpFontFamily,
+    GpGraphics, GpPath, GpSolidFill, GpStringFormat, Ok as GdiplusOk, RectF,
+    SmoothingModeAntiAlias, StringAlignmentCenter, TextRenderingHintAntiAlias, UnitPixel,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
@@ -27,9 +36,9 @@ use windows_sys::Win32::UI::Shell::{
     NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, EnableMenuItem,
-    FindWindowExW, FindWindowW, GetCursorPos, GetMenuItemCount, GetMenuItemID, GetMenuItemRect,
-    GetWindowThreadProcessId, HICON, HMENU, ICONINFO, IDI_APPLICATION, IMAGE_ICON, KillTimer,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, EnableMenuItem, FindWindowExW,
+    FindWindowW, GetCursorPos, GetMenuItemCount, GetMenuItemID, GetMenuItemRect,
+    GetWindowThreadProcessId, HICON, HMENU, IDI_APPLICATION, IMAGE_ICON, KillTimer,
     LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MENUITEMINFOW, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED,
     MF_GRAYED, MF_SEPARATOR, MF_STRING, MIIM_STRING, MN_GETHMENU, SendMessageW,
     SetForegroundWindow, SetMenuItemInfoW, SetTimer, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
@@ -55,6 +64,38 @@ const ID_ATTENTION: usize = 4;
 
 const PROMOTE_ATTEMPTS: usize = 5;
 const PROMOTE_RETRY_MS: u32 = 2_000;
+const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
+const COLOR_TRANSPARENT: u32 = 0x0000_0000;
+const COLOR_TILE: u32 = 0xFF2E_70EB;
+const COLOR_TEXT: u32 = 0xFFFF_FFFF;
+
+pub struct GdiplusSession {
+    token: usize,
+}
+
+impl GdiplusSession {
+    pub fn start() -> Option<Self> {
+        Self::with_version(1)
+    }
+
+    fn with_version(version: u32) -> Option<Self> {
+        let input = GdiplusStartupInput {
+            GdiplusVersion: version,
+            ..GdiplusStartupInput::default()
+        };
+        let mut token = 0usize;
+        let status = unsafe { GdiplusStartup(&mut token, &input, ptr::null_mut()) };
+        (status == GdiplusOk && token != 0).then_some(Self { token })
+    }
+}
+
+impl Drop for GdiplusSession {
+    fn drop(&mut self) {
+        unsafe {
+            GdiplusShutdown(self.token);
+        }
+    }
+}
 
 pub struct WinTray {
     window: HWND,
@@ -598,6 +639,83 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(iter::once(0)).collect()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Graphics::GdiPlus::{GdipBitmapGetPixel, GdipCreateBitmapFromHICON};
+
+    fn icon_pixels(icon: HICON, size: i32) -> Vec<u32> {
+        unsafe {
+            let mut bitmap = ptr::null_mut();
+            assert_eq!(GdipCreateBitmapFromHICON(icon, &mut bitmap), GdiplusOk);
+            let mut pixels = Vec::with_capacity((size * size) as usize);
+            for y in 0..size {
+                for x in 0..size {
+                    let mut color = 0u32;
+                    assert_eq!(GdipBitmapGetPixel(bitmap, x, y, &mut color), GdiplusOk);
+                    pixels.push(color);
+                }
+            }
+            GdipDisposeImage(bitmap.cast());
+            pixels
+        }
+    }
+
+    #[test]
+    fn gdiplus_startup_refuses_an_unsupported_version() {
+        assert!(GdiplusSession::with_version(0).is_none());
+    }
+
+    #[test]
+    fn progress_icons_use_the_native_rounded_tile_and_typographic_text() {
+        let _gdiplus = GdiplusSession::start().expect("GDI+ is an inbox Windows component");
+        let size = small_icon_size().max(16);
+
+        for (percent, expected_text) in [(0, "0"), (9, "9"), (10, "10"), (99, "99")] {
+            assert_eq!(percent.min(99).to_string(), expected_text);
+            let icon = percent_icon(percent).expect("the percent icon was drawn");
+            let pixels = icon_pixels(icon, size);
+            let corners = [
+                pixels[0],
+                pixels[size as usize - 1],
+                pixels[(size as usize - 1) * size as usize],
+                pixels[(size * size - 1) as usize],
+            ];
+            assert!(
+                corners.iter().all(|color| color >> 24 == 0),
+                "the rounded tile must leave transparent corners for percent {percent}"
+            );
+            assert!(
+                pixels.contains(&COLOR_TILE),
+                "percent {percent} did not draw the C++ tile color"
+            );
+            assert!(
+                pixels.contains(&COLOR_TEXT),
+                "percent {percent} did not draw white text"
+            );
+            assert!(
+                pixels[(size / 2 * size + size / 2) as usize] >> 24 != 0,
+                "percent {percent} left the tile center transparent"
+            );
+            unsafe {
+                DestroyIcon(icon);
+            }
+        }
+
+        let at_ninety_nine = percent_icon(99).expect("99 percent icon");
+        let at_two_fifty_five = percent_icon(255).expect("clamped percent icon");
+        assert_eq!(
+            icon_pixels(at_ninety_nine, size),
+            icon_pixels(at_two_fifty_five, size),
+            "progress must clamp at 99 percent like the C++ helper"
+        );
+        unsafe {
+            DestroyIcon(at_ninety_nine);
+            DestroyIcon(at_two_fifty_five);
+        }
+    }
+}
+
 fn copy_into(field: &mut [u16], text: &[u16]) {
     let take = text
         .len()
@@ -624,188 +742,133 @@ fn small_icon_size() -> i32 {
 
 fn percent_icon(percent: u8) -> Option<HICON> {
     let size = small_icon_size().max(16);
-    let dc = unsafe { GetDC(ptr::null_mut()) };
-    if dc.is_null() {
-        return None;
-    }
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: size,
-            biHeight: -size,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..BITMAPINFOHEADER::default()
-        },
-        ..BITMAPINFO::default()
-    };
-    let mut pixels: *mut c_void = ptr::null_mut();
-    let color =
-        unsafe { CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, ptr::null_mut(), 0) };
+    let mut objects = PercentIconObjects::default();
     unsafe {
-        ReleaseDC(ptr::null_mut(), dc);
-    }
-    if color.is_null() || pixels.is_null() {
-        return None;
-    }
-    let bytes =
-        unsafe { std::slice::from_raw_parts_mut(pixels.cast::<u8>(), (size * size * 4) as usize) };
-    draw_percent_tile(bytes, size, percent.min(99));
-
-    let mask_stride = ((size + 15) / 16) * 2;
-    let mask_bits = vec![0u8; (mask_stride * size) as usize];
-    let mask = unsafe { CreateBitmap(size, size, 1, 1, mask_bits.as_ptr().cast::<c_void>()) };
-    if mask.is_null() {
-        unsafe {
-            DeleteObject(color.cast());
-        }
-        return None;
-    }
-    let icon_info = ICONINFO {
-        fIcon: 1,
-        xHotspot: 0,
-        yHotspot: 0,
-        hbmMask: mask,
-        hbmColor: color,
-    };
-    let icon = unsafe { CreateIconIndirect(&icon_info) };
-    unsafe {
-        DeleteObject(mask.cast());
-        DeleteObject(color.cast());
-    }
-    (!icon.is_null()).then_some(icon)
-}
-
-fn draw_percent_tile(bytes: &mut [u8], size: i32, percent: u8) {
-    bytes.fill(0);
-    let radius = (size * 22 + 50) / 100;
-    for y in 0..size {
-        for x in 0..size {
-            let cx = if x < radius {
-                radius - x
-            } else if x >= size - radius {
-                x - (size - radius - 1)
-            } else {
-                0
-            };
-            let cy = if y < radius {
-                radius - y
-            } else if y >= size - radius {
-                y - (size - radius - 1)
-            } else {
-                0
-            };
-            if cx > 0 && cy > 0 && cx * cx + cy * cy > radius * radius {
-                continue;
-            }
-            let offset = ((y * size + x) * 4) as usize;
-            bytes[offset] = 235;
-            bytes[offset + 1] = 112;
-            bytes[offset + 2] = 46;
-            bytes[offset + 3] = 255;
-        }
-    }
-
-    let text = if percent < 10 {
-        format!("{percent}")
-    } else {
-        format!("{percent:02}")
-    };
-    let count = text.len() as i32;
-    let digit_width = (size * 34) / 100;
-    let digit_height = (size * 56) / 100;
-    let gap = (size * 4) / 100;
-    let total_width = digit_width * count + gap * (count - 1);
-    let mut left = (size - total_width) / 2;
-    let top = (size - digit_height) / 2;
-    let thickness = (size / 11).max(1);
-    for character in text.bytes() {
-        let mask = seven_segment_mask(character.saturating_sub(b'0'));
-        draw_segments(
-            bytes,
+        if GdipCreateBitmapFromScan0(
             size,
-            SegmentGeometry {
-                left,
-                top,
-                width: digit_width,
-                height: digit_height,
-                thickness,
-                mask,
-            },
-        );
-        left += digit_width + gap;
-    }
-}
-
-fn seven_segment_mask(digit: u8) -> u8 {
-    [
-        0b0111_1110,
-        0b0011_0000,
-        0b0110_1101,
-        0b0111_1001,
-        0b0011_0011,
-        0b0101_1011,
-        0b0101_1111,
-        0b0111_0000,
-        0b0111_1111,
-        0b0111_1011,
-    ][usize::from(digit.min(9))]
-}
-
-struct SegmentGeometry {
-    left: i32,
-    top: i32,
-    width: i32,
-    height: i32,
-    thickness: i32,
-    mask: u8,
-}
-
-fn draw_segments(bytes: &mut [u8], size: i32, geometry: SegmentGeometry) {
-    let SegmentGeometry {
-        left,
-        top,
-        width,
-        height,
-        thickness,
-        mask,
-    } = geometry;
-    let middle = top + (height - thickness) / 2;
-    let bottom = top + height - thickness;
-    let right = left + width - thickness;
-    let segments = [
-        (left + thickness, top, right - thickness, top + thickness),
-        (right, top + thickness, left + width, middle),
-        (right, middle + thickness, left + width, bottom),
-        (
-            left + thickness,
-            bottom,
-            right - thickness,
-            bottom + thickness,
-        ),
-        (left, middle + thickness, left + thickness, bottom),
-        (left, top + thickness, left + thickness, middle),
-        (
-            left + thickness,
-            middle,
-            right - thickness,
-            middle + thickness,
-        ),
-    ];
-    for (index, segment) in segments.into_iter().enumerate() {
-        if mask & (1 << index) == 0 {
-            continue;
+            size,
+            size.checked_mul(4)?,
+            PIXEL_FORMAT_32BPP_ARGB,
+            ptr::null(),
+            &mut objects.bitmap,
+        ) != GdiplusOk
+        {
+            return None;
         }
-        fill_rect(bytes, size, segment.0, segment.1, segment.2, segment.3);
+        if GdipGetImageGraphicsContext(objects.bitmap.cast(), &mut objects.graphics) != GdiplusOk {
+            return None;
+        }
+        if GdipGraphicsClear(objects.graphics, COLOR_TRANSPARENT) != GdiplusOk
+            || GdipSetSmoothingMode(objects.graphics, SmoothingModeAntiAlias) != GdiplusOk
+            || GdipSetTextRenderingHint(objects.graphics, TextRenderingHintAntiAlias) != GdiplusOk
+        {
+            return None;
+        }
+
+        let extent = size as f32;
+        let corner = extent * 0.44;
+        let edge = extent - corner;
+        if GdipCreatePath(FillModeAlternate, &mut objects.path) != GdiplusOk
+            || GdipAddPathArc(objects.path, 0.0, 0.0, corner, corner, 180.0, 90.0) != GdiplusOk
+            || GdipAddPathArc(objects.path, edge, 0.0, corner, corner, 270.0, 90.0) != GdiplusOk
+            || GdipAddPathArc(objects.path, edge, edge, corner, corner, 0.0, 90.0) != GdiplusOk
+            || GdipAddPathArc(objects.path, 0.0, edge, corner, corner, 90.0, 90.0) != GdiplusOk
+            || GdipClosePathFigure(objects.path) != GdiplusOk
+            || GdipCreateSolidFill(COLOR_TILE, &mut objects.tile) != GdiplusOk
+            || GdipFillPath(
+                objects.graphics,
+                objects.tile.cast::<GpBrush>(),
+                objects.path,
+            ) != GdiplusOk
+        {
+            return None;
+        }
+
+        let family = wide("Segoe UI");
+        if GdipCreateFontFamilyFromName(family.as_ptr(), ptr::null_mut(), &mut objects.family)
+            != GdiplusOk
+            || GdipCreateFont(
+                objects.family,
+                extent * 0.65,
+                FontStyleBold,
+                UnitPixel,
+                &mut objects.font,
+            ) != GdiplusOk
+            || GdipCreateSolidFill(COLOR_TEXT, &mut objects.text) != GdiplusOk
+        {
+            return None;
+        }
+        if GdipStringFormatGetGenericTypographic(&mut objects.format) != GdiplusOk
+            || GdipSetStringFormatAlign(objects.format, StringAlignmentCenter) != GdiplusOk
+            || GdipSetStringFormatLineAlign(objects.format, StringAlignmentCenter) != GdiplusOk
+        {
+            return None;
+        }
+
+        let text = wide(&percent.min(99).to_string());
+        let layout = RectF {
+            X: 0.0,
+            Y: 0.0,
+            Width: extent,
+            Height: extent,
+        };
+        if GdipDrawString(
+            objects.graphics,
+            text.as_ptr(),
+            -1,
+            objects.font,
+            &layout,
+            objects.format,
+            objects.text.cast::<GpBrush>(),
+        ) != GdiplusOk
+            || GdipCreateHICONFromBitmap(objects.bitmap, &mut objects.icon) != GdiplusOk
+        {
+            return None;
+        }
+        (!objects.icon.is_null()).then_some(objects.icon)
     }
 }
 
-fn fill_rect(bytes: &mut [u8], size: i32, left: i32, top: i32, right: i32, bottom: i32) {
-    for y in top.max(0)..bottom.min(size) {
-        for x in left.max(0)..right.min(size) {
-            let offset = ((y * size + x) * 4) as usize;
-            bytes[offset..offset + 4].copy_from_slice(&[255, 255, 255, 255]);
+#[derive(Default)]
+struct PercentIconObjects {
+    bitmap: *mut GpBitmap,
+    graphics: *mut GpGraphics,
+    path: *mut GpPath,
+    tile: *mut GpSolidFill,
+    family: *mut GpFontFamily,
+    font: *mut GpFont,
+    format: *mut GpStringFormat,
+    text: *mut GpSolidFill,
+    icon: HICON,
+}
+
+impl Drop for PercentIconObjects {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.format.is_null() {
+                GdipDeleteStringFormat(self.format);
+            }
+            if !self.text.is_null() {
+                GdipDeleteBrush(self.text.cast());
+            }
+            if !self.font.is_null() {
+                GdipDeleteFont(self.font);
+            }
+            if !self.family.is_null() {
+                GdipDeleteFontFamily(self.family);
+            }
+            if !self.tile.is_null() {
+                GdipDeleteBrush(self.tile.cast());
+            }
+            if !self.path.is_null() {
+                GdipDeletePath(self.path);
+            }
+            if !self.graphics.is_null() {
+                GdipDeleteGraphics(self.graphics);
+            }
+            if !self.bitmap.is_null() {
+                GdipDisposeImage(self.bitmap.cast());
+            }
         }
     }
 }

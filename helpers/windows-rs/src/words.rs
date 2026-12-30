@@ -160,10 +160,10 @@ pub fn progress_row(received: u64, total: u64) -> String {
 }
 
 pub fn firmware_row(sent: u32, total: u32) -> String {
-    assert_ne!(total, 0, "firmware progress needs a non-zero total");
+    let percent = (sent * 100).checked_div(total).unwrap_or(0);
     format!(
         "Sending firmware \u{2014} {}%, {} of {} KB",
-        sent * 100 / total,
+        percent,
         sent / 1024,
         total / 1024
     )
