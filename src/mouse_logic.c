@@ -110,6 +110,12 @@ static void forget_screen_sync_confirmation_locked(device_t *state) {
         (cursor_screen_sync_confirmation_t){.direction = DH_DIRECTION_NONE};
 }
 
+static void clear_output_arrival_guard(device_t *state) {
+    state->output_arrival_guard = DH_DIRECTION_NONE;
+    state->output_arrival_screen = 0;
+    state->output_arrival_reverse = 0;
+}
+
 static void remember_screen_sync_confirmation_locked(device_t *state, uint8_t output,
                                                      uint8_t direction, uint8_t screen) {
     state->screen_sync_confirmation = (cursor_screen_sync_confirmation_t){
@@ -402,10 +408,6 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
     const bool was_relative = state->relative_mouse;
     const dh_mouse_coordinates_t pointer_before = {.x = state->pointer_x,
                                                    .y = state->pointer_y};
-    const bool confirmed_withheld_source =
-        (crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR ||
-         crossing->kind == CURSOR_CROSSING_CHAIN_REANCHOR) &&
-        crossing->source_motion_withheld && screen == screen_before;
     if (crossing->phase == CURSOR_CROSSING_WAITING && crossing->output == output &&
         crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR &&
         screen != state->config.output[output].screen_index) {
@@ -498,7 +500,7 @@ bool apply_helper_cursor_position(device_t *state, uint8_t output, uint8_t scree
             ((crossing->kind == CURSOR_CROSSING_SOURCE_REANCHOR ||
               (crossing->kind == CURSOR_CROSSING_CHAIN_REANCHOR &&
                screen == crossing->target_screen)) &&
-             (confirmed_withheld_source || position_is_at_pending_edge(state, x, y)))) {
+             position_is_at_pending_edge(state, x, y))) {
             crossing->phase = CURSOR_CROSSING_REANCHORED;
         } else {
             /* Core 1 owns the metadata and performs the full clear. Core 0
@@ -765,6 +767,10 @@ static void switch_virtual_desktop(device_t *state, output_t *output, int new_in
                     dh_direction_is_vertical((dh_direction_t)direction));
     const bool selected =
         select_cursor_screen(state, (uint8_t)output->number, (uint8_t)new_index);
+    if (selected && state->output_arrival_guard != DH_DIRECTION_NONE &&
+        source_screen != state->output_arrival_screen &&
+        (uint32_t)new_index == state->output_arrival_screen)
+        clear_output_arrival_guard(state);
     /* A Windows monitor hung wholly above or below its neighbour shares no row
        it can cross on, so the next relative report cannot move the cursor onto
        it: Windows stops the cursor at the edge it is on. With the helper on,
@@ -1169,10 +1175,12 @@ static void do_screen_switch_locked(device_t *state, int direction);
 
 static void restore_unreported_cursor_motion(device_t *state, int8_t part_x,
                                              int8_t part_y, uint8_t guard,
+                                             uint8_t arrival_screen,
                                              uint16_t reverse) {
     state->windows_part_pixel[state->active_output][0] = part_x;
     state->windows_part_pixel[state->active_output][1] = part_y;
     state->output_arrival_guard = guard;
+    state->output_arrival_screen = arrival_screen;
     state->output_arrival_reverse = reverse;
 }
 
@@ -1239,6 +1247,7 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
        it; otherwise a bounce guard would be cleared by a report that never
        moved the pointer. */
     const uint8_t arrival_guard_before = state->output_arrival_guard;
+    const uint8_t arrival_screen_before = state->output_arrival_screen;
     const uint16_t arrival_reverse_before = state->output_arrival_reverse;
 
     /* A chain crossing onto a relative Windows screen whose geometry cannot
@@ -1343,6 +1352,7 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
         state->pointer_y = (int16_t)move_and_keep_on_screen(state->pointer_y, 0);
     } else {
         state->output_arrival_guard = arrival_guard_before;
+        state->output_arrival_screen = arrival_screen_before;
         state->output_arrival_reverse = arrival_reverse_before;
     }
     if (sync_resolved) {
@@ -1425,8 +1435,7 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
         const bool deliberate_reverse =
             state->output_arrival_reverse > state->config.jump_threshold;
         if (moved_inward || deliberate_reverse) {
-            state->output_arrival_guard = DH_DIRECTION_NONE;
-            state->output_arrival_reverse = 0;
+            clear_output_arrival_guard(state);
         } else {
             if (horizontal.direction == (enum screen_pos_e)arrival_guard)
                 horizontal_actionable = false;
@@ -1482,7 +1491,8 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
         state->cursor_crossing.phase == CURSOR_CROSSING_REANCHORED;
     if (sync_resolved_now) {
         restore_unreported_cursor_motion(state, part_x_before, part_y_before,
-                                         arrival_guard_before, arrival_reverse_before);
+                                         arrival_guard_before, arrival_screen_before,
+                                         arrival_reverse_before);
         values->move_x = 0;
         values->move_y = 0;
         state->mouse_buttons = values->buttons;
@@ -1551,8 +1561,8 @@ static enum screen_pos_e update_mouse_position_internal(device_t *state,
         state->pointer_x = start_x;
         state->pointer_y = start_y;
         restore_unreported_cursor_motion(state, part_x_before, part_y_before,
-                                         arrival_guard_before, arrival_reverse_before);
-        state->cursor_crossing.source_motion_withheld = true;
+                                         arrival_guard_before, arrival_screen_before,
+                                         arrival_reverse_before);
     }
     cursor_crossing_exit();
     /* Nothing crosses here — but the push was at an edge, and in relative mode
@@ -1833,6 +1843,7 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                 switch_to_another_pc(state, output, 1 - state->active_output, direction);
                 state->output_arrival_guard = (uint8_t)dh_opposite_direction(
                     (dh_direction_t)direction);
+                state->output_arrival_screen = target->screen_index;
                 state->output_arrival_reverse = 0;
                 cursor_trace_event(state, DH_CURSOR_TRACE_SWITCH, 0, 0, 0,
                                    (uint8_t)direction, (uint8_t)transition);
@@ -1849,6 +1860,7 @@ static void cross_screen(device_t *state, int direction, bool source_resolved) {
                     if (!select_cursor_screen(state, (uint8_t)target->number,
                                               mapped_entry.screen_index))
                         break;
+                    state->output_arrival_screen = mapped_entry.screen_index;
                     if (helper) {
                         /* The edge the cursor comes out on is the one facing
                            the crossing, not the first seam the target happens

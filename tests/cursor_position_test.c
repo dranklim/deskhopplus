@@ -760,11 +760,9 @@ static void test_windows_secondary_perpendicular_seam_keeps_jump_threshold(void)
     queries_sent = false;
 }
 
-/* Withholding the crossing movement means the helper can answer with the
-   source monitor still selected and well short of the edge. The original
-   crossing gesture already crossed the board's threshold, so that answer
-   confirms the source and must complete it instead of silently cancelling. */
-static void test_withheld_windows_crossing_accepts_a_same_monitor_source_answer(void) {
+/* Withholding the crossing movement leaves Windows on the source monitor.
+   An answer at the seam confirms that the source is now ready to cross. */
+static void test_withheld_windows_crossing_accepts_a_source_answer_at_the_seam(void) {
     device_t state = the_desk();
     output_t *b = &state.config.output[1];
     b->speed_x = 16;
@@ -785,13 +783,77 @@ static void test_withheld_windows_crossing_accepts_a_same_monitor_source_answer(
           "the crossing movement reached Windows before the source check");
     CHECK(state.windows_part_pixel[1][0] == 0,
           "the withheld report advanced Windows' part-pixel");
-    CHECK(apply_helper_cursor_position(&state, 1, 2, 1000, 16000, last_query_id),
-          "the same-monitor source answer was refused");
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MIN_SCREEN_COORD, 16000,
+                                       last_query_id),
+          "the source answer at the seam was refused");
     mouse_crossing_task(&state, 1);
     CHECK(state.active_output == 0 && state.config.output[0].screen_index == 1,
           "the same-monitor source answer silently cancelled the crossing");
     CHECK(places_count == 1 && places[0].output == 0 && places[0].screen == 1,
           "the crossing did not place the cursor on A's main monitor");
+    queries_sent = false;
+}
+
+/* Touching B monitor 2's outer right edge, then sliding back left, must not
+   trust an estimate that reaches the A seam while Windows still reports the
+   cursor inside monitor 2. The v1.27 log answers "screen=2 x=5258" immediately
+   before an A placement. Re-anchor there; cross only once a later push reaches
+   the seam. */
+static void test_right_edge_then_left_slide_does_not_cross_before_the_seam(void) {
+    device_t state = the_desk();
+    output_t *b = &state.config.output[1];
+    b->speed_x = 16;
+    b->speed_y = 28;
+    b->pointer_speed = 10;
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 16000;
+    queries_sent = true;
+    last_query_id = 0;
+    reports_sent_count = 0;
+    places_count = 0;
+
+    mouse_values_t right = {.move_x = 8};
+    CHECK(process_mouse_position(&state, &right) == NONE,
+          "the right-edge push crossed something");
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_SCREEN_SYNC,
+          "touching B monitor 2's right edge did not ask which screen it was on");
+    const uint8_t right_query = last_query_id;
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MAX_SCREEN_COORD, 16000,
+                                       right_query),
+          "the right-edge same-monitor answer was refused");
+    mouse_crossing_task(&state, 1);
+
+    state.pointer_x = MIN_SCREEN_COORD;
+    last_query_id = 0;
+    mouse_values_t left = {.move_x = -8};
+    CHECK(process_mouse_position(&state, &left) == LEFT,
+          "the push past the estimated seam did not ask the source helper");
+    const uint8_t early_query = last_query_id;
+    CHECK(apply_helper_cursor_position(&state, 1, 2, 5258, 16000, last_query_id),
+          "the helper position inside B monitor 2 was refused");
+    mouse_crossing_task(&state, 1);
+
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2,
+          "a same-monitor answer inside the seam switched to A early");
+    CHECK(state.pointer_x == 5258 && state.pointer_y == 16000,
+          "the same-monitor answer did not replace the drifting estimate");
+    CHECK(places_count == 0,
+          "an early seam estimate still placed the cursor on A");
+
+    state.pointer_x = MIN_SCREEN_COORD;
+    last_query_id = 0;
+    left.move_x = -8;
+    CHECK(process_mouse_position(&state, &left) == LEFT,
+          "a later seam push did not ask the source helper again");
+    CHECK(last_query_id != 0 && last_query_id != early_query,
+          "the later seam push reused the already-answered query");
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MIN_SCREEN_COORD, 16000,
+                                       last_query_id),
+          "the source at the left seam was refused");
+    mouse_crossing_task(&state, 1);
+    CHECK(state.active_output == 0 && state.config.output[0].screen_index == 1 &&
+              places_count == 1,
+          "the confirmed left seam crossed anywhere other than A's main screen");
     queries_sent = false;
 }
 
@@ -1357,7 +1419,8 @@ int main(void) {
     test_windows_output_crossing_queries_before_moving_to_the_main_monitor();
     test_windows_secondary_seam_queries_before_subthreshold_motion();
     test_windows_secondary_perpendicular_seam_keeps_jump_threshold();
-    test_withheld_windows_crossing_accepts_a_same_monitor_source_answer();
+    test_withheld_windows_crossing_accepts_a_source_answer_at_the_seam();
+    test_right_edge_then_left_slide_does_not_cross_before_the_seam();
     test_withheld_windows_crossing_falls_back_when_source_query_unavailable();
     test_trimmed_windows_chain_back_queries_before_movement();
     test_windows_chain_forward_keeps_its_crossing_report();

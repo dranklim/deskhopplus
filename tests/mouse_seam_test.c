@@ -35,6 +35,7 @@ void output_mouse_report(mouse_report_t *report, device_t *state) {
 }
 
 enum screen_pos_e update_mouse_position(device_t *, mouse_values_t *);
+enum screen_pos_e process_mouse_position(device_t *, mouse_values_t *);
 void do_screen_switch(device_t *, int);
 void cursor_placement_refused(device_t *, uint8_t, uint8_t);
 void cursor_placement_forget_readbacks(device_t *);
@@ -1575,6 +1576,170 @@ static void test_output_arrival_survives_perpendicular_monitor_crossing_jitter(v
           "perpendicular monitor crossing jitter cleared the output-arrival guard");
 }
 
+/* Entering B main from A installs an upward arrival guard. If the user then
+   moves along B's own monitor chain to monitor 2 and comes back to monitor 1,
+   that is a deliberate round trip, not arrival jitter. Moving up must reach A
+   instead of remaining blocked by the guard from the original arrival. */
+static void test_output_arrival_guard_clears_after_returning_to_the_arrival_monitor(void) {
+    device_t state = side_by_side_state();
+    state.active_output = 0;
+    state.config.output[0].screen_count = 2;
+    state.config.output[0].screen_index = 1;
+    state.config.output[0].os = MACOS;
+    state.config.output[0].chain_direction = DH_DIRECTION_RIGHT;
+    state.config.output[0].border_direction = DH_DIRECTION_BOTTOM;
+    state.config.output[1].screen_count = 2;
+    state.config.output[1].screen_index = 1;
+    state.config.output[1].os = WINDOWS;
+    state.config.output[1].chain_direction = DH_DIRECTION_RIGHT;
+    state.config.output[1].border_direction = DH_DIRECTION_TOP;
+    for (uint8_t output = 0; output <= 1; output++) {
+        state.config.output[output].seam_ranges[0] = (dh_seam_range_t){
+            .screen_index = 1,
+            .start = 0,
+            .end = DH_SEAM_POSITION_MAX,
+        };
+        state.config.output[output].seam_ranges[1] = (dh_seam_range_t){0};
+    }
+    seam_ranges_answer_their_border(&state);
+    global_state = state;
+    state.pointer_x = 16000;
+    state.pointer_y = MAX_SCREEN_COORD;
+
+    do_screen_switch(&state, BOTTOM);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 1 &&
+              state.output_arrival_guard == DH_DIRECTION_TOP,
+          "the output crossing did not arrive on B main with an upward guard");
+
+    state.pointer_x = MAX_SCREEN_COORD;
+    state.pointer_y = 16000;
+    seam_ranges_answer_their_border(&state);
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2,
+          "the first local chain crossing did not reach B monitor 2");
+
+    source_query_available = true;
+    source_query_id = 0;
+    seam_ranges_answer_their_border(&state);
+    do_screen_switch(&state, LEFT);
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_CHAIN_REANCHOR &&
+              source_query_id != 0,
+          "the return chain crossing did not ask the Windows source");
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MIN_SCREEN_COORD, 16000,
+                                       source_query_id),
+          "the Windows source position on monitor 2 was refused");
+    mouse_crossing_task(&state, 1);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 1,
+          "the return chain crossing did not restore B main");
+    CHECK(state.output_arrival_guard == DH_DIRECTION_NONE,
+          "returning through B's monitor chain left the initial arrival guard armed");
+
+    state.pointer_x = 16000;
+    state.pointer_y = MIN_SCREEN_COORD;
+    seam_ranges_answer_their_border(&state);
+    mouse_values_t up = {.move_y = -10};
+    CHECK(update_mouse_position(&state, &up) == TOP,
+          "the old arrival guard still blocked a deliberate upward crossing to A");
+    source_query_available = false;
+}
+
+/* A mapped legacy seam can name monitor 2 while monitor 1 is still remembered
+   on the target. The arrival guard must remember monitor 2, and a withheld
+   reverse crossing must restore that monitor with the guard. Only a real
+   monitor-chain round trip back to monitor 2 clears the guard. */
+static void test_output_arrival_tracks_the_mapped_monitor_through_a_withheld_crossing(void) {
+    device_t state;
+    memset(&state, 0, sizeof state);
+    state.active_output = 0;
+    state.config.jump_threshold = 5;
+    state.pointer_x = 16000;
+    state.pointer_y = MAX_SCREEN_COORD;
+
+    output_t *a = &state.config.output[0];
+    a->screen_count = 1;
+    a->screen_index = 1;
+    a->os = MACOS;
+    a->border_direction = DH_DIRECTION_BOTTOM;
+    a->border_screen = 1;
+    a->seam_ranges[0] = (dh_seam_range_t){
+        .screen_index = 1,
+        .direction = DH_DIRECTION_BOTTOM,
+        .start = 0,
+        .end = DH_SEAM_POSITION_MAX,
+    };
+
+    output_t *b = &state.config.output[1];
+    b->number = 1;
+    b->screen_count = 2;
+    b->screen_index = 1;
+    b->os = WINDOWS;
+    b->chain_direction = DH_DIRECTION_RIGHT;
+    b->border_direction = DH_DIRECTION_TOP;
+    b->border_screen = 2;
+    b->pointer_speed = 10;
+    b->speed_x = 16;
+    b->speed_y = 32;
+    b->monitor_size[0] = (dh_monitor_size_t){2560, 1440};
+    b->monitor_size[1] = (dh_monitor_size_t){2560, 1440};
+    b->seam_ranges[0] = (dh_seam_range_t){
+        .screen_index = 2,
+        .direction = DH_DIRECTION_TOP,
+        .start = 0,
+        .end = DH_SEAM_POSITION_MAX,
+    };
+    global_state = state;
+    helper_absent[0] = false;
+    helper_absent[1] = false;
+    source_query_available = true;
+    source_query_retries = 0;
+
+    do_screen_switch(&state, BOTTOM);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2 &&
+              state.output_arrival_guard == DH_DIRECTION_TOP,
+          "the mapped legacy seam did not arrive on B monitor 2 with an upward guard");
+
+    state.pointer_x = 16000;
+    state.pointer_y = MIN_SCREEN_COORD;
+    mouse_values_t reverse = {.move_y = -10};
+    CHECK(process_mouse_position(&state, &reverse) == TOP &&
+              state.cursor_crossing.kind == CURSOR_CROSSING_SOURCE_REANCHOR,
+          "reversing through the arrival seam did not query B's source first");
+    CHECK(apply_helper_cursor_position(&state, 1, 2, 16000, 10000, source_query_id),
+          "B's interior source position was refused");
+    mouse_crossing_task(&state, 1);
+    CHECK(state.output_arrival_guard == DH_DIRECTION_TOP,
+          "a withheld reverse crossing cleared the arrival guard");
+
+    state.pointer_x = MIN_SCREEN_COORD;
+    state.pointer_y = 16000;
+    source_query_id = 0;
+    do_screen_switch(&state, LEFT);
+    CHECK(state.cursor_crossing.kind == CURSOR_CROSSING_CHAIN_REANCHOR &&
+              source_query_id != 0,
+          "leaving B monitor 2 did not ask the Windows source");
+    CHECK(apply_helper_cursor_position(&state, 1, 2, MIN_SCREEN_COORD, 16000,
+                                       source_query_id),
+          "B monitor 2's seam position was refused");
+    mouse_crossing_task(&state, 1);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 1,
+          "B monitor 2 did not return to B monitor 1");
+    CHECK(state.output_arrival_guard == DH_DIRECTION_TOP,
+          "leaving the arrival monitor cleared the guard before the monitor was revisited");
+
+    do_screen_switch(&state, RIGHT);
+    CHECK(state.active_output == 1 && state.config.output[1].screen_index == 2,
+          "B monitor 1 did not return to B monitor 2");
+    CHECK(state.output_arrival_guard == DH_DIRECTION_NONE,
+          "returning to the mapped arrival monitor left the guard armed");
+
+    state.pointer_x = 16000;
+    state.pointer_y = MIN_SCREEN_COORD;
+    mouse_values_t small_reverse = {.move_y = -3};
+    CHECK(process_mouse_position(&state, &small_reverse) == TOP,
+          "the stale arrival guard still blocked a deliberate reverse crossing");
+    source_query_available = false;
+}
+
 static void test_relative_source_query_retries_transient_interboard_pressure(void) {
     device_t state = stacked_computers_state();
     state.config.output[0].os = WINDOWS;
@@ -2080,6 +2245,8 @@ int main(void) {
     test_fast_diagonal_macos_chain_uses_correlated_placement();
     test_output_arrival_ignores_reverse_jitter_until_motion_turns_inward();
     test_output_arrival_survives_perpendicular_monitor_crossing_jitter();
+    test_output_arrival_guard_clears_after_returning_to_the_arrival_monitor();
+    test_output_arrival_tracks_the_mapped_monitor_through_a_withheld_crossing();
     test_relative_source_query_retries_transient_interboard_pressure();
     test_relative_source_query_pressure_has_a_bounded_fallback();
     test_perpendicular_seam_crosses_from_any_monitor();

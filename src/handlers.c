@@ -260,6 +260,7 @@ void handle_output_select_msg(uart_packet_t *packet, device_t *state) {
     state->active_output = packet->data[0];
     state->last_switch_time = time_us_64(); // Lights the Status LED again (#283)
     state->output_arrival_guard = DH_DIRECTION_NONE;
+    state->output_arrival_screen = 0;
     state->output_arrival_reverse = 0;
     if (state->tud_connected)
         release_all_keys(state);
@@ -679,6 +680,7 @@ void set_active_output(device_t *state, uint8_t new_output) {
     state->active_output = new_output;
     state->last_switch_time = time_us_64(); // Lights the Status LED again (#283)
     state->output_arrival_guard = DH_DIRECTION_NONE;
+    state->output_arrival_screen = 0;
     state->output_arrival_reverse = 0;
     restore_leds(state);
     (void)send_value(new_output, OUTPUT_SELECT_MSG);
