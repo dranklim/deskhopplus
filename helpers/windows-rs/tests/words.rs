@@ -123,7 +123,7 @@ fn looks_tooltips_and_remedies_follow_the_presence_priority() {
 
 #[test]
 fn progress_versions_sizes_and_peer_status_keep_the_shared_spelling() {
-    assert_eq!(release_row(), "DeskHopPlus Helper 1.23");
+    assert_eq!(release_row(), "DeskHopPlus Helper 1.24");
     assert_eq!(
         progress_row(2_200_000, 8_388_608),
         "Receiving 2.0 MB of 8.0 MB \u{2014} 26%"
